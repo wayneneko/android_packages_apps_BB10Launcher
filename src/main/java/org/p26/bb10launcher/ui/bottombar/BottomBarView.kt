@@ -5,7 +5,6 @@
 
 package org.p26.bb10launcher.ui.bottombar
 
-import android.content.ComponentName
 import android.content.Context
 import android.util.AttributeSet
 import android.view.LayoutInflater
@@ -22,8 +21,6 @@ import org.p26.bb10launcher.util.SystemActions
 /**
  * Iconic BB10 10.3 bottom bar:
  *   [Phone (left)]   [Envelope / Home / 1 • • indicator]   [Camera (right)]
- *
- * Left & right corners default to system Dialer & Camera, and can be customized in Settings.
  */
 class BottomBarView @JvmOverloads constructor(
     context: Context,
@@ -49,45 +46,40 @@ class BottomBarView @JvmOverloads constructor(
     ) {
         bindCornerButton(
             button = leftButton,
-            customComponent = prefs.leftShortcutComponent,
+            customShortcut = prefs.leftShortcutComponent,
             defaultIconRes = R.drawable.ic_bb10_phone,
             allApps = allApps,
             iconLoader = iconLoader,
         ) {
             SystemActions.hapticClick(leftButton)
-            SystemActions.launchDefaultPhone(context, prefs.leftShortcutComponent, leftButton)
+            SystemActions.launchDefaultPhone(context, prefs.leftShortcutComponent, allApps, leftButton)
         }
 
         bindCornerButton(
             button = rightButton,
-            customComponent = prefs.rightShortcutComponent,
+            customShortcut = prefs.rightShortcutComponent,
             defaultIconRes = R.drawable.ic_bb10_camera,
             allApps = allApps,
             iconLoader = iconLoader,
         ) {
             SystemActions.hapticClick(rightButton)
-            SystemActions.launchDefaultCamera(context, prefs.rightShortcutComponent, rightButton)
+            SystemActions.launchDefaultCamera(context, prefs.rightShortcutComponent, allApps, rightButton)
         }
     }
 
     private fun bindCornerButton(
         button: ImageButton,
-        customComponent: String?,
+        customShortcut: String?,
         defaultIconRes: Int,
         allApps: List<AppEntry>,
         iconLoader: IconLoader,
         onClick: () -> Unit,
     ) {
-        val cn = customComponent?.let { ComponentName.unflattenFromString(it) }
-        val customEntry = cn?.let { target -> allApps.firstOrNull { it.componentName == target } }
+        val customEntry = SystemActions.resolveShortcutEntry(customShortcut, allApps)
 
         if (customEntry != null) {
-            button.setPadding(
-                (6 * resources.displayMetrics.density).toInt(),
-                (6 * resources.displayMetrics.density).toInt(),
-                (6 * resources.displayMetrics.density).toInt(),
-                (6 * resources.displayMetrics.density).toInt(),
-            )
+            val pad = (6 * resources.displayMetrics.density).toInt()
+            button.setPadding(pad, pad, pad, pad)
             button.setImageBitmap(iconLoader.getAppIcon(customEntry))
             button.contentDescription = customEntry.label
         } else {

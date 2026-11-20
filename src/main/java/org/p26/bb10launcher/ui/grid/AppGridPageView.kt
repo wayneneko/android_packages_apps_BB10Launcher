@@ -176,11 +176,11 @@ class AppGridPageView @JvmOverloads constructor(
                     if (isEditMode && iconView.editBadge.visibility == VISIBLE) {
                         val badgeRect = android.graphics.Rect()
                         iconView.editBadge.getHitRect(badgeRect)
-                        // Translate into iconView coords via iconFrame offset
+                        val slop = (8 * resources.displayMetrics.density).toInt()
                         val bx = event.x - iconView.iconFrame.left
                         val by = event.y - iconView.iconFrame.top
-                        if (bx >= badgeRect.left - 12 && bx <= badgeRect.right + 12 &&
-                            by >= badgeRect.top - 12 && by <= badgeRect.bottom + 12
+                        if (bx >= badgeRect.left - slop && bx <= badgeRect.right + slop &&
+                            by >= badgeRect.top - slop && by <= badgeRect.bottom + slop
                         ) {
                             return@setOnTouchListener false
                         }
@@ -238,14 +238,13 @@ class AppGridPageView @JvmOverloads constructor(
     }
 
     /**
-     * Maps screen coordinates to a grid cell index and checks whether the pointer is inside the
-     * central merge zone of an existing item (for creating/merging folders).
+     * Maps viewport-local coordinates (`0..width`, `0..height`) to a grid cell index and checks
+     * whether the pointer is inside the central merge zone of an existing item. Using viewport
+     * bounds directly avoids skew while ViewPager2 is mid-scroll between pages.
      */
-    fun hitTestCell(rawX: Float, rawY: Float): HitResult {
-        val loc = IntArray(2)
-        getLocationOnScreen(loc)
-        val localX = (rawX - loc[0] - paddingLeft).coerceAtLeast(0f)
-        val localY = (rawY - loc[1] - paddingTop).coerceAtLeast(0f)
+    fun hitTestViewportCoords(viewportX: Float, viewportY: Float): HitResult {
+        val localX = (viewportX - paddingLeft).coerceAtLeast(0f)
+        val localY = (viewportY - paddingTop).coerceAtLeast(0f)
 
         val contentW = (width - paddingLeft - paddingRight).coerceAtLeast(1).toFloat()
         val contentH = (height - paddingTop - paddingBottom).coerceAtLeast(1).toFloat()

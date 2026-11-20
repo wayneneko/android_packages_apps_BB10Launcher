@@ -166,15 +166,18 @@ class ActiveFrameCardView @JvmOverloads constructor(
         }
         closeButton.setOnClickListener {
             val task = boundTask ?: return@setOnClickListener
-            animateDismiss {
-                onCloseClick?.invoke(task)
-            }
+            closeButton.isEnabled = false
+            isEnabled = false
+            // Dispatch task removal immediately so concurrent refreshes can never cancel close
+            onCloseClick?.invoke(task)
         }
     }
 
     fun bind(task: ActiveFrameTask) {
-        // Reset alpha/scale in case view was recycled or mid-animation
+        // Reset interactive & transform state in case view was recycled or mid-animation
         animate().cancel()
+        isEnabled = true
+        closeButton.isEnabled = true
         alpha = 1f
         scaleX = 1f
         scaleY = 1f

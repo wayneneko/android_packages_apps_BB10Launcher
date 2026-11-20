@@ -73,6 +73,29 @@ class BB10FlowPagerAdapter(
         }
     }
 
+    /**
+     * Updates edit mode in-place across all attached grid pages without rebinding or disturbing
+     * an active drag gesture.
+     */
+    fun setEditModeInPlace(enabled: Boolean) {
+        isEditMode = enabled
+        for (i in 0 until attachedGridViews.size()) {
+            val view = attachedGridViews.valueAt(i)
+            view.setEditModeInPlace(enabled)
+            applyGridInsets(view)
+        }
+    }
+
+    /**
+     * Inserts a newly spawned trailing empty grid page during cross-page drag using
+     * `notifyItemInserted` so existing pages are never rebound mid-drag.
+     */
+    fun insertTrailingEmptyGridPage(newGridPageIndex: Int) {
+        if (newGridPageIndex < gridPages.size) return
+        gridPages = gridPages + GridPage(newGridPageIndex, emptyList())
+        notifyItemInserted(itemCount - 1)
+    }
+
     fun updateState(
         pages: List<GridPage>,
         spec: GridSpec,
@@ -86,9 +109,6 @@ class BB10FlowPagerAdapter(
         notifyDataSetChanged()
     }
 
-    /**
-     * Updates Active Frames in-place without invalidating Hub or App Grid ViewHolders.
-     */
     fun updateActiveFrames(tasks: List<ActiveFrameTask>) {
         activeTasks = tasks
         activeFramesView?.submitTasks(tasks, activeFrameListener)
@@ -134,7 +154,10 @@ class BB10FlowPagerAdapter(
 
     override fun onBindViewHolder(holder: PageHolder, position: Int) {
         when (val view = holder.itemView) {
-            is HubPageView -> view.applySystemInsets(topInsetPx, bottomInsetPx)
+            is HubPageView -> {
+                hubView = view
+                view.applySystemInsets(topInsetPx, bottomInsetPx)
+            }
             is ActiveFramesPageView -> {
                 activeFramesView = view
                 view.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
@@ -159,9 +182,15 @@ class BB10FlowPagerAdapter(
 
     override fun onViewRecycled(holder: PageHolder) {
         super.onViewRecycled(holder)
-        val gridView = holder.itemView as? AppGridPageView ?: return
-        val idx = attachedGridViews.indexOfValue(gridView)
-        if (idx >= 0) attachedGridViews.removeAt(idx)
+        val view = holder.itemView
+        if (view === hubView) {
+            hubView = null
+        } else if (view === activeFramesView) {
+            activeFramesView = null
+        } else if (view is AppGridPageView) {
+            val idx = attachedGridViews.indexOfValue(view)
+            if (idx >= 0) attachedGridViews.removeAt(idx)
+        }
     }
 
     private fun applyGridInsets(gridView: AppGridPageView) {

@@ -25,7 +25,7 @@ import org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
  * - Same-page & cross-page slot reordering
  * - Center-hover drop onto another AppItem -> creates a new FolderItem
  * - Center-hover drop onto a FolderItem -> merges AppItem into that folder
- * - Left/right screen edge hover auto-flips App Grid pages (and creates a new tail page)
+ * - Continuous left/right screen edge hover auto-flips App Grid pages & spawns a trailing page
  */
 class DragController(
     private val context: Context,
@@ -38,7 +38,8 @@ class DragController(
         fun getCurrentPagerPosition(): Int
         fun getTotalPagerCount(): Int
         fun setPagerPosition(position: Int)
-        fun getCurrentGridPageView(): AppGridPageView?
+        fun getGridPageViewAt(pagerPosition: Int): AppGridPageView?
+        fun onTrailingPageCreated(newGridPageIndex: Int)
         fun setPagerUserInputEnabled(enabled: Boolean)
         fun onDragStarted()
         fun onDragEnded()
@@ -63,42 +64,58 @@ class DragController(
     private var hoveredIsFolderMerge: Boolean = false
     private var highlightedTargetView: AppIconView? = null
     private var pendingEdgeDirection: Int = 0 // -1 left, +1 right, 0 none
+    private var lastLayerX: Float = 0f
+    private var lastLayerY: Float = 0f
 
     val isDragging: Boolean
         get() = session != null
 
-    private val edgeFlipRunnable = Runnable {
-        val dir = pendingEdgeDirection
-        if (!isDragging || dir == 0) return@Runnable
-        val currentPagerPos = callbacks.getCurrentPagerPosition()
-        if (dir < 0) {
-            if (currentPagerPos > BB10PageIndicatorView.PAGE_FIRST_GRID) {
-                callbacks.setPagerPosition(currentPagerPos - 1)
-                dragLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            }
-        } else {
-            val total = callbacks.getTotalPagerCount()
-            if (currentPagerPos + 1 < total) {
-                callbacks.setPagerPosition(currentPagerPos + 1)
-                dragLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    private val edgeFlipRunnable = object : Runnable {
+        override fun run() {
+            val dir = pendingEdgeDirection
+            if (!isDragging || dir == 0) return
+
+            val currentPagerPos = callbacks.getCurrentPagerPosition()
+            var flippedToPagerPos = -1
+
+            if (dir < 0) {
+                if (currentPagerPos > BB10PageIndicatorView.PAGE_FIRST_GRID) {
+                    flippedToPagerPos = currentPagerPos - 1
+                    callbacks.setPagerPosition(flippedToPagerPos)
+                    dragLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
             } else {
-                // Only spawn an extra trailing page if current last page has more than 1 item
-                // (or if dragged item originated on an earlier page).
-                val currentGridIdx = currentPagerPos - BB10PageIndicatorView.PAGE_FIRST_GRID
-                val currentGrid = repository.pages.value.getOrNull(currentGridIdx)
-                val s = session
-                val canSpawn = currentGrid != null &&
-                    (currentGrid.items.size > 1 || (s != null && s.fromGridPage != currentGridIdx))
-                if (canSpawn) {
-                    val newGridIdx = repository.ensureTrailingDropPage()
-                    handler.post {
-                        callbacks.setPagerPosition(BB10PageIndicatorView.PAGE_FIRST_GRID + newGridIdx)
+                val total = callbacks.getTotalPagerCount()
+                if (currentPagerPos + 1 < total) {
+                    flippedToPagerPos = currentPagerPos + 1
+                    callbacks.setPagerPosition(flippedToPagerPos)
+                    dragLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                } else {
+                    val currentGridIdx = currentPagerPos - BB10PageIndicatorView.PAGE_FIRST_GRID
+                    val currentGrid = repository.pages.value.getOrNull(currentGridIdx)
+                    val s = session
+                    val canSpawn = currentGrid != null &&
+                        (currentGrid.items.size > 1 || (s != null && s.fromGridPage != currentGridIdx))
+                    if (canSpawn) {
+                        val newGridIdx = repository.ensureTrailingDropPage()
+                        callbacks.onTrailingPageCreated(newGridIdx)
+                        flippedToPagerPos = BB10PageIndicatorView.PAGE_FIRST_GRID + newGridIdx
+                        callbacks.setPagerPosition(flippedToPagerPos)
                         dragLayer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
                 }
             }
+
+            if (flippedToPagerPos >= BB10PageIndicatorView.PAGE_FIRST_GRID) {
+                refreshHoverForPagerPosition(flippedToPagerPos, lastLayerX, lastLayerY)
+                // Re-arm timer while user continues holding finger in the edge margin
+                if (pendingEdgeDirection != 0) {
+                    handler.postDelayed(this, EDGE_FLIP_REPEAT_MS)
+                }
+            } else {
+                pendingEdgeDirection = 0
+            }
         }
-        pendingEdgeDirection = 0
     }
 
     fun startDrag(
@@ -116,6 +133,8 @@ class DragController(
         dragLayer.getLocationOnScreen(loc)
         val localX = rawX - loc[0]
         val localY = rawY - loc[1]
+        lastLayerX = localX
+        lastLayerY = localY
 
         val floatingSize = (iconPx * 1.15f).toInt()
         val floatingView = ImageView(context).apply {
@@ -153,9 +172,11 @@ class DragController(
         val active = session ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
+                lastLayerX = event.x
+                lastLayerY = event.y
                 active.floatingView.translationX = event.x - active.iconSizePx / 2f
                 active.floatingView.translationY = event.y - active.iconSizePx * 0.72f
-                updateHoverTarget(event.rawX, event.rawY, event.x)
+                updateHoverTarget(event.x, event.y)
                 return true
             }
             MotionEvent.ACTION_UP -> {
@@ -176,10 +197,7 @@ class DragController(
         }
     }
 
-    private fun updateHoverTarget(rawX: Float, rawY: Float, layerX: Float) {
-        val active = session ?: return
-
-        // Edge auto-flip check
+    private fun updateHoverTarget(layerX: Float, layerY: Float) {
         val newDir = when {
             layerX < edgeMarginPx -> -1
             layerX > dragLayer.width - edgeMarginPx -> 1
@@ -193,17 +211,30 @@ class DragController(
             }
         }
 
-        // Hit-test current AppGridPageView
-        val pagerPos = callbacks.getCurrentPagerPosition()
+        refreshHoverForPagerPosition(callbacks.getCurrentPagerPosition(), layerX, layerY)
+    }
+
+    private fun refreshHoverForPagerPosition(pagerPos: Int, layerX: Float, layerY: Float) {
+        val active = session ?: return
         val gridPageIdx = pagerPos - BB10PageIndicatorView.PAGE_FIRST_GRID
-        val gridView = callbacks.getCurrentGridPageView()
-        if (gridPageIdx < 0 || gridView == null) {
+        if (gridPageIdx < 0) {
             clearHighlight()
             return
         }
 
-        val hit = gridView.hitTestCell(rawX, rawY)
         hoveredGridPage = gridPageIdx
+        val gridView = callbacks.getGridPageViewAt(pagerPos)
+        if (gridView == null) {
+            clearHighlight()
+            val targetItems = repository.pages.value.getOrNull(gridPageIdx)?.items
+            hoveredSlotIndex = targetItems?.size ?: 0
+            hoveredIsFolderMerge = false
+            return
+        }
+
+        // Hit-test using viewport-local coordinates so mid-scroll ViewPager translation
+        // never skews column/row resolution.
+        val hit = gridView.hitTestViewportCoords(layerX, layerY)
         hoveredSlotIndex = hit.slotIndex
 
         val isSameItem = (gridPageIdx == active.fromGridPage && hit.slotIndex == active.fromSlotIndex)
@@ -292,6 +323,7 @@ class DragController(
     }
 
     companion object {
-        private const val EDGE_FLIP_DELAY_MS = 520L
+        private const val EDGE_FLIP_DELAY_MS = 500L
+        private const val EDGE_FLIP_REPEAT_MS = 640L
     }
 }

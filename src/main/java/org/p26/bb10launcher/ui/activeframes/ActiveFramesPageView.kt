@@ -78,35 +78,26 @@ class ActiveFramesPageView @JvmOverloads constructor(
     fun getActiveFrameCount(): Int = taskCount
 
     /**
-     * Computes the exact screen-space [RectF] where [packageName]'s Active Frame card sits (or
-     * Slot 0 when minimizing a newly opened app), enabling Android's GestureNavContract to
-     * shrink the closing window smoothly into that Active Frame card.
+     * Computes the exact screen-space [RectF] of Slot 0 where the closing app will settle in
+     * Active Frames, resetting scroll to top so QuickStep shrinks the window cleanly into Slot 0.
      */
-    fun resolveGestureTargetScreenRect(packageName: String): RectF? {
+    fun resolveGestureTargetScreenRect(packageName: String, userId: Int): RectF? {
         if (width <= 0 || height <= 0) return null
-
-        val loc = IntArray(2)
-        // 1. Check if an existing card for this package is already laid out on screen
-        val existingCard = framesLayout.getCardViewForPackage(packageName)
-        if (existingCard != null && existingCard.width > 0 && existingCard.height > 0) {
-            existingCard.getLocationOnScreen(loc)
-            return RectF(
-                loc[0].toFloat(),
-                loc[1].toFloat(),
-                (loc[0] + existingCard.width).toFloat(),
-                (loc[1] + existingCard.height).toFloat(),
-            )
+        if (scrollView.scrollY != 0) {
+            scrollView.scrollTo(0, 0)
         }
 
-        // 2. Newly minimized app becomes Slot 0 in (taskCount + 1) layout
-        val predictedCount = (taskCount + 1).coerceAtLeast(1)
+        val alreadyInRecents = framesLayout.hasTask(packageName, userId)
+        val predictedCount = if (alreadyInRecents) taskCount.coerceAtLeast(1) else (taskCount + 1).coerceAtLeast(1)
         val localRect = framesLayout.computePredictableSlotRect(0, predictedCount) ?: return null
+
+        val loc = IntArray(2)
         framesLayout.getLocationOnScreen(loc)
         return RectF(
             (loc[0] + localRect.left).toFloat(),
-            (loc[1] + localRect.top - scrollView.scrollY).toFloat(),
+            (loc[1] + localRect.top).toFloat(),
             (loc[0] + localRect.right).toFloat(),
-            (loc[1] + localRect.bottom - scrollView.scrollY).toFloat(),
+            (loc[1] + localRect.bottom).toFloat(),
         )
     }
 

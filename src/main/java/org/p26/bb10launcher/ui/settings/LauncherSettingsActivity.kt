@@ -5,7 +5,6 @@
 
 package org.p26.bb10launcher.ui.settings
 
-import android.content.ComponentName
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -194,11 +193,11 @@ class LauncherSettingsActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(if (isLeft) R.string.settings_left_shortcut else R.string.settings_right_shortcut)
             .setItems(labels) { _, which ->
-                val flattened = apps[which].componentName.flattenToShortString()
+                val entryKey = apps[which].key
                 if (isLeft) {
-                    app.prefs.leftShortcutComponent = flattened
+                    app.prefs.leftShortcutComponent = entryKey
                 } else {
-                    app.prefs.rightShortcutComponent = flattened
+                    app.prefs.rightShortcutComponent = entryKey
                 }
                 rebuildSettingsList()
             }
@@ -222,13 +221,12 @@ class LauncherSettingsActivity : AppCompatActivity() {
     }
 
     private fun resolveShortcutName(
-        flattened: String?,
+        shortcutKeyOrComponent: String?,
         defaultLabel: String,
         allApps: List<org.p26.bb10launcher.model.AppEntry>,
     ): String {
-        if (flattened.isNullOrBlank()) return defaultLabel
-        val cn = ComponentName.unflattenFromString(flattened) ?: return defaultLabel
-        return allApps.firstOrNull { it.componentName == cn }?.label ?: defaultLabel
+        return SystemActions.resolveShortcutEntry(shortcutKeyOrComponent, allApps)?.label
+            ?: defaultLabel
     }
 
     private fun addSectionHeader(title: String) {

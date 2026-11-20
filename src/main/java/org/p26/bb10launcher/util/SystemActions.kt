@@ -25,55 +25,59 @@ object SystemActions {
     fun launchApp(context: Context, entry: AppEntry, sourceView: View? = null) {
         try {
             val launcherApps = context.getSystemService(LauncherApps::class.java)
-            val opts = if (sourceView != null) {
-                ActivityOptions.makeClipRevealAnimation(
-                    sourceView,
-                    0,
-                    0,
-                    sourceView.width,
-                    sourceView.height,
-                ).toBundle()
-            } else {
-                null
-            }
+            val opts = makeRevealBundle(sourceView)
             launcherApps.startMainActivity(entry.componentName, entry.userHandle, null, opts)
         } catch (_: Exception) {
             Toast.makeText(context, R.string.toast_cannot_launch, Toast.LENGTH_SHORT).show()
         }
     }
 
-    fun launchComponentOrFallback(
+    fun resolveShortcutEntry(shortcutKeyOrComponent: String?, allApps: List<AppEntry>): AppEntry? {
+        if (shortcutKeyOrComponent.isNullOrBlank()) return null
+        allApps.firstOrNull { it.key == shortcutKeyOrComponent }?.let { return it }
+        val cn = ComponentName.unflattenFromString(shortcutKeyOrComponent.substringBefore('#'))
+            ?: return null
+        return allApps.firstOrNull { it.componentName == cn }
+    }
+
+    fun launchShortcutOrFallback(
         context: Context,
-        componentFlattened: String?,
+        shortcutKeyOrComponent: String?,
+        allApps: List<AppEntry>,
         fallbackIntent: () -> Intent,
         sourceView: View? = null,
     ) {
-        if (!componentFlattened.isNullOrBlank()) {
-            val cn = ComponentName.unflattenFromString(componentFlattened)
+        val opts = makeRevealBundle(sourceView)
+        val matchedEntry = resolveShortcutEntry(shortcutKeyOrComponent, allApps)
+        if (matchedEntry != null) {
+            try {
+                val launcherApps = context.getSystemService(LauncherApps::class.java)
+                launcherApps.startMainActivity(
+                    matchedEntry.componentName,
+                    matchedEntry.userHandle,
+                    null,
+                    opts,
+                )
+                return
+            } catch (_: Exception) {
+                // Fall through to system default intent
+            }
+        } else if (!shortcutKeyOrComponent.isNullOrBlank()) {
+            val cn = ComponentName.unflattenFromString(shortcutKeyOrComponent.substringBefore('#'))
             if (cn != null) {
                 try {
                     val launcherApps = context.getSystemService(LauncherApps::class.java)
-                    launcherApps.startMainActivity(cn, Process.myUserHandle(), null, null)
+                    launcherApps.startMainActivity(cn, Process.myUserHandle(), null, opts)
                     return
                 } catch (_: Exception) {
-                    // Fall through to system default intent
+                    // Fall through
                 }
             }
         }
+
         try {
             val intent = fallbackIntent().apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val opts = if (sourceView != null) {
-                ActivityOptions.makeClipRevealAnimation(
-                    sourceView,
-                    0,
-                    0,
-                    sourceView.width,
-                    sourceView.height,
-                ).toBundle()
-            } else {
-                null
             }
             context.startActivity(intent, opts)
         } catch (_: Exception) {
@@ -81,19 +85,31 @@ object SystemActions {
         }
     }
 
-    fun launchDefaultPhone(context: Context, customComponent: String?, sourceView: View? = null) {
-        launchComponentOrFallback(
+    fun launchDefaultPhone(
+        context: Context,
+        customShortcut: String?,
+        allApps: List<AppEntry>,
+        sourceView: View? = null,
+    ) {
+        launchShortcutOrFallback(
             context = context,
-            componentFlattened = customComponent,
+            shortcutKeyOrComponent = customShortcut,
+            allApps = allApps,
             fallbackIntent = { Intent(Intent.ACTION_DIAL) },
             sourceView = sourceView,
         )
     }
 
-    fun launchDefaultCamera(context: Context, customComponent: String?, sourceView: View? = null) {
-        launchComponentOrFallback(
+    fun launchDefaultCamera(
+        context: Context,
+        customShortcut: String?,
+        allApps: List<AppEntry>,
+        sourceView: View? = null,
+    ) {
+        launchShortcutOrFallback(
             context = context,
-            componentFlattened = customComponent,
+            shortcutKeyOrComponent = customShortcut,
+            allApps = allApps,
             fallbackIntent = { Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA) },
             sourceView = sourceView,
         )
@@ -116,6 +132,7 @@ object SystemActions {
         try {
             val intent = Intent(Intent.ACTION_DELETE).apply {
                 data = Uri.fromParts("package", entry.packageName, null)
+                putExtra(Intent.EXTRA_USER, entry.userHandle)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -129,9 +146,11 @@ object SystemActions {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            context.startActivity(Intent.createChooser(intent, context.getString(R.string.menu_change_wallpaper)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            context.startActivity(
+                Intent.createChooser(intent, context.getString(R.string.menu_change_wallpaper)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
         } catch (_: Exception) {
             // Ignore if no picker exists
         }
@@ -158,4 +177,17 @@ object SystemActions {
     fun hapticLongPress(view: View) {
         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
+
+    private fun makeRevealBundle(sourceView: View?) =
+        if (sourceView != null && sourceView.width > 0 && sourceView.height > 0) {
+            ActivityOptions.makeClipRevealAnimation(
+                sourceView,
+                0,
+                0,
+                sourceView.width,
+                sourceView.height,
+            ).toBundle()
+        } else {
+            null
+        }
 }

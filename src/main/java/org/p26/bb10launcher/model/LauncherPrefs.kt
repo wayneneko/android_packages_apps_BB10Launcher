@@ -25,14 +25,14 @@ class LauncherPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_SHOW_WALLPAPER_WHEN_EMPTY, value).apply()
         }
 
-    /** Null or blank means default system Phone dialer. */
+    /** Null or blank means default system Phone dialer. Stores AppEntry.key (`component#serial`). */
     var leftShortcutComponent: String?
         get() = prefs.getString(KEY_LEFT_SHORTCUT, null)?.takeIf { it.isNotBlank() }
         set(value) {
             prefs.edit().putString(KEY_LEFT_SHORTCUT, value).apply()
         }
 
-    /** Null or blank means default system Camera. */
+    /** Null or blank means default system Camera. Stores AppEntry.key (`component#serial`). */
     var rightShortcutComponent: String?
         get() = prefs.getString(KEY_RIGHT_SHORTCUT, null)?.takeIf { it.isNotBlank() }
         set(value) {
@@ -40,32 +40,35 @@ class LauncherPrefs(context: Context) {
         }
 
     var hiddenAppKeys: Set<String>
-        get() = prefs.getStringSet(KEY_HIDDEN_APPS, emptySet())?.toSet() ?: emptySet()
-        set(value) {
+        @Synchronized get() = prefs.getStringSet(KEY_HIDDEN_APPS, emptySet())?.toSet() ?: emptySet()
+        @Synchronized set(value) {
             prefs.edit().putStringSet(KEY_HIDDEN_APPS, value.toSet()).apply()
         }
 
+    @Synchronized
     fun addHiddenApp(appKey: String) {
         hiddenAppKeys = hiddenAppKeys + appKey
     }
 
+    @Synchronized
     fun removeHiddenApp(appKey: String) {
         hiddenAppKeys = hiddenAppKeys - appKey
     }
 
-    var lockedTaskPackages: Set<String>
-        get() = prefs.getStringSet(KEY_LOCKED_TASKS, emptySet())?.toSet() ?: emptySet()
-        set(value) {
+    var lockedTaskKeys: Set<String>
+        @Synchronized get() = prefs.getStringSet(KEY_LOCKED_TASKS, emptySet())?.toSet() ?: emptySet()
+        @Synchronized set(value) {
             prefs.edit().putStringSet(KEY_LOCKED_TASKS, value.toSet()).apply()
         }
 
-    fun toggleLockedTaskPackage(packageName: String): Boolean {
-        val current = lockedTaskPackages
-        return if (packageName in current) {
-            lockedTaskPackages = current - packageName
+    @Synchronized
+    fun toggleLockedTask(taskLockKey: String): Boolean {
+        val current = lockedTaskKeys
+        return if (taskLockKey in current) {
+            lockedTaskKeys = current - taskLockKey
             false
         } else {
-            lockedTaskPackages = current + packageName
+            lockedTaskKeys = current + taskLockKey
             true
         }
     }
@@ -86,5 +89,7 @@ class LauncherPrefs(context: Context) {
         const val KEY_RIGHT_SHORTCUT = "right_shortcut_component"
         const val KEY_HIDDEN_APPS = "hidden_app_keys"
         const val KEY_LOCKED_TASKS = "locked_task_packages"
+
+        fun makeTaskLockKey(packageName: String, userId: Int): String = "$packageName#$userId"
     }
 }

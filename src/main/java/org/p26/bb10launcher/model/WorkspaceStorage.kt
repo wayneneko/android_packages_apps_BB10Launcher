@@ -6,13 +6,14 @@
 package org.p26.bb10launcher.model
 
 import android.content.Context
+import android.util.AtomicFile
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 /**
- * Atomic JSON storage for the flat App Grid layout (pages, ordering, and folders).
+ * Thread-safe AtomicFile JSON storage for the flat App Grid layout (pages, ordering, and folders).
  */
 class WorkspaceStorage(private val context: Context) {
 
@@ -29,14 +30,16 @@ class WorkspaceStorage(private val context: Context) {
         val pages: List<List<StoredSlot>>,
     )
 
-    private val storageFile: File
-        get() = File(context.filesDir, FILE_NAME)
+    private val atomicFile: AtomicFile
+        get() = AtomicFile(File(context.filesDir, FILE_NAME))
 
+    @Synchronized
     fun load(): StoredWorkspace? {
-        val file = storageFile
-        if (!file.exists()) return null
+        val af = atomicFile
+        if (!af.baseFile.exists()) return null
         return try {
-            val root = JSONObject(file.readText())
+            val bytes = af.readFully()
+            val root = JSONObject(String(bytes, Charsets.UTF_8))
             val pagesJson = root.optJSONArray("pages") ?: return null
             val pages = mutableListOf<List<StoredSlot>>()
             for (i in 0 until pagesJson.length()) {
@@ -75,7 +78,10 @@ class WorkspaceStorage(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun save(pages: List<GridPage>) {
+        val af = atomicFile
+        var stream: java.io.FileOutputStream? = null
         try {
             val pagesJson = JSONArray()
             for (page in pages) {
@@ -104,19 +110,20 @@ class WorkspaceStorage(private val context: Context) {
             root.put("version", 1)
             root.put("pages", pagesJson)
 
-            val tmpFile = File(context.filesDir, "$FILE_NAME.tmp")
-            tmpFile.writeText(root.toString())
-            if (!tmpFile.renameTo(storageFile)) {
-                storageFile.writeText(root.toString())
-                tmpFile.delete()
-            }
+            stream = af.startWrite()
+            stream.write(root.toString().toByteArray(Charsets.UTF_8))
+            af.finishWrite(stream)
         } catch (e: Exception) {
+            if (stream != null) {
+                af.failWrite(stream)
+            }
             Log.e(TAG, "Failed to persist workspace layout", e)
         }
     }
 
+    @Synchronized
     fun clear() {
-        storageFile.delete()
+        atomicFile.delete()
     }
 
     companion object {

@@ -5,7 +5,6 @@
 
 package org.p26.bb10launcher
 
-import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -51,13 +50,6 @@ import org.p26.bb10launcher.util.SystemActions
 /**
  * Main BB10 Home Activity implementing the 3-zone horizontal BlackBerry Flow:
  *   [Page 0: BlackBerry Hub] <-> [Page 1: Active Frames (Home)] <-> [Page 2..N: Flat App Grid]
- *
- * Uses asymmetric BB10 Flow transition physics:
- *   - Home -> Hub (right swipe): layered curtain/peel reveal where Home + Bottom Bar slide
- *     rightward over the 100% stationary full-screen Hub underneath.
- *   - Home <-> App Grid pages: classic 1:1 horizontal paging over the shared wallpaper plane.
- *   - GestureNavContract: replies with the closing app's Active Frame card RectF so Android's
- *     swipe-up gesture spring-shrinks the window directly into its Active Frame slot.
  */
 class LauncherActivity : AppCompatActivity() {
 
@@ -134,6 +126,11 @@ class LauncherActivity : AppCompatActivity() {
         app.recentTasksRepository.refreshNow()
     }
 
+    override fun onStop() {
+        dragController.cancelDrag()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         app.prefs.unregisterListener(prefsListener)
         super.onDestroy()
@@ -152,8 +149,6 @@ class LauncherActivity : AppCompatActivity() {
 
         app.recentTasksRepository.refreshNow()
 
-        // If returning from an in-app swipe-up gesture, land immediately on Active Frames
-        // and send back the target Active Frame card bounds for seamless window shrink!
         if (handleGestureContractIfPresent(intent)) {
             return
         }
@@ -168,8 +163,8 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun handleGestureContractIfPresent(intent: Intent?): Boolean {
         val contract = GestureContractHelper.consumeFromIntent(intent) ?: return false
+        initialLandingDone = true
 
-        // Ensure Active Frames page is visible right away so the closing app lands into its card
         if (flowPager.currentItem != BB10PageIndicatorView.PAGE_ACTIVE_FRAMES) {
             flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, false)
             flowPager.requestTransform()
@@ -181,8 +176,10 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         flowPager.post {
-            val rect = pagerAdapter.activeFramesView
-                ?.resolveGestureTargetScreenRect(contract.componentName.packageName)
+            val rect = pagerAdapter.activeFramesView?.resolveGestureTargetScreenRect(
+                contract.componentName.packageName,
+                contract.userHandle.identifier,
+            )
             if (rect != null) {
                 contract.sendTargetPosition(rect)
             }
@@ -224,8 +221,12 @@ class LauncherActivity : AppCompatActivity() {
                 override fun setPagerPosition(position: Int) {
                     flowPager.setCurrentItem(position, true)
                 }
-                override fun getCurrentGridPageView(): AppGridPageView? {
-                    return pagerAdapter.getGridPageViewAt(flowPager.currentItem)
+                override fun getGridPageViewAt(pagerPosition: Int): AppGridPageView? {
+                    return pagerAdapter.getGridPageViewAt(pagerPosition)
+                }
+                override fun onTrailingPageCreated(newGridPageIndex: Int) {
+                    pagerAdapter.insertTrailingEmptyGridPage(newGridPageIndex)
+                    bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, flowPager.currentItem)
                 }
                 override fun setPagerUserInputEnabled(enabled: Boolean) {
                     flowPager.isUserInputEnabled = enabled
@@ -233,8 +234,8 @@ class LauncherActivity : AppCompatActivity() {
                 override fun onDragStarted() {
                     if (!isEditMode) {
                         isEditMode = true
+                        pagerAdapter.setEditModeInPlace(true)
                         showEditModeBar(true)
-                        pagerAdapter.getGridPageViewAt(flowPager.currentItem)?.setEditModeInPlace(true)
                     }
                 }
                 override fun onDragEnded() {
@@ -429,8 +430,6 @@ class LauncherActivity : AppCompatActivity() {
                         previousTaskCount = tasks.size
                         pagerAdapter.updateActiveFrames(tasks)
 
-                        // Authentic BB10 10.3 rule: if user disabled "Show wallpaper when all apps
-                        // are closed" and just closed the final card, glide to App Grid Page 1.
                         if (hadTasks &&
                             tasks.isEmpty() &&
                             !app.prefs.showWallpaperWhenEmpty &&
@@ -540,7 +539,7 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 override fun onFolderDismissed() {
-                    applyAdapterState()
+                    // Rename updates flow automatically via observeState(); avoid redundant full rebinds
                 }
             },
         )
@@ -554,7 +553,7 @@ class LauncherActivity : AppCompatActivity() {
         }
 
         val actions = mutableListOf<Pair<String, () -> Unit>>(
-            lockLabel to { app.recentTasksRepository.toggleLock(task.packageName) },
+            lockLabel to { app.recentTasksRepository.toggleLock(task.packageName, task.userId) },
             getString(R.string.app_action_app_info) to {
                 val entry = AppEntry(
                     componentName = task.componentName,

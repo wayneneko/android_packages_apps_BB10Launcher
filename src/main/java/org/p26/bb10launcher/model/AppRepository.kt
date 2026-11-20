@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +34,11 @@ class AppRepository(
     private val storage: WorkspaceStorage,
     private val iconLoader: IconLoader,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Single-threaded IO dispatcher guarantees strictly ordered workspace persistence
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val iconWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val userManager = context.getSystemService(UserManager::class.java)
@@ -44,11 +49,11 @@ class AppRepository(
     private val _pages = MutableStateFlow<List<GridPage>>(emptyList())
     val pages: StateFlow<List<GridPage>> = _pages.asStateFlow()
 
-    /** Package names currently having unread Hub items (drives red '*' splat badges). */
     private val _unreadPackages = MutableStateFlow<Set<String>>(emptySet())
     val unreadPackages: StateFlow<Set<String>> = _unreadPackages.asStateFlow()
 
     private var started = false
+    private var hasLoadedOnce = false
     private val lock = Any()
 
     private val launcherCallback = object : LauncherApps.Callback() {
@@ -99,11 +104,20 @@ class AppRepository(
             val hidden = prefs.hiddenAppKeys
             val capacity = prefs.gridSpec.capacity
 
+            val rebuilt: List<GridPage>
             synchronized(lock) {
-                val rebuilt = reconcileWorkspace(installed, installedByKey, hidden, capacity)
+                rebuilt = reconcileWorkspaceLocked(installed, installedByKey, hidden, capacity)
+                hasLoadedOnce = true
                 _allApps.value = installed
                 _pages.value = rebuilt
-                storage.save(rebuilt)
+            }
+            storage.save(rebuilt)
+
+            // Pre-warm icon cache off the UI thread so first App Grid swipe is 60fps
+            iconWarmupScope.launch {
+                for (entry in installed) {
+                    iconLoader.getAppIcon(entry)
+                }
             }
         }
     }
@@ -111,26 +125,18 @@ class AppRepository(
     fun refreshForGridSpecChange() {
         scope.launch {
             val capacity = prefs.gridSpec.capacity
+            val normalized: List<GridPage>
             synchronized(lock) {
                 val currentItems = _pages.value.map { it.items.toMutableList() }.toMutableList()
-                val normalized = normalizePages(currentItems, capacity)
+                normalized = normalizePages(currentItems, capacity)
                 _pages.value = normalized
-                storage.save(normalized)
             }
+            storage.save(normalized)
         }
     }
 
     fun updateUnreadPackages(packages: Set<String>) {
         _unreadPackages.value = packages
-    }
-
-    fun hasUnread(item: LauncherItem): Boolean {
-        val unread = _unreadPackages.value
-        if (unread.isEmpty()) return false
-        return when (item) {
-            is LauncherItem.AppItem -> unread.contains(item.entry.packageName)
-            is LauncherItem.FolderItem -> item.apps.any { unread.contains(it.entry.packageName) }
-        }
     }
 
     fun getFolderById(folderId: String): LauncherItem.FolderItem? {
@@ -153,10 +159,6 @@ class AppRepository(
         return 0
     }
 
-    /**
-     * Appends an empty trailing page during cross-page drag so the user can drop an item
-     * onto a fresh page beyond the current last page.
-     */
     fun ensureTrailingDropPage(): Int {
         synchronized(lock) {
             val current = _pages.value
@@ -170,6 +172,7 @@ class AppRepository(
     }
 
     fun trimEmptyPages() {
+        val snapshotToSave: List<GridPage>?
         synchronized(lock) {
             val nonEmpty = _pages.value
                 .filter { it.items.isNotEmpty() }
@@ -177,15 +180,16 @@ class AppRepository(
             val finalPages = if (nonEmpty.isEmpty()) listOf(GridPage(0, emptyList())) else nonEmpty
             if (finalPages != _pages.value) {
                 _pages.value = finalPages
-                storage.save(finalPages)
+                snapshotToSave = finalPages
+            } else {
+                snapshotToSave = null
             }
+        }
+        if (snapshotToSave != null) {
+            scope.launch { storage.save(snapshotToSave) }
         }
     }
 
-    /**
-     * Moves an item from (fromPage, fromIndex) to (toPage, toIndex).
-     * If destination page exceeds capacity, cascades the last item onto the next page.
-     */
     fun moveItem(fromPage: Int, fromIndex: Int, toPage: Int, toIndex: Int): Boolean {
         synchronized(lock) {
             val capacity = prefs.gridSpec.capacity
@@ -203,7 +207,6 @@ class AppRepository(
             val clampedTarget = toIndex.coerceIn(0, dstList.size)
             dstList.add(clampedTarget, item)
 
-            // Cascade overflow to subsequent pages if moving onto a full page
             var pageIdx = toPage
             while (pageIdx < mutablePages.size && mutablePages[pageIdx].size > capacity) {
                 val overflow = mutablePages[pageIdx].removeAt(mutablePages[pageIdx].lastIndex)
@@ -219,9 +222,6 @@ class AppRepository(
         }
     }
 
-    /**
-     * Drops a dragged AppItem onto another AppItem to create a new FolderItem.
-     */
     fun createFolder(
         fromPage: Int,
         fromIndex: Int,
@@ -245,7 +245,6 @@ class AppRepository(
                 apps = listOf(target, dragged),
             )
 
-            // Replace target first, then remove dragged (adjusting index if on same page)
             mutablePages[targetPage][targetIndex] = newFolder
             mutablePages[fromPage].removeAt(fromIndex)
 
@@ -254,9 +253,6 @@ class AppRepository(
         }
     }
 
-    /**
-     * Drops a dragged AppItem into an existing FolderItem.
-     */
     fun addAppToFolder(
         fromPage: Int,
         fromIndex: Int,
@@ -300,10 +296,6 @@ class AppRepository(
         }
     }
 
-    /**
-     * Moves an app out of a folder onto the requested grid page (or next page with room).
-     * Dissolves the folder automatically if it becomes empty.
-     */
     fun moveAppOutOfFolder(folderId: String, appKey: String, preferredPage: Int): Boolean {
         synchronized(lock) {
             val capacity = prefs.gridSpec.capacity
@@ -361,6 +353,7 @@ class AppRepository(
 
     fun resetLayout() {
         synchronized(lock) {
+            hasLoadedOnce = false
             storage.clear()
         }
         reloadApps()
@@ -383,9 +376,9 @@ class AppRepository(
     private fun queryInstalledApps(): List<AppEntry> {
         val myPackage = context.packageName
         val profiles = try {
-            userManager.userProfiles
+            launcherApps.profiles.takeIf { it.isNotEmpty() } ?: userManager.userProfiles
         } catch (_: Exception) {
-            listOf(android.os.Process.myUserHandle())
+            listOf(Process.myUserHandle())
         }
 
         val entries = mutableListOf<AppEntry>()
@@ -417,17 +410,34 @@ class AppRepository(
         return entries
     }
 
-    private fun reconcileWorkspace(
+    private fun reconcileWorkspaceLocked(
         installed: List<AppEntry>,
         installedByKey: Map<String, AppEntry>,
         hiddenKeys: Set<String>,
         capacity: Int,
     ): List<GridPage> {
         val visibleByKey = installedByKey.filterKeys { it !in hiddenKeys }
-        val stored = storage.load()
 
-        if (stored == null) {
-            // First launch or after reset: distribute alphabetically across flat pages
+        // Prefer live in-memory pages once initialized so concurrent UI edits are never
+        // overwritten by an older disk snapshot; only read from disk on cold start / reset.
+        val sourceSlots: List<List<WorkspaceStorage.StoredSlot>>? = if (hasLoadedOnce) {
+            _pages.value.map { page ->
+                page.items.map { item ->
+                    when (item) {
+                        is LauncherItem.AppItem -> WorkspaceStorage.StoredSlot.App(item.appKey)
+                        is LauncherItem.FolderItem -> WorkspaceStorage.StoredSlot.Folder(
+                            folderId = item.folderId,
+                            title = item.title,
+                            appKeys = item.apps.map { it.appKey },
+                        )
+                    }
+                }
+            }
+        } else {
+            storage.load()?.pages
+        }
+
+        if (sourceSlots == null) {
             val visibleApps = installed.filter { it.key !in hiddenKeys }
             val pages = mutableListOf<MutableList<LauncherItem>>()
             for (entry in visibleApps) {
@@ -440,7 +450,7 @@ class AppRepository(
         val placedKeys = mutableSetOf<String>()
         val pages = mutableListOf<MutableList<LauncherItem>>()
 
-        for (storedPage in stored.pages) {
+        for (storedPage in sourceSlots) {
             val pageItems = mutableListOf<LauncherItem>()
             for (slot in storedPage) {
                 when (slot) {
@@ -475,10 +485,8 @@ class AppRepository(
             }
         }
 
-        // Normalize for current grid capacity before appending newly installed apps
         val normalizedMutable = normalizePagesMutable(pages, capacity)
 
-        // Append newly installed (or newly unhidden) apps to tail pages
         for (entry in installed) {
             if (entry.key !in hiddenKeys && placedKeys.add(entry.key)) {
                 appendToLastAvailablePage(

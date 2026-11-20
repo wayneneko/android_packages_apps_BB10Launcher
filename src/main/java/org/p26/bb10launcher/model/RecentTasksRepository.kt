@@ -12,8 +12,8 @@ import android.app.TaskStackListener
 import android.app.WindowConfiguration
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.LauncherApps
 import android.graphics.Bitmap
-import android.os.Process
 import android.os.UserHandle
 import android.util.Log
 import android.util.LruCache
@@ -33,13 +33,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.util.IconLoader
+import java.util.Collections
 
 /**
  * Privileged system task & live window snapshot repository backing BB10 Active Frames.
  *
- * Uses [ActivityTaskManager], [TaskStackListener], and [TaskSnapshotManager] directly via
- * platform APIs (`START_TASKS_FROM_RECENTS`, `REMOVE_TASKS`, `MANAGE_ACTIVITY_TASKS`,
- * `READ_FRAME_BUFFER`).
+ * All IPC refreshes and removals execute on a single-threaded IO dispatcher to prevent
+ * stale refresh emissions from resurrecting optimistically dismissed tasks.
  */
 class RecentTasksRepository(
     private val context: Context,
@@ -52,15 +52,20 @@ class RecentTasksRepository(
         val topInsetPx: Int,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serialIo = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serialIo)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     private val atm = ActivityTaskManager.getInstance()
+    private val launcherApps = context.getSystemService(LauncherApps::class.java)
     private val defaultFallbackColor = ContextCompat.getColor(context, R.color.bb10_card_preview_fallback)
 
     private val _tasks = MutableStateFlow<List<ActiveFrameTask>>(emptyList())
     val tasks: StateFlow<List<ActiveFrameTask>> = _tasks.asStateFlow()
 
-    private val snapshotCache = object : LruCache<Int, CachedSnapshot>(28) {}
+    private val snapshotCache = object : LruCache<Int, CachedSnapshot>(24) {}
     private val labelCache = object : LruCache<String, String>(96) {}
+    private val pendingRemovalTaskIds: MutableSet<Int> = Collections.synchronizedSet(HashSet())
 
     private var refreshJob: Job? = null
     private var started = false
@@ -75,9 +80,8 @@ class RecentTasksRepository(
         }
 
         override fun onTaskRemoved(taskId: Int) {
-            synchronized(snapshotCache) {
-                snapshotCache.remove(taskId)
-            }
+            pendingRemovalTaskIds.remove(taskId)
+            snapshotCache.remove(taskId)
             scheduleRefresh(15L)
         }
     }
@@ -85,19 +89,22 @@ class RecentTasksRepository(
     private val snapshotListener = object : TaskSnapshotListener() {
         override fun onTaskSnapshotChanged(taskId: Int, snapshot: TaskSnapshot?) {
             if (snapshot != null) {
-                cacheWrappedSnapshot(taskId, snapshot)
-            } else {
-                synchronized(snapshotCache) {
-                    snapshotCache.remove(taskId)
+                try {
+                    cacheWrappedSnapshot(taskId, snapshot)
+                } finally {
+                    try {
+                        snapshot.closeBuffer()
+                    } catch (_: Exception) {
+                    }
                 }
+            } else {
+                snapshotCache.remove(taskId)
             }
             scheduleRefresh(25L)
         }
 
         override fun onTaskSnapshotReleased(taskId: Int) {
-            synchronized(snapshotCache) {
-                snapshotCache.remove(taskId)
-            }
+            snapshotCache.remove(taskId)
         }
     }
 
@@ -133,7 +140,7 @@ class RecentTasksRepository(
     }
 
     fun resumeTask(context: Context, task: ActiveFrameTask, sourceView: View? = null) {
-        scope.launch(Dispatchers.Main) {
+        mainScope.launch {
             val opts = if (sourceView != null && sourceView.width > 0 && sourceView.height > 0) {
                 ActivityOptions.makeClipRevealAnimation(
                     sourceView,
@@ -156,31 +163,37 @@ class RecentTasksRepository(
 
             if (!startedOk) {
                 try {
-                    val launcherApps = context.getSystemService(android.content.pm.LauncherApps::class.java)
-                    launcherApps.startMainActivity(
-                        task.componentName,
-                        UserHandle.of(task.userId),
-                        null,
-                        opts,
-                    )
+                    val user = UserHandle.of(task.userId)
+                    val launchCn = launcherApps.getActivityList(task.packageName, user)
+                        .firstOrNull()?.componentName
+                    if (launchCn != null) {
+                        launcherApps.startMainActivity(launchCn, user, null, opts)
+                    } else {
+                        context.packageManager.getLaunchIntentForPackage(task.packageName)?.let {
+                            it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(it, opts)
+                        }
+                    }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Fallback launch failed for ${task.componentName}", e)
+                    Log.e(TAG, "Fallback launch failed for ${task.packageName}", e)
                 }
             }
         }
     }
 
     fun closeTask(taskId: Int) {
-        // Optimistic immediate UI update for crisp BB10 card dismissal
+        pendingRemovalTaskIds.add(taskId)
+        refreshJob?.cancel()
         _tasks.value = _tasks.value.filterNot { it.taskId == taskId }
-        synchronized(snapshotCache) {
-            snapshotCache.remove(taskId)
-        }
+        snapshotCache.remove(taskId)
+
         scope.launch {
             try {
                 ActivityTaskManager.getService().removeTask(taskId)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to remove task $taskId", e)
+            } finally {
+                pendingRemovalTaskIds.remove(taskId)
             }
             loadRecentTasksInternal()
         }
@@ -189,26 +202,37 @@ class RecentTasksRepository(
     fun closeAllUnlockedTasks() {
         val toClose = _tasks.value.filterNot { it.isLocked }
         if (toClose.isEmpty()) return
+
+        toClose.forEach {
+            pendingRemovalTaskIds.add(it.taskId)
+            snapshotCache.remove(it.taskId)
+        }
+        refreshJob?.cancel()
         _tasks.value = _tasks.value.filter { it.isLocked }
+
         scope.launch {
             for (t in toClose) {
-                synchronized(snapshotCache) {
-                    snapshotCache.remove(t.taskId)
-                }
                 try {
                     ActivityTaskManager.getService().removeTask(t.taskId)
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to remove task ${t.taskId}", e)
+                } finally {
+                    pendingRemovalTaskIds.remove(t.taskId)
                 }
             }
             loadRecentTasksInternal()
         }
     }
 
-    fun toggleLock(packageName: String): Boolean {
-        val nowLocked = prefs.toggleLockedTaskPackage(packageName)
+    fun toggleLock(packageName: String, userId: Int): Boolean {
+        val lockKey = LauncherPrefs.makeTaskLockKey(packageName, userId)
+        val nowLocked = prefs.toggleLockedTask(lockKey)
         _tasks.value = _tasks.value.map { task ->
-            if (task.packageName == packageName) task.copy(isLocked = nowLocked) else task
+            if (task.packageName == packageName && task.userId == userId) {
+                task.copy(isLocked = nowLocked)
+            } else {
+                task
+            }
         }
         return nowLocked
     }
@@ -226,12 +250,12 @@ class RecentTasksRepository(
             return
         }
 
-        val lockedPackages = prefs.lockedTaskPackages
+        val lockedKeys = prefs.lockedTaskKeys
         val myPackage = context.packageName
         val result = ArrayList<ActiveFrameTask>(rawList.size)
 
         for (info in rawList) {
-            if (info.taskId < 0) continue
+            if (info.taskId < 0 || info.taskId in pendingRemovalTaskIds) continue
             if (info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_HOME ||
                 info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_RECENTS ||
                 info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_ASSISTANT
@@ -256,6 +280,7 @@ class RecentTasksRepository(
                 ?: info.taskDescription?.primaryColor?.takeIf { it != 0 }
                 ?: defaultFallbackColor
 
+            val lockKey = LauncherPrefs.makeTaskLockKey(pkg, info.userId)
             result.add(
                 ActiveFrameTask(
                     taskId = info.taskId,
@@ -268,7 +293,7 @@ class RecentTasksRepository(
                     snapshotId = cachedSnap?.snapshotId ?: 0L,
                     topContentInsetPx = cachedSnap?.topInsetPx ?: 0,
                     fallbackColor = descColor or 0xFF000000.toInt(),
-                    isLocked = pkg in lockedPackages,
+                    isLocked = lockKey in lockedKeys || pkg in lockedKeys,
                 ),
             )
         }
@@ -278,28 +303,37 @@ class RecentTasksRepository(
     }
 
     private fun fetchOrReuseSnapshot(taskId: Int): CachedSnapshot? {
-        val snapshot: TaskSnapshot? = try {
-            TaskSnapshotManager.getInstance().getTaskSnapshot(
+        // 1. Check in-memory wrapped HardwareBuffer bitmap cache first (live updates arrive via
+        //    TaskSnapshotListener.onTaskSnapshotChanged, avoiding 24x IPC storms per refresh).
+        val existing = snapshotCache.get(taskId)
+        if (existing != null && !existing.bitmap.isRecycled) {
+            return existing
+        }
+
+        // 2. Cache miss: fetch low-res snapshot (ideal VRAM footprint for 1/2 to 1/8 grid cards)
+        //    and always release the TaskSnapshot buffer handle after wrapToBitmap().
+        var snapshot: TaskSnapshot? = null
+        return try {
+            snapshot = TaskSnapshotManager.getInstance().getTaskSnapshot(
+                taskId,
+                TaskSnapshotManager.RESOLUTION_LOW,
+            ) ?: TaskSnapshotManager.getInstance().getTaskSnapshot(
                 taskId,
                 TaskSnapshotManager.RESOLUTION_ANY,
             )
+            if (snapshot != null) {
+                cacheWrappedSnapshot(taskId, snapshot)
+            } else {
+                null
+            }
         } catch (_: Exception) {
             null
-        }
-
-        if (snapshot == null) {
-            synchronized(snapshotCache) {
-                return snapshotCache.get(taskId)
+        } finally {
+            try {
+                snapshot?.closeBuffer()
+            } catch (_: Exception) {
             }
         }
-
-        synchronized(snapshotCache) {
-            val existing = snapshotCache.get(taskId)
-            if (existing != null && existing.snapshotId == snapshot.id && !existing.bitmap.isRecycled) {
-                return existing
-            }
-        }
-        return cacheWrappedSnapshot(taskId, snapshot)
     }
 
     private fun cacheWrappedSnapshot(taskId: Int, snapshot: TaskSnapshot): CachedSnapshot? {
@@ -319,9 +353,7 @@ class RecentTasksRepository(
             bitmap = bmp,
             topInsetPx = topInset,
         )
-        synchronized(snapshotCache) {
-            snapshotCache.put(taskId, entry)
-        }
+        snapshotCache.put(taskId, entry)
         return entry
     }
 
@@ -333,21 +365,21 @@ class RecentTasksRepository(
         if (!descLabel.isNullOrEmpty()) return descLabel
 
         val cacheKey = "${component.packageName}#${info.userId}"
-        synchronized(labelCache) {
-            labelCache.get(cacheKey)?.let { return it }
-        }
+        labelCache.get(cacheKey)?.let { return it }
 
         val pm = context.packageManager
         val label = try {
-            val appInfo = pm.getApplicationInfoAsUser(component.packageName, 0, info.userId)
+            val appInfo = launcherApps.getApplicationInfo(
+                component.packageName,
+                0,
+                UserHandle.of(info.userId),
+            )
             pm.getApplicationLabel(appInfo).toString().trim().ifEmpty { component.packageName }
         } catch (_: Exception) {
             component.packageName
         }
 
-        synchronized(labelCache) {
-            labelCache.put(cacheKey, label)
-        }
+        labelCache.put(cacheKey, label)
         return label
     }
 

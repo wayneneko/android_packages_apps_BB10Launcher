@@ -7,10 +7,9 @@
     <privapp-permissions package="org.p26.bb10launcher">
         <permission name="android.permission.REAL_GET_TASKS" />
         <permission name="android.permission.START_TASKS_FROM_RECENTS" />
-        <permission name="android.permission.CONTROL_REMOTE_APP_TRANSITION_ANIMATIONS" />
+        <permission name="android.permission.INTERACT_ACROSS_USERS" />
+        <permission name="android.permission.ACCESS_HIDDEN_PROFILES_FULL" />
         <permission name="android.permission.STATUS_BAR" />
         <permission name="android.permission.WRITE_SECURE_SETTINGS" />
-        <permission name="android.permission.STOP_APP_SWITCHES" />
-        <permission name="android.permission.PACKAGE_USAGE_STATS" />
     </privapp-permissions>
 </permissions>

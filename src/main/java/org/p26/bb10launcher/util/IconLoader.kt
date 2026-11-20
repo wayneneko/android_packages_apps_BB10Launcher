@@ -15,6 +15,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.UserHandle
 import android.util.LruCache
 import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
@@ -22,8 +23,7 @@ import org.p26.bb10launcher.model.AppEntry
 import org.p26.bb10launcher.model.LauncherItem
 
 /**
- * Renders crisp BB10 10.3 style rounded-square app icons (avoiding thick forced circle masks
- * on AdaptiveIconDrawables) and composite 2x2 frosted folder previews.
+ * Thread-safe renderer for crisp BB10 10.3 rounded-square app icons and 2x2 frosted folder tiles.
  */
 class IconLoader(private val context: Context) {
 
@@ -32,7 +32,7 @@ class IconLoader(private val context: Context) {
     private val iconPx = context.resources.getDimensionPixelSize(R.dimen.bb10_icon_size)
     private val cornerRadiusPx = context.resources.getDimension(R.dimen.bb10_icon_corner_radius)
 
-    private val appIconCache = object : LruCache<String, Bitmap>(160) {}
+    private val appIconCache = object : LruCache<String, Bitmap>(180) {}
 
     fun getAppIcon(entry: AppEntry): Bitmap {
         appIconCache.get(entry.key)?.let { return it }
@@ -44,14 +44,18 @@ class IconLoader(private val context: Context) {
             null
         }
 
-        val rawDrawable: Drawable = info?.getBadgedIcon(densityDpi)
+        val rawDrawable: Drawable? = info?.getBadgedIcon(densityDpi)
             ?: try {
-                context.packageManager.getActivityIcon(entry.componentName)
+                val appInfo = launcherApps.getApplicationInfo(entry.packageName, 0, entry.userHandle)
+                context.packageManager.getUserBadgedIcon(
+                    context.packageManager.getApplicationIcon(appInfo),
+                    entry.userHandle,
+                )
             } catch (_: Exception) {
-                ContextCompat.getDrawable(context, R.drawable.ic_launcher_bb10)!!
+                null
             }
 
-        val rendered = renderBB10Icon(rawDrawable, iconPx)
+        val rendered = safeRenderBB10Icon(rawDrawable, iconPx)
         appIconCache.put(entry.key, rendered)
         return rendered
     }
@@ -60,16 +64,21 @@ class IconLoader(private val context: Context) {
         val cacheKey = "$packageName#@pkg#$userId"
         appIconCache.get(cacheKey)?.let { return it }
 
-        val userHandle = android.os.UserHandle.of(userId)
-        val rawDrawable: Drawable = try {
+        val userHandle = UserHandle.of(userId)
+        val rawDrawable: Drawable? = try {
             val activities = launcherApps.getActivityList(packageName, userHandle)
-            activities.firstOrNull()?.getBadgedIcon(densityDpi)
-                ?: context.packageManager.getApplicationIcon(packageName)
+            activities.firstOrNull()?.getBadgedIcon(densityDpi) ?: run {
+                val appInfo = launcherApps.getApplicationInfo(packageName, 0, userHandle)
+                context.packageManager.getUserBadgedIcon(
+                    context.packageManager.getApplicationIcon(appInfo),
+                    userHandle,
+                )
+            }
         } catch (_: Exception) {
-            ContextCompat.getDrawable(context, R.drawable.ic_launcher_bb10)!!
+            null
         }
 
-        val rendered = renderBB10Icon(rawDrawable, iconPx)
+        val rendered = safeRenderBB10Icon(rawDrawable, iconPx)
         appIconCache.put(cacheKey, rendered)
         return rendered
     }
@@ -79,7 +88,6 @@ class IconLoader(private val context: Context) {
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        // Frosted rounded-square BB10 folder tile background
         val rect = RectF(1f, 1f, size - 1f, size - 1f)
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ContextCompat.getColor(context, R.color.bb10_folder_tile_bg)
@@ -93,7 +101,6 @@ class IconLoader(private val context: Context) {
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, bgPaint)
         canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, strokePaint)
 
-        // Draw up to 4 mini app icons in a crisp 2x2 layout
         val pad = size * 0.13f
         val gap = size * 0.08f
         val cell = (size - pad * 2f - gap) / 2f
@@ -115,7 +122,7 @@ class IconLoader(private val context: Context) {
     fun evictPackage(packageName: String) {
         val snapshot = appIconCache.snapshot()
         for (key in snapshot.keys) {
-            if (key.startsWith("$packageName/")) {
+            if (key.startsWith("$packageName/") || key.startsWith("$packageName#")) {
                 appIconCache.remove(key)
             }
         }
@@ -123,6 +130,18 @@ class IconLoader(private val context: Context) {
 
     fun clearCache() {
         appIconCache.evictAll()
+    }
+
+    private fun safeRenderBB10Icon(drawable: Drawable?, size: Int): Bitmap {
+        if (drawable != null) {
+            try {
+                return renderBB10Icon(drawable.mutate(), size)
+            } catch (_: Exception) {
+                // Fall back to clean built-in icon if 3rd-party drawable throws during draw
+            }
+        }
+        val fallback = ContextCompat.getDrawable(context, R.drawable.ic_launcher_bb10)!!.mutate()
+        return renderBB10Icon(fallback, size)
     }
 
     private fun renderBB10Icon(drawable: Drawable, size: Int): Bitmap {
@@ -141,8 +160,6 @@ class IconLoader(private val context: Context) {
             val saveCount = canvas.save()
             canvas.clipPath(clipPath)
 
-            // Expand layer bounds to compensate for AdaptiveIconDrawable's built-in 1/6 inset
-            // so the artwork fills the BB10 rounded square cleanly without harsh cropping.
             val inset = (size * AdaptiveIconDrawable.getExtraInsetFraction()).toInt()
             val left = -inset
             val top = -inset

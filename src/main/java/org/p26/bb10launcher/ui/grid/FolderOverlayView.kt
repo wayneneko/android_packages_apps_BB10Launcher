@@ -67,6 +67,12 @@ class FolderOverlayView @JvmOverloads constructor(
 
         scrim.setOnClickListener { dismiss() }
 
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+            val ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
+            view.setPadding(0, 0, 0, ime.bottom)
+            insets
+        }
+
         titleEdit.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 commitRename()
@@ -102,6 +108,8 @@ class FolderOverlayView @JvmOverloads constructor(
 
         adapter.submitApps(folder.apps)
 
+        scrim.animate().cancel()
+        card.animate().cancel()
         visibility = VISIBLE
         scrim.alpha = 0f
         card.alpha = 0f
