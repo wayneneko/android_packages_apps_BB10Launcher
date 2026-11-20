@@ -26,10 +26,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.util.IconLoader
@@ -237,7 +239,7 @@ class RecentTasksRepository(
         return nowLocked
     }
 
-    private fun loadRecentTasksInternal() {
+    private suspend fun loadRecentTasksInternal() {
         val userId = UserHandle.myUserId()
         val rawList = try {
             atm.getRecentTasks(
@@ -298,8 +300,10 @@ class RecentTasksRepository(
             )
         }
 
-        Log.i(TAG, "Loaded ${result.size} Active Frame tasks (raw=${rawList.size})")
-        _tasks.value = result
+        if (!currentCoroutineContext().isActive) return
+        val filtered = result.filterNot { it.taskId in pendingRemovalTaskIds }
+        Log.i(TAG, "Loaded ${filtered.size} Active Frame tasks (raw=${rawList.size})")
+        _tasks.value = filtered
     }
 
     private fun fetchOrReuseSnapshot(taskId: Int): CachedSnapshot? {

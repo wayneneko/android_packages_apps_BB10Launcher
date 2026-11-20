@@ -177,7 +177,12 @@ class ActiveFrameCardView @JvmOverloads constructor(
         // Reset interactive & transform state in case view was recycled or mid-animation
         animate().cancel()
         isEnabled = true
+        isClickable = true
+        isLongClickable = true
+        isFocusable = true
         closeButton.isEnabled = true
+        closeButton.isClickable = true
+        translationZ = 0f
         alpha = 1f
         scaleX = 1f
         scaleY = 1f
@@ -202,18 +207,17 @@ class ActiveFrameCardView @JvmOverloads constructor(
         }
     }
 
-    private fun animateDismiss(onFinished: () -> Unit) {
+    /**
+     * Disables all touch/focus targets and lowers Z below surviving cards during fade-out.
+     */
+    fun markDying() {
         isEnabled = false
-        animate()
-            .alpha(0f)
-            .scaleX(0.86f)
-            .scaleY(0.86f)
-            .setDuration(130L)
-            .withEndAction {
-                isEnabled = true
-                onFinished()
-            }
-            .start()
+        isClickable = false
+        isLongClickable = false
+        isFocusable = false
+        closeButton.isEnabled = false
+        closeButton.isClickable = false
+        translationZ = -2f * d
     }
 
     override fun dispatchDraw(canvas: Canvas) {

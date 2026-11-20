@@ -101,10 +101,12 @@ class ActiveFramesPageView @JvmOverloads constructor(
         )
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        val availH = (h - paddingTop - paddingBottom).coerceAtLeast(0)
-        framesLayout.setViewportHeight(availH)
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availH = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(0)
+        if (availH > 0) {
+            framesLayout.setViewportHeight(availH)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     override fun setPadding(left: Int, top: Int, right: Int, bottom: Int) {
