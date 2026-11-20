@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Iconic BlackBerry 10 red circular splat with bold white asterisk -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:fillColor="@color/bb10_splat_red"
+        android:pathData="M10,1a9,9 0,1 0,0 18,9 9,0 1,0 0,-18z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.1,4.8h1.8v3.6l3.1,-1.8 0.9,1.56 -3.1,1.84 3.1,1.84 -0.9,1.56 -3.1,-1.8v3.6H9.1v-3.6L6,13.4l-0.9,-1.56 3.1,-1.84 -3.1,-1.84L6,6.6l3.1,1.8V4.8z" />
+</vector>

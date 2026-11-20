@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BB10 桌面</string>
+
+    <!-- Bottom bar & pages -->
+    <string name="cd_phone_shortcut">电话</string>
+    <string name="cd_camera_shortcut">相机</string>
+    <string name="cd_page_indicator">页面指示器</string>
+    <string name="page_hub_title">BlackBerry Hub</string>
+    <string name="page_hub_phase_hint">统一消息中心（通知、短信、通话记录与日历聚合）将在 Phase 3 接入。\n向左滑返回活动框架（Active Frames）。</string>
+    <string name="page_active_frames_title">活动框架</string>
+    <string name="page_active_frames_empty_hint">当前没有活动应用</string>
+
+    <!-- Edit mode & folders -->
+    <string name="edit_mode_hint">拖动图标排序，拖到另一个图标上可新建文件夹</string>
+    <string name="edit_mode_done">完成</string>
+    <string name="folder_default_name">文件夹</string>
+    <string name="folder_rename_hint">文件夹名称</string>
+    <string name="folder_remove_app">移出文件夹</string>
+    <string name="folder_empty_dissolved">空文件夹已移除</string>
+
+    <!-- Context & desktop menu -->
+    <string name="desktop_menu_title">桌面选项</string>
+    <string name="menu_change_wallpaper">更换壁纸</string>
+    <string name="menu_launcher_settings">BB10 桌面设置</string>
+    <string name="menu_edit_icons">整理图标</string>
+    <string name="menu_default_home">切换默认桌面</string>
+
+    <string name="app_action_app_info">应用信息</string>
+    <string name="app_action_hide">从桌面隐藏</string>
+    <string name="app_action_uninstall">卸载应用</string>
+    <string name="app_action_arrange">整理图标</string>
+
+    <!-- Settings -->
+    <string name="settings_title">BB10 桌面设置</string>
+    <string name="settings_section_home">Home 与活动框架</string>
+    <string name="settings_wallpaper_when_empty">所有应用关闭时显示壁纸</string>
+    <string name="settings_wallpaper_when_empty_summary">关闭全部卡片后在 Home 页显示纯净壁纸，而非自动跳转到应用第一页</string>
+
+    <string name="settings_section_grid">应用网格</string>
+    <string name="settings_grid_size">网格排列</string>
+    <string name="settings_grid_5x4">5 × 4（Passport 经典）</string>
+    <string name="settings_grid_4x4">4 × 4（大图标）</string>
+    <string name="settings_grid_5x5">5 × 5（紧凑）</string>
+    <string name="settings_grid_4x5">4 × 5（纵向）</string>
+    <string name="settings_hidden_apps">已隐藏的应用</string>
+    <string name="settings_hidden_apps_none">暂无隐藏应用</string>
+    <string name="settings_hidden_apps_count">已隐藏 %1$d 个应用（点击恢复显示）</string>
+    <string name="settings_reset_layout">重置图标排布</string>
+    <string name="settings_reset_layout_summary">解散所有文件夹并按名称重新排列全部应用</string>
+    <string name="settings_reset_layout_confirm">确定将全部应用页面和文件夹重置为默认排序吗？</string>
+
+    <string name="settings_section_bottom_bar">底部栏快捷入口</string>
+    <string name="settings_left_shortcut">左下角快捷方式</string>
+    <string name="settings_right_shortcut">右下角快捷方式</string>
+    <string name="settings_shortcut_default_phone">系统电话（默认）</string>
+    <string name="settings_shortcut_default_camera">系统相机（默认）</string>
+
+    <string name="settings_section_system">系统</string>
+    <string name="settings_switch_default_home">默认主屏幕应用</string>
+    <string name="settings_switch_default_home_summary">在 BB10 桌面与原生 LineageOS Launcher3 之间切换</string>
+
+    <string name="action_cancel">取消</string>
+    <string name="action_reset">重置</string>
+    <string name="action_restore_default">恢复默认</string>
+    <string name="toast_cannot_launch">无法启动该应用</string>
+    <string name="toast_app_hidden">已隐藏「%1$s」（可在桌面设置中恢复）</string>
+    <string name="toast_layout_reset">桌面图标布局已重置</string>
+</resources>

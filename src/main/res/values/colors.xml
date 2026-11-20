@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bb10_accent">#0092CC</color>
+    <color name="bb10_accent_dark">#0073A3</color>
+    <color name="bb10_splat_red">#E5192B</color>
+
+    <!-- Active Frames -->
+    <color name="bb10_card_footer_bg">#FFFFFFFF</color>
+    <color name="bb10_card_footer_text">#FF1C1F24</color>
+    <color name="bb10_card_footer_close">#FF5F6672</color>
+    <color name="bb10_card_border">#26000000</color>
+    <color name="bb10_card_preview_fallback">#FF23272F</color>
+
+    <!-- Hub -->
+    <color name="bb10_hub_bg">#F5F4F5F7</color>
+    <color name="bb10_hub_surface">#FFFFFFFF</color>
+    <color name="bb10_hub_header_bg">#F0FFFFFF</color>
+    <color name="bb10_hub_divider">#FFE2E5EA</color>
+    <color name="bb10_hub_text_primary">#FF16181D</color>
+    <color name="bb10_hub_text_secondary">#FF656B76</color>
+
+    <!-- App Grid & Folders -->
+    <color name="bb10_icon_label">#FFFFFFFF</color>
+    <color name="bb10_icon_label_shadow">#CC000000</color>
+    <color name="bb10_folder_tile_bg">#55FFFFFF</color>
+    <color name="bb10_folder_tile_stroke">#66FFFFFF</color>
+    <color name="bb10_folder_overlay_bg">#F2F3F5F8</color>
+    <color name="bb10_folder_overlay_text">#FF16181D</color>
+    <color name="bb10_folder_scrim">#99000000</color>
+    <color name="bb10_drop_target_ring">#CC0092CC</color>
+
+    <!-- Bottom Bar & Edit Mode -->
+    <color name="bb10_bottom_icon">#FFFFFFFF</color>
+    <color name="bb10_indicator_inactive">#99FFFFFF</color>
+    <color name="bb10_indicator_active_fill">#FFFFFFFF</color>
+    <color name="bb10_indicator_active_text">#FF16181D</color>
+    <color name="bb10_edit_bar_bg">#CC14171C</color>
+    <color name="bb10_edit_badge_bg">#E6242830</color>
+
+    <!-- Settings -->
+    <color name="bb10_settings_bg">#FFF5F6F8</color>
+    <color name="bb10_settings_card">#FFFFFFFF</color>
+    <color name="bb10_settings_text_primary">#FF16181D</color>
+    <color name="bb10_settings_text_secondary">#FF656B76</color>
+    <color name="bb10_settings_divider">#FFE5E8ED</color>
+</resources>

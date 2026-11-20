@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Active Frames (Dark) -->
+    <color name="bb10_card_footer_bg">#FF1F2228</color>
+    <color name="bb10_card_footer_text">#FFF2F4F8</color>
+    <color name="bb10_card_footer_close">#FFAAB2BF</color>
+    <color name="bb10_card_border">#33FFFFFF</color>
+    <color name="bb10_card_preview_fallback">#FF14171C</color>
+
+    <!-- Hub (Dark) -->
+    <color name="bb10_hub_bg">#F5121418</color>
+    <color name="bb10_hub_surface">#FF1B1E24</color>
+    <color name="bb10_hub_header_bg">#F0171A20</color>
+    <color name="bb10_hub_divider">#FF2B2F38</color>
+    <color name="bb10_hub_text_primary">#FFF2F4F8</color>
+    <color name="bb10_hub_text_secondary">#FF9CA3B0</color>
+
+    <!-- Folders (Dark) -->
+    <color name="bb10_folder_tile_bg">#551B1F27</color>
+    <color name="bb10_folder_tile_stroke">#55FFFFFF</color>
+    <color name="bb10_folder_overlay_bg">#F21B1F26</color>
+    <color name="bb10_folder_overlay_text">#FFF2F4F8</color>
+
+    <!-- Settings (Dark) -->
+    <color name="bb10_settings_bg">#FF111317</color>
+    <color name="bb10_settings_card">#FF1B1E24</color>
+    <color name="bb10_settings_text_primary">#FFF2F4F8</color>
+    <color name="bb10_settings_text_secondary">#FF9CA3B0</color>
+    <color name="bb10_settings_divider">#FF2A2E37</color>
+</resources>

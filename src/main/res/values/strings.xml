@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BB10 Launcher</string>
+
+    <!-- Bottom bar & pages -->
+    <string name="cd_phone_shortcut">Phone</string>
+    <string name="cd_camera_shortcut">Camera</string>
+    <string name="cd_page_indicator">Page indicator</string>
+    <string name="page_hub_title">BlackBerry Hub</string>
+    <string name="page_hub_phase_hint">Unified inbox for notifications, SMS, call log &amp; calendar is coming in Phase 3.\nSwipe left to return to Active Frames.</string>
+    <string name="page_active_frames_title">Active Frames</string>
+    <string name="page_active_frames_empty_hint">No active apps</string>
+
+    <!-- Edit mode & folders -->
+    <string name="edit_mode_hint">Drag icons to reorder or stack into folders</string>
+    <string name="edit_mode_done">Done</string>
+    <string name="folder_default_name">Folder</string>
+    <string name="folder_rename_hint">Folder name</string>
+    <string name="folder_remove_app">Move out of folder</string>
+    <string name="folder_empty_dissolved">Empty folder removed</string>
+
+    <!-- Context & desktop menu -->
+    <string name="desktop_menu_title">Home Screen</string>
+    <string name="menu_change_wallpaper">Change wallpaper</string>
+    <string name="menu_launcher_settings">BB10 Launcher settings</string>
+    <string name="menu_edit_icons">Arrange icons</string>
+    <string name="menu_default_home">Default home app</string>
+
+    <string name="app_action_app_info">App info</string>
+    <string name="app_action_hide">Hide from home screen</string>
+    <string name="app_action_uninstall">Uninstall</string>
+    <string name="app_action_arrange">Arrange icons</string>
+
+    <!-- Settings -->
+    <string name="settings_title">BB10 Launcher Settings</string>
+    <string name="settings_section_home">Home &amp; Active Frames</string>
+    <string name="settings_wallpaper_when_empty">Show wallpaper when all apps are closed</string>
+    <string name="settings_wallpaper_when_empty_summary">Keep Home on clean wallpaper instead of jumping to App Grid page 1</string>
+
+    <string name="settings_section_grid">App Grid</string>
+    <string name="settings_grid_size">Grid layout</string>
+    <string name="settings_grid_5x4">5 × 4 (Passport classic)</string>
+    <string name="settings_grid_4x4">4 × 4 (Large icons)</string>
+    <string name="settings_grid_5x5">5 × 5 (Compact)</string>
+    <string name="settings_grid_4x5">4 × 5 (Tall)</string>
+    <string name="settings_hidden_apps">Hidden apps</string>
+    <string name="settings_hidden_apps_none">No hidden apps</string>
+    <string name="settings_hidden_apps_count">%1$d hidden apps (tap to restore)</string>
+    <string name="settings_reset_layout">Reset icon layout</string>
+    <string name="settings_reset_layout_summary">Re-sort all apps alphabetically and dissolve folders</string>
+    <string name="settings_reset_layout_confirm">Reset all pages and folders to alphabetical order?</string>
+
+    <string name="settings_section_bottom_bar">Bottom Bar Shortcuts</string>
+    <string name="settings_left_shortcut">Bottom-left shortcut</string>
+    <string name="settings_right_shortcut">Bottom-right shortcut</string>
+    <string name="settings_shortcut_default_phone">System Phone (Default)</string>
+    <string name="settings_shortcut_default_camera">System Camera (Default)</string>
+
+    <string name="settings_section_system">System</string>
+    <string name="settings_switch_default_home">Default home app</string>
+    <string name="settings_switch_default_home_summary">Switch between BB10 Launcher and LineageOS Launcher3</string>
+
+    <string name="action_cancel">Cancel</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_restore_default">Use Default</string>
+    <string name="toast_cannot_launch">Unable to launch app</string>
+    <string name="toast_app_hidden">Hidden \"%1$s\" (restore in Settings)</string>
+    <string name="toast_layout_reset">App layout reset</string>
+</resources>

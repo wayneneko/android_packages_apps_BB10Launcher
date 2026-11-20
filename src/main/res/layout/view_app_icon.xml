@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <FrameLayout
+        android:id="@+id/icon_frame"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:padding="4dp">
+
+        <!-- App icon or folder preview bitmap -->
+        <ImageView
+            android:id="@+id/icon_image"
+            android:layout_width="@dimen/bb10_icon_size"
+            android:layout_height="@dimen/bb10_icon_size"
+            android:layout_gravity="center"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter" />
+
+        <!-- Folder creation / merge drop target highlight ring -->
+        <View
+            android:id="@+id/drop_target_ring"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_drop_folder_ring"
+            android:visibility="gone" />
+
+        <!-- Iconic BB10 red circular splat (*) unread badge -->
+        <ImageView
+            android:id="@+id/splat_badge"
+            android:layout_width="@dimen/bb10_splat_badge_size"
+            android:layout_height="@dimen/bb10_splat_badge_size"
+            android:layout_gravity="top|end"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_bb10_splat"
+            android:visibility="gone" />
+
+        <!-- Edit-mode action badge (uninstall / hide / menu) -->
+        <ImageView
+            android:id="@+id/edit_action_badge"
+            android:layout_width="@dimen/bb10_edit_badge_size"
+            android:layout_height="@dimen/bb10_edit_badge_size"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/app_action_uninstall"
+            android:src="@drawable/ic_bb10_delete_badge"
+            android:visibility="gone" />
+
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/icon_label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:gravity="center_horizontal"
+        android:maxLines="2"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp"
+        android:shadowColor="@color/bb10_icon_label_shadow"
+        android:shadowDx="0"
+        android:shadowDy="1.2"
+        android:shadowRadius="3.0"
+        android:textColor="@color/bb10_icon_label"
+        android:textSize="11.5sp" />
+
+</merge>

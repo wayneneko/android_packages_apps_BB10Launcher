@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#FF16191F"
+        android:pathData="M10,2h28c4.42,0 8,3.58 8,8v28c0,4.42 -3.58,8 -8,8H10c-4.42,0 -8,-3.58 -8,-8V10C2,5.58 5.58,2 10,2z" />
+    <!-- Iconic 7-pip berry grid -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,13h6c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-6c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11,22h6c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-6c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24,13h6c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-6c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M23,22h6c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-6c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M22,31h6c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-6c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+    <path
+        android:fillColor="#FF0092CC"
+        android:pathData="M35,18h3c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-3c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+    <path
+        android:fillColor="#FF0092CC"
+        android:pathData="M34,27h3c1.66,0 3,1.34 3,3s-1.34,3 -3,3h-3c-0.55,0 -1,-0.45 -1,-1v-4c0,-0.55 0.45,-1 1,-1z" />
+</vector>

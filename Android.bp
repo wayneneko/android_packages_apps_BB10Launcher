@@ -1,0 +1,51 @@
+//
+// SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "BB10Launcher",
+
+    srcs: ["src/main/java/**/*.kt"],
+    resource_dirs: ["src/main/res"],
+    manifest: "src/main/AndroidManifest.xml",
+
+    platform_apis: true,
+    privileged: true,
+    privapp_allowlist: "org.p26.bb10launcher.xml",
+    certificate: "platform",
+    system_ext_specific: true,
+
+    required: [
+        "default-permissions_org.p26.bb10launcher",
+    ],
+
+    static_libs: [
+        "androidx.activity_activity-ktx",
+        "androidx.appcompat_appcompat",
+        "androidx.core_core-ktx",
+        "androidx-constraintlayout_constraintlayout",
+        "androidx.lifecycle_lifecycle-runtime-ktx",
+        "androidx.recyclerview_recyclerview",
+        "androidx.viewpager2_viewpager2",
+        "com.google.android.material_material",
+        "kotlin-stdlib",
+        "kotlinx-coroutines-android",
+    ],
+
+    optimize: {
+        enabled: false,
+    },
+}
+
+prebuilt_etc {
+    name: "default-permissions_org.p26.bb10launcher",
+    system_ext_specific: true,
+    sub_dir: "default-permissions",
+    src: "default-permissions_org.p26.bb10launcher.xml",
+    filename_from_src: true,
+}
