@@ -91,7 +91,7 @@ class BottomBarView @JvmOverloads constructor(
             button.setImageBitmap(iconLoader.getAppIcon(customEntry))
             button.contentDescription = customEntry.label
         } else {
-            val pad = (9 * resources.displayMetrics.density).toInt()
+            val pad = (7 * resources.displayMetrics.density).toInt()
             button.setPadding(pad, pad, pad, pad)
             button.setImageDrawable(ContextCompat.getDrawable(context, defaultIconRes))
         }

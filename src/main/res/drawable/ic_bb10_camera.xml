@@ -1,13 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Exact BlackBerry 10.3 Passport compact rectangular camera: top-left shutter nub, top-right flash, concentric lens ring -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <!-- Top-left shutter button nub -->
     <path
-        android:fillColor="@color/bb10_bottom_icon"
-        android:pathData="M9.4,4L7.7,6H4C2.9,6 2,6.9 2,8v10c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2h-3.7l-1.7,-2H9.4zM12,17.5c-2.49,0 -4.5,-2.01 -4.5,-4.5s2.01,-4.5 4.5,-4.5 4.5,2.01 4.5,4.5 -2.01,4.5 -4.5,4.5z" />
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#99000000"
+        android:strokeWidth="0.85"
+        android:strokeLineJoin="round"
+        android:pathData="M5.5,7.2h4.0c0.4,0 0.7,0.3 0.7,0.7v1.1H4.8V7.9C4.8,7.5 5.1,7.2 5.5,7.2z" />
+    <!-- Camera body with circular lens cutout and top-right flash slot cutout (evenOdd) -->
     <path
-        android:fillColor="@color/bb10_bottom_icon"
-        android:pathData="M12,10.2a2.8,2.8 0,1 0,0 5.6,2.8 2.8,0 1,0 0,-5.6z" />
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:strokeColor="#99000000"
+        android:strokeWidth="0.9"
+        android:strokeLineJoin="round"
+        android:pathData="M4.2,8.8h19.6c1.1,0 2.0,0.9 2.0,2.0v10.4c0,1.1 -0.9,2.0 -2.0,2.0H4.2c-1.1,0 -2.0,-0.9 -2.0,-2.0V10.8C2.2,9.7 3.1,8.8 4.2,8.8zM14.0,11.2a4.8,4.8 0,1 0,0 9.6a4.8,4.8 0,1 0,0 -9.6zM19.8,10.6h3.2v1.8h-3.2z" />
+    <!-- Inner lens white glass highlight ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4"
+        android:pathData="M14.0,13.0a3.0,3.0 0,1 0,0 6.0a3.0,3.0 0,1 0,0 -6.0z" />
 </vector>

@@ -188,8 +188,8 @@ class LauncherActivity : AppCompatActivity() {
                     openFolder(folder)
                 }
 
-                override fun onAppEditBadgeClicked(appItem: LauncherItem.AppItem) {
-                    showAppActionDialog(appItem, containingFolderId = null)
+                override fun onAppEditBadgeClicked(app: LauncherItem.AppItem) {
+                    showAppActionDialog(app, containingFolderId = null)
                 }
 
                 override fun onEnterEditModeAndStartDrag(
@@ -228,6 +228,14 @@ class LauncherActivity : AppCompatActivity() {
         flowPager.adapter = pagerAdapter
         flowPager.offscreenPageLimit = 2
         flowPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrolled(
+                position: Int,
+                positionOffset: Float,
+                positionOffsetPixels: Int,
+            ) {
+                bottomBar.pageIndicator.setScrollProgress(position, positionOffset)
+            }
+
             override fun onPageSelected(position: Int) {
                 bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, position)
                 // Exit edit mode if user swipes out of the App Grid onto Active Frames / Hub
@@ -365,8 +373,8 @@ class LauncherActivity : AppCompatActivity() {
                     SystemActions.launchApp(this@LauncherActivity, entry, sourceView)
                 }
 
-                override fun onFolderAppLongClicked(folderId: String, appItem: LauncherItem.AppItem) {
-                    showAppActionDialog(appItem, containingFolderId = folderId)
+                override fun onFolderAppLongClicked(folderId: String, app: LauncherItem.AppItem) {
+                    showAppActionDialog(app, containingFolderId = folderId)
                 }
 
                 override fun onFolderRenamed(folderId: String, newTitle: String) {
