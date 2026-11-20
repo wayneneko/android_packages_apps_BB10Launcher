@@ -28,11 +28,23 @@ import org.p26.bb10launcher.model.LauncherItem
 class IconLoader(private val context: Context) {
 
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
-    private val densityDpi = context.resources.displayMetrics.densityDpi
-    private val iconPx = context.resources.getDimensionPixelSize(R.dimen.bb10_icon_size)
-    private val cornerRadiusPx = context.resources.getDimension(R.dimen.bb10_icon_corner_radius)
+    @Volatile private var densityDpi = context.resources.displayMetrics.densityDpi
+    @Volatile private var iconPx = context.resources.getDimensionPixelSize(R.dimen.bb10_icon_size)
+    @Volatile private var cornerRadiusPx = context.resources.getDimension(R.dimen.bb10_icon_corner_radius)
 
     private val appIconCache = object : LruCache<String, Bitmap>(180) {}
+
+    fun refreshMetricsIfNeeded() {
+        val newDpi = context.resources.displayMetrics.densityDpi
+        val newIconPx = context.resources.getDimensionPixelSize(R.dimen.bb10_icon_size)
+        val newCorner = context.resources.getDimension(R.dimen.bb10_icon_corner_radius)
+        if (newDpi != densityDpi || newIconPx != iconPx || newCorner != cornerRadiusPx) {
+            densityDpi = newDpi
+            iconPx = newIconPx
+            cornerRadiusPx = newCorner
+            appIconCache.evictAll()
+        }
+    }
 
     fun getAppIcon(entry: AppEntry): Bitmap {
         appIconCache.get(entry.key)?.let { return it }

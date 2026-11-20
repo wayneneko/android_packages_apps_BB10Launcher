@@ -18,6 +18,7 @@
     <uses-permission android:name="android.permission.ACCESS_HIDDEN_PROFILES_FULL" />
     <uses-permission android:name="android.permission.STATUS_BAR" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="android.permission.MANAGE_NOTIFICATION_LISTENERS" />
 
     <!-- Launcher UX & Hub data source permissions -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
@@ -41,7 +42,7 @@
         <activity
             android:name=".LauncherActivity"
             android:clearTaskOnLaunch="true"
-            android:configChanges="keyboard|keyboardHidden|mcc|mnc|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density"
+            android:configChanges="keyboard|keyboardHidden|mcc|mnc|navigation|orientation|screenSize|screenLayout|smallestScreenSize"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTask"
@@ -64,6 +65,19 @@
             android:exported="false"
             android:label="@string/settings_title"
             android:theme="@style/Theme.BB10Launcher.Settings" />
+
+        <service
+            android:name=".hub.HubNotificationListenerService"
+            android:exported="true"
+            android:label="@string/hub_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting|silent" />
+        </service>
 
     </application>
 </manifest>

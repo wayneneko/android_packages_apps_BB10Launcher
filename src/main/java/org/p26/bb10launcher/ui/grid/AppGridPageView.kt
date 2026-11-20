@@ -105,10 +105,7 @@ class AppGridPageView @JvmOverloads constructor(
                 is LauncherItem.AppItem -> iconLoader.getAppIcon(item.entry)
                 is LauncherItem.FolderItem -> iconLoader.createFolderPreview(item)
             }
-            val hasUnread = when (item) {
-                is LauncherItem.AppItem -> unreadPackages.contains(item.entry.packageName)
-                is LauncherItem.FolderItem -> item.apps.any { unreadPackages.contains(it.entry.packageName) }
-            }
+            val hasUnread = itemHasUnread(item, unreadPackages)
 
             val iconView = AppIconView(context)
             iconView.bind(
@@ -137,6 +134,26 @@ class AppGridPageView @JvmOverloads constructor(
         isEditMode = enabled
         for (iconView in iconViews) {
             iconView.setEditMode(enabled)
+        }
+    }
+
+    fun updateUnreadInPlace(unreadKeys: Set<String>) {
+        for (iconView in iconViews) {
+            val item = iconView.boundItem ?: continue
+            iconView.setHasUnread(itemHasUnread(item, unreadKeys))
+        }
+    }
+
+    private fun itemHasUnread(item: LauncherItem, unreadKeys: Set<String>): Boolean {
+        return when (item) {
+            is LauncherItem.AppItem -> {
+                val badgeKey = "${item.entry.packageName}#${item.entry.userHandle.identifier}"
+                badgeKey in unreadKeys || item.entry.packageName in unreadKeys
+            }
+            is LauncherItem.FolderItem -> item.apps.any { app ->
+                val badgeKey = "${app.entry.packageName}#${app.entry.userHandle.identifier}"
+                badgeKey in unreadKeys || app.entry.packageName in unreadKeys
+            }
         }
     }
 

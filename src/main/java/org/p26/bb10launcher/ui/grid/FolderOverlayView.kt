@@ -197,10 +197,11 @@ class FolderOverlayView @JvmOverloads constructor(
             val app = items[position]
             val loader = iconLoader ?: return
             val labelColor = ContextCompat.getColor(context, R.color.bb10_folder_overlay_text)
+            val badgeKey = "${app.entry.packageName}#${app.entry.userHandle.identifier}"
             holder.iconView.bind(
                 item = app,
                 iconBitmap = loader.getAppIcon(app.entry),
-                hasUnread = unreadPackages.contains(app.entry.packageName),
+                hasUnread = badgeKey in unreadPackages || app.entry.packageName in unreadPackages,
                 editMode = false,
                 labelTextColor = labelColor,
             )

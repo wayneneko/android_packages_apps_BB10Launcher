@@ -73,6 +73,52 @@ class LauncherPrefs(context: Context) {
         }
     }
 
+    var hubRetentionDays: Int
+        get() = prefs.getInt(KEY_HUB_RETENTION_DAYS, 7).coerceIn(1, 30)
+        set(value) {
+            prefs.edit().putInt(KEY_HUB_RETENTION_DAYS, value.coerceIn(1, 30)).apply()
+        }
+
+    var hubClearedBeforeMs: Long
+        get() = prefs.getLong(KEY_HUB_CLEARED_BEFORE_MS, 0L).coerceAtLeast(0L)
+        set(value) {
+            prefs.edit().putLong(KEY_HUB_CLEARED_BEFORE_MS, value.coerceAtLeast(0L)).apply()
+        }
+
+    var hubIncludeSms: Boolean
+        get() = prefs.getBoolean(KEY_HUB_INCLUDE_SMS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_HUB_INCLUDE_SMS, value).apply()
+        }
+
+    var hubIncludeCalls: Boolean
+        get() = prefs.getBoolean(KEY_HUB_INCLUDE_CALLS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_HUB_INCLUDE_CALLS, value).apply()
+        }
+
+    var hubIncludeCalendar: Boolean
+        get() = prefs.getBoolean(KEY_HUB_INCLUDE_CALENDAR, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_HUB_INCLUDE_CALENDAR, value).apply()
+        }
+
+    var hubMutedPackages: Set<String>
+        @Synchronized get() = prefs.getStringSet(KEY_HUB_MUTED_PACKAGES, emptySet())?.toSet() ?: emptySet()
+        @Synchronized set(value) {
+            prefs.edit().putStringSet(KEY_HUB_MUTED_PACKAGES, value.toSet()).apply()
+        }
+
+    @Synchronized
+    fun addHubMutedPackage(packageName: String) {
+        hubMutedPackages = hubMutedPackages + packageName
+    }
+
+    @Synchronized
+    fun removeHubMutedPackage(packageName: String) {
+        hubMutedPackages = hubMutedPackages - packageName
+    }
+
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -89,6 +135,12 @@ class LauncherPrefs(context: Context) {
         const val KEY_RIGHT_SHORTCUT = "right_shortcut_component"
         const val KEY_HIDDEN_APPS = "hidden_app_keys"
         const val KEY_LOCKED_TASKS = "locked_task_packages"
+        const val KEY_HUB_RETENTION_DAYS = "hub_retention_days"
+        const val KEY_HUB_CLEARED_BEFORE_MS = "hub_cleared_before_ms"
+        const val KEY_HUB_INCLUDE_SMS = "hub_include_sms"
+        const val KEY_HUB_INCLUDE_CALLS = "hub_include_calls"
+        const val KEY_HUB_INCLUDE_CALENDAR = "hub_include_calendar"
+        const val KEY_HUB_MUTED_PACKAGES = "hub_muted_packages"
 
         fun makeTaskLockKey(packageName: String, userId: Int): String = "$packageName#$userId"
     }

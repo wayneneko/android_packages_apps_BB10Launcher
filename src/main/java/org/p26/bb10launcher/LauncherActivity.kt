@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -25,8 +26,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.viewpager2.widget.ViewPager2
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import org.p26.bb10launcher.hub.HubCalendarEvent
+import org.p26.bb10launcher.hub.HubFilter
+import org.p26.bb10launcher.hub.HubItem
+import org.p26.bb10launcher.hub.HubSource
 import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.AppEntry
 import org.p26.bb10launcher.model.GridPage
@@ -40,6 +44,7 @@ import org.p26.bb10launcher.ui.grid.AppIconView
 import org.p26.bb10launcher.ui.grid.DragController
 import org.p26.bb10launcher.ui.grid.DragLayerLayout
 import org.p26.bb10launcher.ui.grid.FolderOverlayView
+import org.p26.bb10launcher.ui.hub.HubPageView
 import org.p26.bb10launcher.ui.pager.BB10FlowPageTransformer
 import org.p26.bb10launcher.ui.pager.BB10FlowPagerAdapter
 import org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
@@ -72,11 +77,19 @@ class LauncherActivity : AppCompatActivity() {
 
     private var isEditMode: Boolean = false
     private var initialLandingDone: Boolean = false
+    private var pendingRestoredPage: Int = -1
     private var latestPages: List<GridPage> = emptyList()
     private var latestUnread: Set<String> = emptySet()
+    private var latestHubUnreadCount: Int = 0
     private var previousTaskCount: Int = 0
     private var pendingAdapterRefreshAfterDrag: Boolean = false
     private var lastLightStatusBars: Boolean = false
+
+    private val hubPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        app.hubRepository.refreshNow()
+    }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
@@ -91,9 +104,10 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingRestoredPage = savedInstanceState?.getInt(STATE_CURRENT_PAGE, -1) ?: -1
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        updateSystemBarIconAppearance(onHub = false)
+        updateSystemBarIconAppearance(onHub = pendingRestoredPage == BB10PageIndicatorView.PAGE_HUB)
 
         setContentView(R.layout.activity_launcher)
 
@@ -121,9 +135,17 @@ class LauncherActivity : AppCompatActivity() {
         handleGestureContractIfPresent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::flowPager.isInitialized) {
+            outState.putInt(STATE_CURRENT_PAGE, flowPager.currentItem)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         app.recentTasksRepository.refreshNow()
+        app.hubRepository.onLauncherResumed()
     }
 
     override fun onStop() {
@@ -195,6 +217,7 @@ class LauncherActivity : AppCompatActivity() {
 
         ViewCompat.setOnApplyWindowInsetsListener(mainContent) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
 
             (bottomBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
                 lp.leftMargin = bars.left
@@ -204,7 +227,7 @@ class LauncherActivity : AppCompatActivity() {
             }
 
             editModeBar.setPadding(editPadStart, bars.top + editPadBaseV, editPadEnd, editPadBaseV)
-            pagerAdapter.setSystemInsets(bars.top, bars.bottom, bottomBarHeight)
+            pagerAdapter.setSystemInsets(bars.top, bars.bottom, bottomBarHeight, ime.bottom)
             insets
         }
     }
@@ -252,6 +275,71 @@ class LauncherActivity : AppCompatActivity() {
     private fun setupFlowPager() {
         pagerAdapter = BB10FlowPagerAdapter(
             iconLoader = app.iconLoader,
+            hubCallbacks = object : HubPageView.Callbacks {
+                override fun onFilterChanged(filter: HubFilter) {
+                    app.hubRepository.setFilter(filter)
+                }
+
+                override fun onItemClicked(item: HubItem) {
+                    SystemActions.hapticClick(dragLayer)
+                    if (!app.hubRepository.openItem(this@LauncherActivity, item)) {
+                        Toast.makeText(this@LauncherActivity, R.string.toast_cannot_launch, Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onItemLongClicked(item: HubItem) {
+                    showHubItemMenu(item)
+                }
+
+                override fun onToggleRead(item: HubItem) {
+                    app.hubRepository.markRead(item, read = !item.isRead)
+                }
+
+                override fun onDeleteItem(item: HubItem) {
+                    app.hubRepository.deleteItem(item)
+                }
+
+                override fun onUndoDelete() {
+                    app.hubRepository.undoLastDelete()
+                }
+
+                override fun onMarkAllRead(currentFilterOnly: Boolean) {
+                    app.hubRepository.markAllRead(currentFilterOnly = currentFilterOnly)
+                    Toast.makeText(this@LauncherActivity, R.string.hub_toast_all_read, Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onSendInlineReply(item: HubItem, replyText: String): Boolean {
+                    val ok = app.hubRepository.sendInlineReply(item, replyText)
+                    Toast.makeText(
+                        this@LauncherActivity,
+                        if (ok) R.string.hub_reply_sent else R.string.hub_reply_failed,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return ok
+                }
+
+                override fun onCalendarEventClicked(event: HubCalendarEvent) {
+                    app.hubRepository.openCalendarEvent(this@LauncherActivity, event)
+                }
+
+                override fun onEnableNotificationAccess() {
+                    SystemActions.openNotificationListenerSettings(this@LauncherActivity)
+                }
+
+                override fun onRequestMissingPermissions(permissions: List<String>) {
+                    if (permissions.isNotEmpty()) {
+                        hubPermissionLauncher.launch(permissions.toTypedArray())
+                    }
+                }
+
+                override fun onSyncNow() {
+                    app.hubRepository.refreshNow()
+                }
+
+                override fun onOpenHubSettings() {
+                    startActivity(Intent(this@LauncherActivity, LauncherSettingsActivity::class.java))
+                }
+            },
             activeFrameListener = object : PassportFramesLayout.CardListener {
                 override fun onCardClicked(task: ActiveFrameTask, cardView: ActiveFrameCardView) {
                     SystemActions.hapticClick(cardView)
@@ -338,6 +426,13 @@ class LauncherActivity : AppCompatActivity() {
                 if (position == BB10PageIndicatorView.PAGE_ACTIVE_FRAMES) {
                     app.recentTasksRepository.refreshNow()
                 }
+                if (position == BB10PageIndicatorView.PAGE_HUB) {
+                    app.hubRepository.onLauncherResumed()
+                    pagerAdapter.hubView?.onHubPageVisible()
+                } else {
+                    pagerAdapter.hubView?.closeInlineReply()
+                    pagerAdapter.hubView?.closeFilterDrawer()
+                }
                 if (isEditMode && !dragController.isDragging && position < BB10PageIndicatorView.PAGE_FIRST_GRID) {
                     exitEditMode()
                 }
@@ -389,6 +484,8 @@ class LauncherActivity : AppCompatActivity() {
                 when {
                     folderOverlay.isOpen -> folderOverlay.dismiss()
                     isEditMode -> exitEditMode()
+                    flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB &&
+                        pagerAdapter.hubView?.handleBackPress() == true -> Unit
                     flowPager.currentItem != BB10PageIndicatorView.PAGE_ACTIVE_FRAMES -> {
                         flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, true)
                     }
@@ -401,14 +498,8 @@ class LauncherActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    combine(
-                        app.appRepository.pages,
-                        app.appRepository.unreadPackages,
-                    ) { pages, unread -> pages to unread }.collect { (pages, unread) ->
+                    app.appRepository.pages.collect { pages ->
                         latestPages = pages
-                        latestUnread = unread
-                        bottomBar.pageIndicator.setHubUnread(unread.isNotEmpty())
-
                         if (dragController.isDragging) {
                             pendingAdapterRefreshAfterDrag = true
                         } else {
@@ -418,9 +509,34 @@ class LauncherActivity : AppCompatActivity() {
                         folderOverlay.currentFolderId()?.let { openId ->
                             folderOverlay.refreshIfOpen(
                                 app.appRepository.getFolderById(openId),
+                                latestUnread,
+                            )
+                        }
+                    }
+                }
+
+                launch {
+                    app.appRepository.unreadPackages.collect { unread ->
+                        latestUnread = unread
+                        pagerAdapter.updateUnreadPackagesInPlace(unread)
+                        bottomBar.pageIndicator.setHubUnread(latestHubUnreadCount > 0 || unread.isNotEmpty())
+
+                        folderOverlay.currentFolderId()?.let { openId ->
+                            folderOverlay.refreshIfOpen(
+                                app.appRepository.getFolderById(openId),
                                 unread,
                             )
                         }
+                    }
+                }
+
+                launch {
+                    app.hubRepository.uiState.collect { hubState ->
+                        latestHubUnreadCount = hubState.totalUnreadCount
+                        pagerAdapter.updateHubState(hubState)
+                        bottomBar.pageIndicator.setHubUnread(
+                            hubState.totalUnreadCount > 0 || latestUnread.isNotEmpty(),
+                        )
                     }
                 }
 
@@ -460,7 +576,12 @@ class LauncherActivity : AppCompatActivity() {
 
         if (!initialLandingDone && latestPages.isNotEmpty()) {
             initialLandingDone = true
-            val startPage = computeDefaultHomePage()
+            val startPage = if (pendingRestoredPage >= 0) {
+                pendingRestoredPage.coerceIn(0, (pagerAdapter.itemCount - 1).coerceAtLeast(0))
+            } else {
+                computeDefaultHomePage()
+            }
+            pendingRestoredPage = -1
             flowPager.setCurrentItem(startPage, false)
             flowPager.post { flowPager.requestTransform() }
             bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, startPage)
@@ -543,6 +664,71 @@ class LauncherActivity : AppCompatActivity() {
                 }
             },
         )
+    }
+
+    private fun showHubItemMenu(item: HubItem) {
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+
+        actions += getString(R.string.hub_action_open) to {
+            app.hubRepository.openItem(this, item)
+        }
+
+        if (item.canInlineReply) {
+            actions += getString(R.string.hub_reply_button) to {
+                pagerAdapter.hubView?.openInlineReply(item)
+            }
+        }
+
+        val quickActions = app.hubRepository.getQuickActions(item)
+        for (qa in quickActions) {
+            actions += qa.label to {
+                app.hubRepository.triggerQuickAction(item, qa)
+            }
+        }
+
+        if (!item.contactAddress.isNullOrBlank()) {
+            if (item.source == HubSource.CALL || item.source == HubSource.SMS || item.source == HubSource.MMS) {
+                actions += getString(R.string.hub_action_call_back, item.title) to {
+                    app.hubRepository.openCallNumber(this, item.contactAddress)
+                }
+                actions += getString(R.string.hub_action_send_sms) to {
+                    app.hubRepository.openSmsCompose(this, item.contactAddress)
+                }
+            }
+        }
+
+        val readLabel = if (item.isRead) {
+            getString(R.string.hub_action_mark_unread)
+        } else {
+            getString(R.string.hub_action_mark_read)
+        }
+        actions += readLabel to {
+            app.hubRepository.markRead(item, read = !item.isRead)
+        }
+
+        actions += getString(R.string.hub_action_filter_app, item.appName) to {
+            app.hubRepository.setFilter(HubFilter.ByPackage(item.packageName, item.userId, item.appName))
+        }
+
+        actions += getString(R.string.hub_action_mute_app, item.appName) to {
+            app.hubRepository.mutePackage(item.packageName)
+            Toast.makeText(
+                this,
+                getString(R.string.hub_toast_muted, item.appName),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+
+        actions += getString(R.string.hub_action_delete) to {
+            app.hubRepository.deleteItem(item)
+            pagerAdapter.hubView?.showUndoDeleteBar()
+        }
+
+        val labels = actions.map { it.first }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(item.title)
+            .setItems(labels) { _, which -> actions[which].second.invoke() }
+            .show()
     }
 
     private fun showActiveFrameMenu(task: ActiveFrameTask) {
@@ -640,6 +826,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val STATE_CURRENT_PAGE = "state_current_page"
         const val EXTRA_TARGET_PAGE = "org.p26.bb10launcher.extra.TARGET_PAGE"
         const val TARGET_HUB = "hub"
         const val TARGET_ACTIVE_FRAMES = "active_frames"

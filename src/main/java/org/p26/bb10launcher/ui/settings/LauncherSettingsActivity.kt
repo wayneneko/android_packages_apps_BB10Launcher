@@ -5,8 +5,10 @@
 
 package org.p26.bb10launcher.ui.settings
 
+import android.content.pm.LauncherApps
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.UserManager
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -55,6 +57,7 @@ class LauncherSettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.hubRepository.refreshNow()
         rebuildSettingsList()
     }
 
@@ -73,7 +76,79 @@ class LauncherSettingsActivity : AppCompatActivity() {
             prefs.showWallpaperWhenEmpty = isChecked
         }
 
-        // Section 2: App Grid
+        // Section 2: BlackBerry Hub
+        addSectionHeader(getString(R.string.settings_section_hub))
+        val listenerConnected = app.hubRepository.isNotificationListenerConnected()
+        val listenerGranted = app.hubRepository.isNotificationListenerGranted()
+        val notifAccessSummary = when {
+            listenerConnected -> getString(R.string.settings_hub_notif_connected)
+            listenerGranted -> getString(R.string.settings_hub_notif_granted_idle)
+            else -> getString(R.string.settings_hub_notif_disabled)
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_notif_access),
+            summary = notifAccessSummary,
+        ) {
+            SystemActions.openNotificationListenerSettings(this)
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_include_sms),
+            summary = getString(R.string.settings_hub_include_sms_summary),
+            checked = prefs.hubIncludeSms,
+        ) { isChecked ->
+            prefs.hubIncludeSms = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_include_calls),
+            summary = getString(R.string.settings_hub_include_calls_summary),
+            checked = prefs.hubIncludeCalls,
+        ) { isChecked ->
+            prefs.hubIncludeCalls = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_include_calendar),
+            summary = getString(R.string.settings_hub_include_calendar_summary),
+            checked = prefs.hubIncludeCalendar,
+        ) { isChecked ->
+            prefs.hubIncludeCalendar = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_retention),
+            summary = getString(R.string.settings_hub_retention_days, prefs.hubRetentionDays),
+        ) {
+            showHubRetentionDialog()
+        }
+        val mutedPkgs = prefs.hubMutedPackages
+        val mutedSummary = if (mutedPkgs.isEmpty()) {
+            getString(R.string.settings_hub_muted_none)
+        } else {
+            getString(R.string.settings_hub_muted_count, mutedPkgs.size)
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_muted_apps),
+            summary = mutedSummary,
+        ) {
+            showMutedHubAppsDialog()
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_clear_history),
+            summary = getString(R.string.settings_hub_clear_history_summary),
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_hub_clear_history)
+                .setMessage(R.string.settings_hub_clear_history_confirm)
+                .setPositiveButton(R.string.action_clear) { _, _ ->
+                    app.hubRepository.clearHistory()
+                    Toast.makeText(this, R.string.toast_hub_history_cleared, Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton(R.string.action_cancel, null)
+                .show()
+        }
+
+        // Section 3: App Grid
         addSectionHeader(getString(R.string.settings_section_grid))
         addClickableItem(
             title = getString(R.string.settings_grid_size),
@@ -141,6 +216,61 @@ class LauncherSettingsActivity : AppCompatActivity() {
         ) {
             SystemActions.openDefaultHomeSettings(this)
         }
+    }
+
+    private fun showHubRetentionDialog() {
+        val options = intArrayOf(3, 7, 14, 30)
+        val labels = options.map { getString(R.string.settings_hub_retention_days, it) }.toTypedArray()
+        val currentIdx = options.indexOf(app.prefs.hubRetentionDays).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_hub_retention)
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                app.prefs.hubRetentionDays = options[which]
+                app.hubRepository.onPrefsChanged()
+                dialog.dismiss()
+                rebuildSettingsList()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun showMutedHubAppsDialog() {
+        val muted = app.prefs.hubMutedPackages
+        if (muted.isEmpty()) {
+            Toast.makeText(this, R.string.settings_hub_muted_none, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pm = packageManager
+        val launcherApps = getSystemService(LauncherApps::class.java)
+        val profiles = runCatching {
+            launcherApps.profiles.takeIf { it.isNotEmpty() } ?: getSystemService(UserManager::class.java).userProfiles
+        }.getOrDefault(emptyList())
+
+        val entries = muted.map { pkg ->
+            var resolved: String? = null
+            for (user in profiles) {
+                resolved = runCatching {
+                    val info = launcherApps.getApplicationInfo(pkg, 0, user)
+                    pm.getApplicationLabel(info).toString().trim().takeIf { it.isNotEmpty() }
+                }.getOrNull()
+                if (resolved != null) break
+            }
+            val label = resolved ?: runCatching {
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            }.getOrDefault(pkg)
+            pkg to label
+        }.sortedBy { it.second }
+
+        val labels = entries.map { it.second }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_hub_muted_apps)
+            .setItems(labels) { _, which ->
+                app.hubRepository.unmutePackage(entries[which].first)
+                rebuildSettingsList()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
     }
 
     private fun showGridSizeDialog() {

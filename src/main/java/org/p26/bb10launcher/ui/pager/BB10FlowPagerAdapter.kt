@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.hub.HubUiState
 import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.GridPage
 import org.p26.bb10launcher.model.GridSpec
@@ -27,6 +28,7 @@ import org.p26.bb10launcher.util.IconLoader
  */
 class BB10FlowPagerAdapter(
     private val iconLoader: IconLoader,
+    private val hubCallbacks: HubPageView.Callbacks,
     private val activeFrameListener: PassportFramesLayout.CardListener,
     private val gridListener: AppGridPageView.InteractionListener,
     private val onWallpaperLongPress: () -> Unit,
@@ -34,12 +36,14 @@ class BB10FlowPagerAdapter(
 
     private var gridPages: List<GridPage> = listOf(GridPage(0, emptyList()))
     private var activeTasks: List<ActiveFrameTask> = emptyList()
+    private var hubState: HubUiState = HubUiState()
     private var gridSpec: GridSpec = GridSpec.CLASSIC_5X4
     private var unreadPackages: Set<String> = emptySet()
     private var isEditMode: Boolean = false
 
     private var topInsetPx: Int = 0
     private var bottomInsetPx: Int = 0
+    private var imeBottomInsetPx: Int = 0
     private var bottomBarHeightPx: Int = 0
     private var editModeBarHeightPx: Int = 0
 
@@ -53,14 +57,31 @@ class BB10FlowPagerAdapter(
         setHasStableIds(true)
     }
 
-    fun setSystemInsets(topInset: Int, bottomInset: Int, bottomBarHeight: Int) {
+    fun setSystemInsets(topInset: Int, bottomInset: Int, bottomBarHeight: Int, imeBottom: Int = imeBottomInsetPx) {
         topInsetPx = topInset
         bottomInsetPx = bottomInset
+        imeBottomInsetPx = imeBottom
         bottomBarHeightPx = bottomBarHeight
-        hubView?.applySystemInsets(topInsetPx, bottomInsetPx)
+        hubView?.applySystemInsets(topInsetPx, bottomInsetPx, imeBottomInsetPx)
         activeFramesView?.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
         for (i in 0 until attachedGridViews.size()) {
             applyGridInsets(attachedGridViews.valueAt(i))
+        }
+    }
+
+    fun updateHubState(state: HubUiState) {
+        hubState = state
+        hubView?.bindState(state)
+    }
+
+    /**
+     * Updates red '*' unread badges across all attached grid pages in-place without triggering
+     * a full ViewPager2 `notifyDataSetChanged()` rebuild.
+     */
+    fun updateUnreadPackagesInPlace(unread: Set<String>) {
+        unreadPackages = unread
+        for (i in 0 until attachedGridViews.size()) {
+            attachedGridViews.valueAt(i).updateUnreadInPlace(unread)
         }
     }
 
@@ -136,7 +157,9 @@ class BB10FlowPagerAdapter(
         val view: View = when (viewType) {
             TYPE_HUB -> HubPageView(parent.context).also {
                 hubView = it
-                it.applySystemInsets(topInsetPx, bottomInsetPx)
+                it.configure(iconLoader, hubCallbacks)
+                it.applySystemInsets(topInsetPx, bottomInsetPx, imeBottomInsetPx)
+                it.bindState(hubState)
             }
             TYPE_ACTIVE_FRAMES -> ActiveFramesPageView(parent.context).apply {
                 onWallpaperLongPress = this@BB10FlowPagerAdapter.onWallpaperLongPress
@@ -156,7 +179,9 @@ class BB10FlowPagerAdapter(
         when (val view = holder.itemView) {
             is HubPageView -> {
                 hubView = view
-                view.applySystemInsets(topInsetPx, bottomInsetPx)
+                view.configure(iconLoader, hubCallbacks)
+                view.applySystemInsets(topInsetPx, bottomInsetPx, imeBottomInsetPx)
+                view.bindState(hubState)
             }
             is ActiveFramesPageView -> {
                 activeFramesView = view

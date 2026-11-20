@@ -46,6 +46,7 @@ class AppIconView @JvmOverloads constructor(
 
     private var jiggleAnimator: ObjectAnimator? = null
     private var inEditMode: Boolean = false
+    private var hasUnreadState: Boolean = false
 
     init {
         orientation = VERTICAL
@@ -87,9 +88,15 @@ class AppIconView @JvmOverloads constructor(
             labelView.setTextColor(labelTextColor)
             labelView.setShadowLayer(0f, 0f, 0f, 0)
         }
+        hasUnreadState = hasUnread
         splatBadge.visibility = if (hasUnread && !editMode) View.VISIBLE else View.GONE
         setEditMode(editMode, showDeleteBadge = item is LauncherItem.AppItem)
         setDropHighlight(false)
+    }
+
+    fun setHasUnread(hasUnread: Boolean) {
+        hasUnreadState = hasUnread
+        splatBadge.visibility = if (hasUnread && !inEditMode) View.VISIBLE else View.GONE
     }
 
     fun setEditMode(enabled: Boolean, showDeleteBadge: Boolean = boundItem is LauncherItem.AppItem) {
@@ -99,6 +106,7 @@ class AppIconView @JvmOverloads constructor(
             splatBadge.visibility = View.GONE
             startJiggle()
         } else {
+            splatBadge.visibility = if (hasUnreadState) View.VISIBLE else View.GONE
             stopJiggle()
         }
     }
