@@ -130,8 +130,8 @@ class HubPageView @JvmOverloads constructor(
         super.dispatchDraw(canvas)
 
         if (revealProgress < 0.999f && revealProgress > 0.001f) {
-            // Subtle depth veil that lifts smoothly as Home peels off Hub
-            val dimAlpha = ((1f - revealProgress) * 0.42f * 255f).toInt().coerceIn(0, 255)
+            // Subtle depth veil that lifts cleanly as the upper Home sheet slides away
+            val dimAlpha = ((1f - revealProgress) * 0.22f * 255f).toInt().coerceIn(0, 255)
             if (dimAlpha > 0) {
                 dimVeilPaint.alpha = dimAlpha
                 canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimVeilPaint)

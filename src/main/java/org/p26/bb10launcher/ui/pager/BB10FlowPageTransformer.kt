@@ -58,14 +58,12 @@ class BB10FlowPageTransformer : ViewPager2.PageTransformer {
                 hub.alpha = 1f
                 hub.translationZ = 0f
 
-                // Anchor Hub underneath with subtle BB10 parallax (travels only 18% of width)
-                hub.translationX = -position * width * (1f - HUB_PARALLAX_RATIO)
+                // Keep Hub 100% stationary underneath on the lower layer while Home slides away
+                hub.translationX = -position * width
 
                 // Exact peel seam in Hub's local coordinates so Hub never shows through
                 // Active Frames' transparent wallpaper region on the right side
-                val seamViewportX = reveal * width
-                val hubVisualLeft = position * width * HUB_PARALLAX_RATIO
-                val localSeamX = (seamViewportX - hubVisualLeft).coerceIn(0f, width.toFloat())
+                val localSeamX = (reveal * width).coerceIn(0f, width.toFloat())
 
                 clipRect.set(0, 0, localSeamX.roundToInt(), height)
                 hub.clipBounds = clipRect
@@ -85,15 +83,9 @@ class BB10FlowPageTransformer : ViewPager2.PageTransformer {
     private fun transformActiveFramesPage(home: ActiveFramesPageView, position: Float) {
         home.clipBounds = null
         home.translationX = 0f
-        if (position > 0f && position < 1f) {
-            // Peeling rightward to uncover Hub: elevate cleanly above Hub
-            home.translationZ = 16f
-            home.alpha = (1f - position * 0.15f).coerceIn(0f, 1f)
-        } else {
-            // Standard horizontal slide between Home and App Grid pages
-            home.translationZ = 0f
-            home.alpha = 1f
-        }
+        home.alpha = 1f
+        // Elevate Home cleanly above stationary Hub while peeling rightward
+        home.translationZ = if (position > 0f && position < 1f) 16f else 0f
     }
 
     private fun resetStandardPage(page: View) {
@@ -101,9 +93,5 @@ class BB10FlowPageTransformer : ViewPager2.PageTransformer {
         page.translationX = 0f
         page.translationZ = 0f
         page.alpha = 1f
-    }
-
-    companion object {
-        private const val HUB_PARALLAX_RATIO = 0.18f
     }
 }

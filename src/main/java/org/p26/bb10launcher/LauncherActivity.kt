@@ -291,15 +291,18 @@ class LauncherActivity : AppCompatActivity() {
         val pagerW = flowPager.width.toFloat()
         val peelX = hubReveal * pagerW
 
+        // Slide Home bottom bar & wallpaper scrims 1:1 rightward as one rigid upper layer
         bottomBar.translationX = peelX
-        bottomBar.alpha = (1f - hubReveal * 1.15f).coerceIn(0f, 1f)
-        bottomBar.visibility = if (hubReveal > 0.98f) View.INVISIBLE else View.VISIBLE
+        bottomBar.alpha = 1f
+        bottomBar.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
 
         topScrim.translationX = peelX
-        topScrim.alpha = (1f - hubReveal).coerceIn(0f, 1f)
+        topScrim.alpha = 1f
+        topScrim.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
 
         bottomScrim.translationX = peelX
-        bottomScrim.alpha = (1f - hubReveal).coerceIn(0f, 1f)
+        bottomScrim.alpha = 1f
+        bottomScrim.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
 
         updateSystemBarIconAppearance(onHub = hubReveal > 0.55f)
     }
