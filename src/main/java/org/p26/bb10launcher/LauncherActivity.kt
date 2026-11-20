@@ -5,11 +5,13 @@
 
 package org.p26.bb10launcher
 
+import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.UserHandle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -26,10 +28,13 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.viewpager2.widget.ViewPager2
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.AppEntry
 import org.p26.bb10launcher.model.GridPage
 import org.p26.bb10launcher.model.LauncherItem
 import org.p26.bb10launcher.model.LauncherPrefs
+import org.p26.bb10launcher.ui.activeframes.ActiveFrameCardView
+import org.p26.bb10launcher.ui.activeframes.PassportFramesLayout
 import org.p26.bb10launcher.ui.bottombar.BottomBarView
 import org.p26.bb10launcher.ui.grid.AppGridPageView
 import org.p26.bb10launcher.ui.grid.AppIconView
@@ -40,6 +45,7 @@ import org.p26.bb10launcher.ui.pager.BB10FlowPageTransformer
 import org.p26.bb10launcher.ui.pager.BB10FlowPagerAdapter
 import org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
 import org.p26.bb10launcher.ui.settings.LauncherSettingsActivity
+import org.p26.bb10launcher.util.GestureContractHelper
 import org.p26.bb10launcher.util.SystemActions
 
 /**
@@ -47,9 +53,11 @@ import org.p26.bb10launcher.util.SystemActions
  *   [Page 0: BlackBerry Hub] <-> [Page 1: Active Frames (Home)] <-> [Page 2..N: Flat App Grid]
  *
  * Uses asymmetric BB10 Flow transition physics:
- *   - Home -> Hub (right swipe): layered curtain/peel reveal where Home + Bottom Bar peel
- *     rightward casting a drop shadow over the anchored full-screen Hub underneath.
+ *   - Home -> Hub (right swipe): layered curtain/peel reveal where Home + Bottom Bar slide
+ *     rightward over the 100% stationary full-screen Hub underneath.
  *   - Home <-> App Grid pages: classic 1:1 horizontal paging over the shared wallpaper plane.
+ *   - GestureNavContract: replies with the closing app's Active Frame card RectF so Android's
+ *     swipe-up gesture spring-shrinks the window directly into its Active Frame slot.
  */
 class LauncherActivity : AppCompatActivity() {
 
@@ -74,6 +82,7 @@ class LauncherActivity : AppCompatActivity() {
     private var initialLandingDone: Boolean = false
     private var latestPages: List<GridPage> = emptyList()
     private var latestUnread: Set<String> = emptySet()
+    private var previousTaskCount: Int = 0
     private var pendingAdapterRefreshAfterDrag: Boolean = false
     private var lastLightStatusBars: Boolean = false
 
@@ -116,6 +125,13 @@ class LauncherActivity : AppCompatActivity() {
 
         editModeDoneBtn.setOnClickListener { exitEditMode() }
         app.prefs.registerListener(prefsListener)
+
+        handleGestureContractIfPresent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.recentTasksRepository.refreshNow()
     }
 
     override fun onDestroy() {
@@ -134,12 +150,44 @@ class LauncherActivity : AppCompatActivity() {
             exitEditMode()
         }
 
+        app.recentTasksRepository.refreshNow()
+
+        // If returning from an in-app swipe-up gesture, land immediately on Active Frames
+        // and send back the target Active Frame card bounds for seamless window shrink!
+        if (handleGestureContractIfPresent(intent)) {
+            return
+        }
+
         when (intent.getStringExtra(EXTRA_TARGET_PAGE)) {
             TARGET_HUB -> flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_HUB, true)
             TARGET_ACTIVE_FRAMES -> flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, true)
             TARGET_APP_GRID -> flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_FIRST_GRID, true)
             else -> navigateHomeDefault()
         }
+    }
+
+    private fun handleGestureContractIfPresent(intent: Intent?): Boolean {
+        val contract = GestureContractHelper.consumeFromIntent(intent) ?: return false
+
+        // Ensure Active Frames page is visible right away so the closing app lands into its card
+        if (flowPager.currentItem != BB10PageIndicatorView.PAGE_ACTIVE_FRAMES) {
+            flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, false)
+            flowPager.requestTransform()
+            bottomBar.pageIndicator.setPageState(
+                pagerAdapter.itemCount,
+                BB10PageIndicatorView.PAGE_ACTIVE_FRAMES,
+            )
+            applyHubRevealChrome(0f)
+        }
+
+        flowPager.post {
+            val rect = pagerAdapter.activeFramesView
+                ?.resolveGestureTargetScreenRect(contract.componentName.packageName)
+            if (rect != null) {
+                contract.sendTargetPosition(rect)
+            }
+        }
+        return true
     }
 
     private fun setupWindowInsets() {
@@ -151,7 +199,6 @@ class LauncherActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(mainContent) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
 
-            // Position BottomBar cleanly above system navigation bar
             (bottomBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
                 lp.leftMargin = bars.left
                 lp.rightMargin = bars.right
@@ -159,10 +206,7 @@ class LauncherActivity : AppCompatActivity() {
                 bottomBar.layoutParams = lp
             }
 
-            // Pad EditModeBar below status bar
             editModeBar.setPadding(editPadStart, bars.top + editPadBaseV, editPadEnd, editPadBaseV)
-
-            // Propagate insets to full-screen Hub, Active Frames, and App Grid pages
             pagerAdapter.setSystemInsets(bars.top, bars.bottom, bottomBarHeight)
             insets
         }
@@ -207,6 +251,22 @@ class LauncherActivity : AppCompatActivity() {
     private fun setupFlowPager() {
         pagerAdapter = BB10FlowPagerAdapter(
             iconLoader = app.iconLoader,
+            activeFrameListener = object : PassportFramesLayout.CardListener {
+                override fun onCardClicked(task: ActiveFrameTask, cardView: ActiveFrameCardView) {
+                    SystemActions.hapticClick(cardView)
+                    app.recentTasksRepository.resumeTask(this@LauncherActivity, task, cardView)
+                }
+
+                override fun onCardLongClicked(task: ActiveFrameTask, cardView: ActiveFrameCardView) {
+                    SystemActions.hapticLongPress(cardView)
+                    showActiveFrameMenu(task)
+                }
+
+                override fun onCardCloseClicked(task: ActiveFrameTask) {
+                    SystemActions.hapticClick(dragLayer)
+                    app.recentTasksRepository.closeTask(task.taskId)
+                }
+            },
             gridListener = object : AppGridPageView.InteractionListener {
                 override fun onAppClicked(entry: AppEntry, sourceView: AppIconView) {
                     SystemActions.launchApp(this@LauncherActivity, entry, sourceView)
@@ -274,7 +334,9 @@ class LauncherActivity : AppCompatActivity() {
             override fun onPageSelected(position: Int) {
                 bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, position)
                 applyHubRevealChrome(if (position == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
-                // Exit edit mode if user swipes out of the App Grid onto Active Frames / Hub
+                if (position == BB10PageIndicatorView.PAGE_ACTIVE_FRAMES) {
+                    app.recentTasksRepository.refreshNow()
+                }
                 if (isEditMode && !dragController.isDragging && position < BB10PageIndicatorView.PAGE_FIRST_GRID) {
                     exitEditMode()
                 }
@@ -282,16 +344,10 @@ class LauncherActivity : AppCompatActivity() {
         })
     }
 
-    /**
-     * Synchronizes Home chrome (BottomBar & wallpaper scrims) with the BB10 Flow Home <-> Hub
-     * curtain-reveal transition so the bottom strip peels rightward together with the Home sheet,
-     * leaving BlackBerry Hub completely full-screen.
-     */
     private fun applyHubRevealChrome(hubReveal: Float) {
         val pagerW = flowPager.width.toFloat()
         val peelX = hubReveal * pagerW
 
-        // Slide Home bottom bar & wallpaper scrims 1:1 rightward as one rigid upper layer
         bottomBar.translationX = peelX
         bottomBar.alpha = 1f
         bottomBar.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
@@ -335,7 +391,6 @@ class LauncherActivity : AppCompatActivity() {
                     flowPager.currentItem != BB10PageIndicatorView.PAGE_ACTIVE_FRAMES -> {
                         flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, true)
                     }
-                    // Never finish the Home activity on Back
                 }
             }
         })
@@ -364,6 +419,24 @@ class LauncherActivity : AppCompatActivity() {
                                 app.appRepository.getFolderById(openId),
                                 unread,
                             )
+                        }
+                    }
+                }
+
+                launch {
+                    app.recentTasksRepository.tasks.collect { tasks ->
+                        val hadTasks = previousTaskCount > 0
+                        previousTaskCount = tasks.size
+                        pagerAdapter.updateActiveFrames(tasks)
+
+                        // Authentic BB10 10.3 rule: if user disabled "Show wallpaper when all apps
+                        // are closed" and just closed the final card, glide to App Grid Page 1.
+                        if (hadTasks &&
+                            tasks.isEmpty() &&
+                            !app.prefs.showWallpaperWhenEmpty &&
+                            flowPager.currentItem == BB10PageIndicatorView.PAGE_ACTIVE_FRAMES
+                        ) {
+                            flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_FIRST_GRID, true)
                         }
                     }
                 }
@@ -404,7 +477,7 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun computeDefaultHomePage(): Int {
-        val activeFramesCount = pagerAdapter.activeFramesView?.getActiveFrameCount() ?: 0
+        val activeFramesCount = app.recentTasksRepository.tasks.value.size
         return if (activeFramesCount == 0 && !app.prefs.showWallpaperWhenEmpty) {
             BB10PageIndicatorView.PAGE_FIRST_GRID
         } else {
@@ -471,6 +544,43 @@ class LauncherActivity : AppCompatActivity() {
                 }
             },
         )
+    }
+
+    private fun showActiveFrameMenu(task: ActiveFrameTask) {
+        val lockLabel = if (task.isLocked) {
+            getString(R.string.frame_action_unlock)
+        } else {
+            getString(R.string.frame_action_lock)
+        }
+
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            lockLabel to { app.recentTasksRepository.toggleLock(task.packageName) },
+            getString(R.string.app_action_app_info) to {
+                val entry = AppEntry(
+                    componentName = task.componentName,
+                    userHandle = UserHandle.of(task.userId),
+                    userSerial = 0L,
+                    label = task.title,
+                    isSystemApp = false,
+                )
+                SystemActions.openAppInfo(this, entry)
+            },
+            getString(R.string.frame_action_close) to {
+                app.recentTasksRepository.closeTask(task.taskId)
+            },
+        )
+
+        if (app.recentTasksRepository.tasks.value.any { !it.isLocked }) {
+            actions += getString(R.string.frame_action_close_all) to {
+                app.recentTasksRepository.closeAllUnlockedTasks()
+            }
+        }
+
+        val labels = actions.map { it.first }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(task.title)
+            .setItems(labels) { _, which -> actions[which].second.invoke() }
+            .show()
     }
 
     private fun showDesktopMenu() {

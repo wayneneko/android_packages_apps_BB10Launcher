@@ -56,6 +56,24 @@ class IconLoader(private val context: Context) {
         return rendered
     }
 
+    fun getPackageIcon(packageName: String, userId: Int): Bitmap {
+        val cacheKey = "$packageName#@pkg#$userId"
+        appIconCache.get(cacheKey)?.let { return it }
+
+        val userHandle = android.os.UserHandle.of(userId)
+        val rawDrawable: Drawable = try {
+            val activities = launcherApps.getActivityList(packageName, userHandle)
+            activities.firstOrNull()?.getBadgedIcon(densityDpi)
+                ?: context.packageManager.getApplicationIcon(packageName)
+        } catch (_: Exception) {
+            ContextCompat.getDrawable(context, R.drawable.ic_launcher_bb10)!!
+        }
+
+        val rendered = renderBB10Icon(rawDrawable, iconPx)
+        appIconCache.put(cacheKey, rendered)
+        return rendered
+    }
+
     fun createFolderPreview(folder: LauncherItem.FolderItem): Bitmap {
         val size = iconPx
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

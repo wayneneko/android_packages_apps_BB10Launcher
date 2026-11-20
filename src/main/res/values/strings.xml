@@ -10,6 +10,11 @@
     <string name="page_hub_phase_hint">Unified inbox for notifications, SMS, call log &amp; calendar is coming in Phase 3.\nSwipe left to return to Active Frames.</string>
     <string name="page_active_frames_title">Active Frames</string>
     <string name="page_active_frames_empty_hint">No active apps</string>
+    <string name="cd_close_active_frame">Close %1$s</string>
+    <string name="frame_action_lock">Lock frame</string>
+    <string name="frame_action_unlock">Unlock frame</string>
+    <string name="frame_action_close">Close app</string>
+    <string name="frame_action_close_all">Close all unlocked apps</string>
 
     <!-- Edit mode & folders -->
     <string name="edit_mode_hint">Drag icons to reorder or stack into folders</string>

@@ -10,6 +10,11 @@
     <string name="page_hub_phase_hint">统一消息中心（通知、短信、通话记录与日历聚合）将在 Phase 3 接入。\n向左滑返回活动框架（Active Frames）。</string>
     <string name="page_active_frames_title">活动框架</string>
     <string name="page_active_frames_empty_hint">当前没有活动应用</string>
+    <string name="cd_close_active_frame">关闭 %1$s</string>
+    <string name="frame_action_lock">锁定卡片（防一键清理）</string>
+    <string name="frame_action_unlock">解锁卡片</string>
+    <string name="frame_action_close">关闭该应用</string>
+    <string name="frame_action_close_all">关闭全部未锁定应用</string>
 
     <!-- Edit mode & folders -->
     <string name="edit_mode_hint">拖动图标排序，拖到另一个图标上可新建文件夹</string>

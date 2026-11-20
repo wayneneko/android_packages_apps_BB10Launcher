@@ -53,6 +53,23 @@ class LauncherPrefs(context: Context) {
         hiddenAppKeys = hiddenAppKeys - appKey
     }
 
+    var lockedTaskPackages: Set<String>
+        get() = prefs.getStringSet(KEY_LOCKED_TASKS, emptySet())?.toSet() ?: emptySet()
+        set(value) {
+            prefs.edit().putStringSet(KEY_LOCKED_TASKS, value.toSet()).apply()
+        }
+
+    fun toggleLockedTaskPackage(packageName: String): Boolean {
+        val current = lockedTaskPackages
+        return if (packageName in current) {
+            lockedTaskPackages = current - packageName
+            false
+        } else {
+            lockedTaskPackages = current + packageName
+            true
+        }
+    }
+
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -68,5 +85,6 @@ class LauncherPrefs(context: Context) {
         const val KEY_LEFT_SHORTCUT = "left_shortcut_component"
         const val KEY_RIGHT_SHORTCUT = "right_shortcut_component"
         const val KEY_HIDDEN_APPS = "hidden_app_keys"
+        const val KEY_LOCKED_TASKS = "locked_task_packages"
     }
 }

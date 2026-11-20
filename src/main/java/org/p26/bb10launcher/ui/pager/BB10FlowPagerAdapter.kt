@@ -10,9 +10,11 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.GridPage
 import org.p26.bb10launcher.model.GridSpec
 import org.p26.bb10launcher.ui.activeframes.ActiveFramesPageView
+import org.p26.bb10launcher.ui.activeframes.PassportFramesLayout
 import org.p26.bb10launcher.ui.grid.AppGridPageView
 import org.p26.bb10launcher.ui.hub.HubPageView
 import org.p26.bb10launcher.util.IconLoader
@@ -25,11 +27,13 @@ import org.p26.bb10launcher.util.IconLoader
  */
 class BB10FlowPagerAdapter(
     private val iconLoader: IconLoader,
+    private val activeFrameListener: PassportFramesLayout.CardListener,
     private val gridListener: AppGridPageView.InteractionListener,
     private val onWallpaperLongPress: () -> Unit,
 ) : RecyclerView.Adapter<BB10FlowPagerAdapter.PageHolder>() {
 
     private var gridPages: List<GridPage> = listOf(GridPage(0, emptyList()))
+    private var activeTasks: List<ActiveFrameTask> = emptyList()
     private var gridSpec: GridSpec = GridSpec.CLASSIC_5X4
     private var unreadPackages: Set<String> = emptySet()
     private var isEditMode: Boolean = false
@@ -82,6 +86,14 @@ class BB10FlowPagerAdapter(
         notifyDataSetChanged()
     }
 
+    /**
+     * Updates Active Frames in-place without invalidating Hub or App Grid ViewHolders.
+     */
+    fun updateActiveFrames(tasks: List<ActiveFrameTask>) {
+        activeTasks = tasks
+        activeFramesView?.submitTasks(tasks, activeFrameListener)
+    }
+
     fun getGridPageViewAt(pagerPosition: Int): AppGridPageView? {
         return attachedGridViews.get(pagerPosition)
     }
@@ -109,6 +121,7 @@ class BB10FlowPagerAdapter(
             TYPE_ACTIVE_FRAMES -> ActiveFramesPageView(parent.context).apply {
                 onWallpaperLongPress = this@BB10FlowPagerAdapter.onWallpaperLongPress
                 setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+                submitTasks(activeTasks, activeFrameListener)
             }.also { activeFramesView = it }
             else -> AppGridPageView(parent.context).also { applyGridInsets(it) }
         }
@@ -122,7 +135,11 @@ class BB10FlowPagerAdapter(
     override fun onBindViewHolder(holder: PageHolder, position: Int) {
         when (val view = holder.itemView) {
             is HubPageView -> view.applySystemInsets(topInsetPx, bottomInsetPx)
-            is ActiveFramesPageView -> view.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+            is ActiveFramesPageView -> {
+                activeFramesView = view
+                view.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+                view.submitTasks(activeTasks, activeFrameListener)
+            }
             is AppGridPageView -> {
                 val gridIdx = position - BB10PageIndicatorView.PAGE_FIRST_GRID
                 val page = gridPages.getOrElse(gridIdx) { GridPage(gridIdx, emptyList()) }
