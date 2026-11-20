@@ -273,6 +273,7 @@ class RecentTasksRepository(
             )
         }
 
+        Log.i(TAG, "Loaded ${result.size} Active Frame tasks (raw=${rawList.size})")
         _tasks.value = result
     }
 

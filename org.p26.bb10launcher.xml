@@ -5,6 +5,7 @@
 -->
 <permissions>
     <privapp-permissions package="org.p26.bb10launcher">
+        <permission name="android.permission.REAL_GET_TASKS" />
         <permission name="android.permission.START_TASKS_FROM_RECENTS" />
         <permission name="android.permission.CONTROL_REMOTE_APP_TRANSITION_ANIMATIONS" />
         <permission name="android.permission.STATUS_BAR" />
