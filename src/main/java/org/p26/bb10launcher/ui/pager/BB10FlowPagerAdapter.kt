@@ -9,6 +9,7 @@ import android.util.SparseArray
 import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
+import org.p26.bb10launcher.R
 import org.p26.bb10launcher.model.GridPage
 import org.p26.bb10launcher.model.GridSpec
 import org.p26.bb10launcher.ui.activeframes.ActiveFramesPageView
@@ -18,9 +19,9 @@ import org.p26.bb10launcher.util.IconLoader
 
 /**
  * ViewPager2 adapter driving the full BB10 3-zone horizontal space:
- *   Position 0     -> BlackBerry Hub
- *   Position 1     -> Active Frames (Center Home)
- *   Position 2..N  -> Flat App Grid Pages (Page 1, Page 2, ...)
+ *   Position 0     -> BlackBerry Hub (full-screen edge-to-edge)
+ *   Position 1     -> Active Frames (Center Home, padded above BottomBar)
+ *   Position 2..N  -> Flat App Grid Pages (Page 1, Page 2, ..., padded above BottomBar)
  */
 class BB10FlowPagerAdapter(
     private val iconLoader: IconLoader,
@@ -33,6 +34,11 @@ class BB10FlowPagerAdapter(
     private var unreadPackages: Set<String> = emptySet()
     private var isEditMode: Boolean = false
 
+    private var topInsetPx: Int = 0
+    private var bottomInsetPx: Int = 0
+    private var bottomBarHeightPx: Int = 0
+    private var editModeBarHeightPx: Int = 0
+
     private val attachedGridViews = SparseArray<AppGridPageView>()
     var activeFramesView: ActiveFramesPageView? = null
         private set
@@ -41,6 +47,26 @@ class BB10FlowPagerAdapter(
 
     init {
         setHasStableIds(true)
+    }
+
+    fun setSystemInsets(topInset: Int, bottomInset: Int, bottomBarHeight: Int) {
+        topInsetPx = topInset
+        bottomInsetPx = bottomInset
+        bottomBarHeightPx = bottomBarHeight
+        hubView?.applySystemInsets(topInsetPx, bottomInsetPx)
+        activeFramesView?.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+        for (i in 0 until attachedGridViews.size()) {
+            applyGridInsets(attachedGridViews.valueAt(i))
+        }
+    }
+
+    fun setEditModeBarHeight(heightPx: Int) {
+        if (editModeBarHeightPx != heightPx) {
+            editModeBarHeightPx = heightPx
+            for (i in 0 until attachedGridViews.size()) {
+                applyGridInsets(attachedGridViews.valueAt(i))
+            }
+        }
     }
 
     fun updateState(
@@ -76,11 +102,15 @@ class BB10FlowPagerAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
         val view: View = when (viewType) {
-            TYPE_HUB -> HubPageView(parent.context).also { hubView = it }
+            TYPE_HUB -> HubPageView(parent.context).also {
+                hubView = it
+                it.applySystemInsets(topInsetPx, bottomInsetPx)
+            }
             TYPE_ACTIVE_FRAMES -> ActiveFramesPageView(parent.context).apply {
                 onWallpaperLongPress = this@BB10FlowPagerAdapter.onWallpaperLongPress
+                setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
             }.also { activeFramesView = it }
-            else -> AppGridPageView(parent.context)
+            else -> AppGridPageView(parent.context).also { applyGridInsets(it) }
         }
         view.layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -90,18 +120,24 @@ class BB10FlowPagerAdapter(
     }
 
     override fun onBindViewHolder(holder: PageHolder, position: Int) {
-        val gridView = holder.itemView as? AppGridPageView ?: return
-        val gridIdx = position - BB10PageIndicatorView.PAGE_FIRST_GRID
-        val page = gridPages.getOrElse(gridIdx) { GridPage(gridIdx, emptyList()) }
-        attachedGridViews.put(position, gridView)
-        gridView.bind(
-            page = page,
-            spec = gridSpec,
-            iconLoader = iconLoader,
-            unreadPackages = unreadPackages,
-            editMode = isEditMode,
-            interactionListener = gridListener,
-        )
+        when (val view = holder.itemView) {
+            is HubPageView -> view.applySystemInsets(topInsetPx, bottomInsetPx)
+            is ActiveFramesPageView -> view.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+            is AppGridPageView -> {
+                val gridIdx = position - BB10PageIndicatorView.PAGE_FIRST_GRID
+                val page = gridPages.getOrElse(gridIdx) { GridPage(gridIdx, emptyList()) }
+                attachedGridViews.put(position, view)
+                applyGridInsets(view)
+                view.bind(
+                    page = page,
+                    spec = gridSpec,
+                    iconLoader = iconLoader,
+                    unreadPackages = unreadPackages,
+                    editMode = isEditMode,
+                    interactionListener = gridListener,
+                )
+            }
+        }
     }
 
     override fun onViewRecycled(holder: PageHolder) {
@@ -109,6 +145,15 @@ class BB10FlowPagerAdapter(
         val gridView = holder.itemView as? AppGridPageView ?: return
         val idx = attachedGridViews.indexOfValue(gridView)
         if (idx >= 0) attachedGridViews.removeAt(idx)
+    }
+
+    private fun applyGridInsets(gridView: AppGridPageView) {
+        val res = gridView.resources
+        val padH = res.getDimensionPixelSize(R.dimen.bb10_grid_horizontal_padding)
+        val padTop = res.getDimensionPixelSize(R.dimen.bb10_grid_top_padding)
+        val padBottom = res.getDimensionPixelSize(R.dimen.bb10_grid_bottom_padding)
+        val topExtra = if (isEditMode && editModeBarHeightPx > 0) editModeBarHeightPx else topInsetPx
+        gridView.setPadding(padH, topExtra + padTop, padH, bottomInsetPx + bottomBarHeightPx + padBottom)
     }
 
     class PageHolder(view: View) : RecyclerView.ViewHolder(view)

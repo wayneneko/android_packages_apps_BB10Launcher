@@ -6,6 +6,10 @@
 package org.p26.bb10launcher.ui.hub
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.AttributeSet
 import android.view.Gravity
@@ -19,9 +23,8 @@ import org.p26.bb10launcher.R
 /**
  * Page 0 (left of Active Frames): Native BlackBerry Hub surface.
  *
- * Phase 1 establishes the BB10 visual container & header hierarchy.
- * Phase 3 connects the live NotificationListenerService + SMS/CallLog/Calendar timeline,
- * category color bars, pull-down agenda, quick reply, and Splat badge sync.
+ * Renders the BB10 Flow reveal effects (subtle depth dimming veil + crisp drop shadow cast
+ * leftward by the peeling Home sheet onto Hub as Home slides away to the right).
  */
 class HubPageView @JvmOverloads constructor(
     context: Context,
@@ -29,13 +32,31 @@ class HubPageView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
+    private val d = resources.displayMetrics.density
+    private val header: LinearLayout
+    private val body: LinearLayout
+
+    // BB10 Flow curtain-reveal overlay state (driven by BB10FlowPageTransformer)
+    private var revealProgress: Float = 1f
+    private var seamLocalX: Float = -1f
+    private val shadowWidthPx = 22f * d
+    private var cachedShadowSeamX = Float.NaN
+
+    private val dimVeilPaint = Paint().apply {
+        color = 0xFF000000.toInt()
+        style = Paint.Style.FILL
+    }
+
+    private val seamShadowPaint = Paint().apply {
+        style = Paint.Style.FILL
+    }
+
     init {
         orientation = VERTICAL
         setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_bg))
-        val d = resources.displayMetrics.density
 
-        // BB10 Hub top bar
-        val header = LinearLayout(context).apply {
+        // BB10 Hub top bar (extends behind status bar via top inset padding)
+        header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_bg))
@@ -66,8 +87,8 @@ class HubPageView @JvmOverloads constructor(
         }
         addView(accentLine, LayoutParams(LayoutParams.MATCH_PARENT, (2 * d).toInt()))
 
-        // Body placeholder for Phase 3 timeline
-        val body = LinearLayout(context).apply {
+        // Body placeholder for Phase 3 unified Hub timeline
+        body = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             setPadding((28 * d).toInt(), (24 * d).toInt(), (28 * d).toInt(), (24 * d).toInt())
@@ -82,5 +103,58 @@ class HubPageView @JvmOverloads constructor(
         }
         body.addView(hint)
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    fun applySystemInsets(topInset: Int, bottomInset: Int) {
+        val basePadH = (16 * d).toInt()
+        val basePadV = (14 * d).toInt()
+        header.setPadding(basePadH, topInset + basePadV, basePadH, basePadV)
+        body.setPadding((28 * d).toInt(), (24 * d).toInt(), (28 * d).toInt(), (24 * d).toInt() + bottomInset)
+    }
+
+    /**
+     * Updates the BB10 Flow reveal curtain state:
+     * @param progress 0f (covered under Home) -> 1f (fully open Hub)
+     * @param localSeamX X coordinate in this view's local space where the peeling Home sheet edge sits
+     */
+    fun setRevealOverlay(progress: Float, localSeamX: Float) {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (clamped != revealProgress || localSeamX != seamLocalX) {
+            revealProgress = clamped
+            seamLocalX = localSeamX
+            invalidate()
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+
+        if (revealProgress < 0.999f && revealProgress > 0.001f) {
+            // Subtle depth veil that lifts smoothly as Home peels off Hub
+            val dimAlpha = ((1f - revealProgress) * 0.42f * 255f).toInt().coerceIn(0, 255)
+            if (dimAlpha > 0) {
+                dimVeilPaint.alpha = dimAlpha
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimVeilPaint)
+            }
+
+            // Crisp leftward drop shadow cast by the elevated Home sheet onto Hub along the peel seam
+            if (seamLocalX > 0f) {
+                val right = seamLocalX
+                val left = right - shadowWidthPx
+                if (cachedShadowSeamX != right) {
+                    cachedShadowSeamX = right
+                    seamShadowPaint.shader = LinearGradient(
+                        left,
+                        0f,
+                        right,
+                        0f,
+                        intArrayOf(0x00000000, 0x26000000, 0x70000000),
+                        floatArrayOf(0f, 0.65f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(left, 0f, right, height.toFloat(), seamShadowPaint)
+            }
+        }
     }
 }

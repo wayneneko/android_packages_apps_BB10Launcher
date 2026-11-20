@@ -6,11 +6,11 @@
     android:clipChildren="false"
     android:clipToPadding="false">
 
-    <!-- Subtle top & bottom gradient scrims for crisp contrast on any wallpaper -->
+    <!-- Subtle top & bottom gradient scrims for wallpaper legibility (peel away on Hub) -->
     <View
         android:id="@+id/top_scrim"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="64dp"
         android:layout_gravity="top"
         android:background="@drawable/bg_scrim_top"
         android:importantForAccessibility="no" />
@@ -18,23 +18,34 @@
     <View
         android:id="@+id/bottom_scrim"
         android:layout_width="match_parent"
-        android:layout_height="88dp"
+        android:layout_height="96dp"
         android:layout_gravity="bottom"
         android:background="@drawable/bg_scrim_bottom"
         android:importantForAccessibility="no" />
 
-    <!-- Main inset-aware content stack -->
-    <LinearLayout
+    <!-- Full-screen edge-to-edge 3-zone BB10 Flow container -->
+    <FrameLayout
         android:id="@+id/main_content"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:clipChildren="false"
+        android:clipToPadding="false">
 
-        <!-- Edit mode banner (visible only while arranging icons) -->
+        <!-- 3-zone BB10 horizontal flow: [0: Hub] [1: Active Frames] [2..N: App Grid] -->
+        <androidx.viewpager2.widget.ViewPager2
+            android:id="@+id/flow_pager"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:overScrollMode="never" />
+
+        <!-- Edit mode banner overlaid at top while arranging icons -->
         <LinearLayout
             android:id="@+id/edit_mode_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_gravity="top"
             android:background="@color/bb10_edit_bar_bg"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -73,23 +84,14 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 3-zone BB10 horizontal flow: [0: Hub] [1: Active Frames] [2..N: App Grid] -->
-        <androidx.viewpager2.widget.ViewPager2
-            android:id="@+id/flow_pager"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:clipChildren="false"
-            android:clipToPadding="false"
-            android:overScrollMode="never" />
-
-        <!-- Iconic BB10 10.3 bottom strip: Phone | [Hub][Home][1][•] | Camera -->
+        <!-- Iconic BB10 10.3 bottom strip (peels off rightward with Home sheet when revealing Hub) -->
         <org.p26.bb10launcher.ui.bottombar.BottomBarView
             android:id="@+id/bottom_bar"
             android:layout_width="match_parent"
-            android:layout_height="@dimen/bb10_bottom_bar_height" />
+            android:layout_height="@dimen/bb10_bottom_bar_height"
+            android:layout_gravity="bottom" />
 
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- Floating folder overlay -->
     <org.p26.bb10launcher.ui.grid.FolderOverlayView

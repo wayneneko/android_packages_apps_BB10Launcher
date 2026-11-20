@@ -7,9 +7,11 @@ package org.p26.bb10launcher
 
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -34,6 +36,7 @@ import org.p26.bb10launcher.ui.grid.AppIconView
 import org.p26.bb10launcher.ui.grid.DragController
 import org.p26.bb10launcher.ui.grid.DragLayerLayout
 import org.p26.bb10launcher.ui.grid.FolderOverlayView
+import org.p26.bb10launcher.ui.pager.BB10FlowPageTransformer
 import org.p26.bb10launcher.ui.pager.BB10FlowPagerAdapter
 import org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
 import org.p26.bb10launcher.ui.settings.LauncherSettingsActivity
@@ -42,6 +45,11 @@ import org.p26.bb10launcher.util.SystemActions
 /**
  * Main BB10 Home Activity implementing the 3-zone horizontal BlackBerry Flow:
  *   [Page 0: BlackBerry Hub] <-> [Page 1: Active Frames (Home)] <-> [Page 2..N: Flat App Grid]
+ *
+ * Uses asymmetric BB10 Flow transition physics:
+ *   - Home -> Hub (right swipe): layered curtain/peel reveal where Home + Bottom Bar peel
+ *     rightward casting a drop shadow over the anchored full-screen Hub underneath.
+ *   - Home <-> App Grid pages: classic 1:1 horizontal paging over the shared wallpaper plane.
  */
 class LauncherActivity : AppCompatActivity() {
 
@@ -49,6 +57,8 @@ class LauncherActivity : AppCompatActivity() {
         get() = application as BB10LauncherApplication
 
     private lateinit var dragLayer: DragLayerLayout
+    private lateinit var topScrim: View
+    private lateinit var bottomScrim: View
     private lateinit var mainContent: View
     private lateinit var editModeBar: View
     private lateinit var editModeDoneBtn: View
@@ -65,6 +75,7 @@ class LauncherActivity : AppCompatActivity() {
     private var latestPages: List<GridPage> = emptyList()
     private var latestUnread: Set<String> = emptySet()
     private var pendingAdapterRefreshAfterDrag: Boolean = false
+    private var lastLightStatusBars: Boolean = false
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
@@ -81,14 +92,13 @@ class LauncherActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
+        updateSystemBarIconAppearance(onHub = false)
 
         setContentView(R.layout.activity_launcher)
 
         dragLayer = findViewById(R.id.root_drag_layer)
+        topScrim = findViewById(R.id.top_scrim)
+        bottomScrim = findViewById(R.id.bottom_scrim)
         mainContent = findViewById(R.id.main_content)
         editModeBar = findViewById(R.id.edit_mode_bar)
         editModeDoneBtn = findViewById(R.id.edit_mode_done)
@@ -97,9 +107,9 @@ class LauncherActivity : AppCompatActivity() {
         folderOverlay = findViewById(R.id.folder_overlay)
         dragOverlayContainer = findViewById(R.id.drag_overlay_container)
 
-        setupWindowInsets()
         setupDragController()
         setupFlowPager()
+        setupWindowInsets()
         setupBottomBar()
         setupBackHandler()
         observeState()
@@ -133,9 +143,27 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun setupWindowInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(mainContent) { view, insets ->
+        val bottomBarHeight = resources.getDimensionPixelSize(R.dimen.bb10_bottom_bar_height)
+        val editPadBaseV = (8 * resources.displayMetrics.density).toInt()
+        val editPadStart = (14 * resources.displayMetrics.density).toInt()
+        val editPadEnd = (12 * resources.displayMetrics.density).toInt()
+
+        ViewCompat.setOnApplyWindowInsetsListener(mainContent) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+
+            // Position BottomBar cleanly above system navigation bar
+            (bottomBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.leftMargin = bars.left
+                lp.rightMargin = bars.right
+                lp.bottomMargin = bars.bottom
+                bottomBar.layoutParams = lp
+            }
+
+            // Pad EditModeBar below status bar
+            editModeBar.setPadding(editPadStart, bars.top + editPadBaseV, editPadEnd, editPadBaseV)
+
+            // Propagate insets to full-screen Hub, Active Frames, and App Grid pages
+            pagerAdapter.setSystemInsets(bars.top, bars.bottom, bottomBarHeight)
             insets
         }
     }
@@ -161,7 +189,7 @@ class LauncherActivity : AppCompatActivity() {
                 override fun onDragStarted() {
                     if (!isEditMode) {
                         isEditMode = true
-                        editModeBar.visibility = View.VISIBLE
+                        showEditModeBar(true)
                         pagerAdapter.getGridPageViewAt(flowPager.currentItem)?.setEditModeInPlace(true)
                     }
                 }
@@ -227,6 +255,7 @@ class LauncherActivity : AppCompatActivity() {
 
         flowPager.adapter = pagerAdapter
         flowPager.offscreenPageLimit = 2
+        flowPager.setPageTransformer(BB10FlowPageTransformer())
         flowPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(
                 position: Int,
@@ -234,16 +263,58 @@ class LauncherActivity : AppCompatActivity() {
                 positionOffsetPixels: Int,
             ) {
                 bottomBar.pageIndicator.setScrollProgress(position, positionOffset)
+                val hubReveal = if (position == BB10PageIndicatorView.PAGE_HUB) {
+                    (1f - positionOffset).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                applyHubRevealChrome(hubReveal)
             }
 
             override fun onPageSelected(position: Int) {
                 bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, position)
+                applyHubRevealChrome(if (position == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
                 // Exit edit mode if user swipes out of the App Grid onto Active Frames / Hub
                 if (isEditMode && !dragController.isDragging && position < BB10PageIndicatorView.PAGE_FIRST_GRID) {
                     exitEditMode()
                 }
             }
         })
+    }
+
+    /**
+     * Synchronizes Home chrome (BottomBar & wallpaper scrims) with the BB10 Flow Home <-> Hub
+     * curtain-reveal transition so the bottom strip peels rightward together with the Home sheet,
+     * leaving BlackBerry Hub completely full-screen.
+     */
+    private fun applyHubRevealChrome(hubReveal: Float) {
+        val pagerW = flowPager.width.toFloat()
+        val peelX = hubReveal * pagerW
+
+        bottomBar.translationX = peelX
+        bottomBar.alpha = (1f - hubReveal * 1.15f).coerceIn(0f, 1f)
+        bottomBar.visibility = if (hubReveal > 0.98f) View.INVISIBLE else View.VISIBLE
+
+        topScrim.translationX = peelX
+        topScrim.alpha = (1f - hubReveal).coerceIn(0f, 1f)
+
+        bottomScrim.translationX = peelX
+        bottomScrim.alpha = (1f - hubReveal).coerceIn(0f, 1f)
+
+        updateSystemBarIconAppearance(onHub = hubReveal > 0.55f)
+    }
+
+    private fun updateSystemBarIconAppearance(onHub: Boolean) {
+        val nightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val wantLightBars = onHub && !nightMode
+        if (wantLightBars != lastLightStatusBars || !initialLandingDone) {
+            lastLightStatusBars = wantLightBars
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = wantLightBars
+                isAppearanceLightNavigationBars = wantLightBars
+            }
+        }
     }
 
     private fun setupBottomBar() {
@@ -316,12 +387,15 @@ class LauncherActivity : AppCompatActivity() {
             initialLandingDone = true
             val startPage = computeDefaultHomePage()
             flowPager.setCurrentItem(startPage, false)
+            flowPager.post { flowPager.requestTransform() }
             bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, startPage)
+            applyHubRevealChrome(if (startPage == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
         } else {
             val clamped = prevPage.coerceIn(0, (pagerAdapter.itemCount - 1).coerceAtLeast(0))
             if (clamped != prevPage) {
                 flowPager.setCurrentItem(clamped, false)
             }
+            flowPager.post { flowPager.requestTransform() }
             bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, clamped)
         }
     }
@@ -338,17 +412,25 @@ class LauncherActivity : AppCompatActivity() {
     private fun navigateHomeDefault() {
         val target = computeDefaultHomePage()
         if (flowPager.currentItem == target && target == BB10PageIndicatorView.PAGE_ACTIVE_FRAMES) {
-            // Pressing Home while already on Active Frames toggles conveniently to App Grid Page 1
             flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_FIRST_GRID, true)
         } else {
             flowPager.setCurrentItem(target, true)
         }
     }
 
+    private fun showEditModeBar(show: Boolean) {
+        editModeBar.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) {
+            editModeBar.post { pagerAdapter.setEditModeBarHeight(editModeBar.height) }
+        } else {
+            pagerAdapter.setEditModeBarHeight(0)
+        }
+    }
+
     private fun enterEditMode() {
         if (isEditMode) return
         isEditMode = true
-        editModeBar.visibility = View.VISIBLE
+        showEditModeBar(true)
         if (flowPager.currentItem < BB10PageIndicatorView.PAGE_FIRST_GRID) {
             flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_FIRST_GRID, true)
         }
@@ -359,7 +441,7 @@ class LauncherActivity : AppCompatActivity() {
         if (!isEditMode) return
         dragController.cancelDrag()
         isEditMode = false
-        editModeBar.visibility = View.GONE
+        showEditModeBar(false)
         applyAdapterState()
     }
 
@@ -382,7 +464,6 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 override fun onFolderDismissed() {
-                    // Refresh icons so updated folder preview reflects any edits
                     applyAdapterState()
                 }
             },
