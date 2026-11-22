@@ -551,14 +551,15 @@ class BB10HomeFlowController(
         val h = host.getViewportHeight()
         val revealFrac = (cX / w).coerceIn(0f, 1f)
 
-        // 1. Strictly HORIZONTALLY CENTERED symmetric Home scaling (1.00 -> 0.68 on App Grid;
+        // 1. Strictly HORIZONTALLY CENTERED symmetric Home scaling (unified 1.00 -> 0.68 across
+        //    BOTH Active Frames/HOME and App Grid pages so the left notification Bell, unread
+        //    count, and L/R edge gradients land at the exact same position on every Home page;
         //    bottom dock is driven independently by setDockHidden()'s triggered animation)
         val contentView = peekTargetPageView ?: host.getCurrentContentPageView()?.also {
             peekTargetPageView = it
         }
-        val isGrid = startPage >= BB10PageIndicatorView.PAGE_FIRST_GRID
-        val minScale = if (isGrid) 0.68f else 0.76f
-        val minAlpha = if (isGrid) 0.86f else 0.88f
+        val minScale = 0.68f
+        val minAlpha = 0.86f
         val currentScale = lerp(1f, minScale, vProgress)
         if (contentView != null) {
             contentView.pivotX = contentView.width * 0.5f
