@@ -62,9 +62,22 @@
 
         <activity
             android:name=".ui.settings.LauncherSettingsActivity"
-            android:exported="false"
-            android:label="@string/settings_title"
-            android:theme="@style/Theme.BB10Launcher.Settings" />
+            android:autoRemoveFromRecents="true"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_bb10_settings"
+            android:label="@string/launcher_settings_app_name"
+            android:launchMode="singleTop"
+            android:taskAffinity="org.p26.bb10launcher.settings"
+            android:theme="@style/Theme.BB10Launcher.Settings">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".hub.HubNotificationListenerService"
@@ -77,6 +90,15 @@
             <meta-data
                 android:name="android.service.notification.default_filter_types"
                 android:value="conversations|alerting|silent" />
+        </service>
+
+        <service
+            android:name=".hub.HubPeekService"
+            android:exported="true"
+            android:permission="android.permission.CONTROL_REMOTE_APP_TRANSITION_ANIMATIONS">
+            <intent-filter>
+                <action android:name="org.p26.bb10launcher.action.HUB_PEEK" />
+            </intent-filter>
         </service>
 
     </application>

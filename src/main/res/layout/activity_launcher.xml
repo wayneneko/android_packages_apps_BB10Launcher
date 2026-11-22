@@ -7,6 +7,13 @@
     android:clipToPadding="false"
     android:layoutDirection="ltr">
 
+    <!-- Stationary read-only Hub underlay revealed during bottom-bezel Up-then-Right Flow from App Grid -->
+    <org.p26.bb10launcher.hub.HubPeekContentView
+        android:id="@+id/home_flow_hub_underlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Subtle top & bottom gradient scrims for wallpaper legibility (peel away on Hub) -->
     <View
         android:id="@+id/top_scrim"
@@ -93,6 +100,13 @@
             android:layout_gravity="bottom" />
 
     </FrameLayout>
+
+    <!-- Home bottom-bezel Peek & Hub Drawer chrome overlay (non-touchable) -->
+    <org.p26.bb10launcher.ui.flow.BB10HomePeekOverlayView
+        android:id="@+id/home_flow_peek_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <!-- Floating folder overlay -->
     <org.p26.bb10launcher.ui.grid.FolderOverlayView

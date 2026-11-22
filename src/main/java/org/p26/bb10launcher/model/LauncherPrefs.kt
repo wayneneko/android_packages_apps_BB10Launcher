@@ -7,11 +7,14 @@ package org.p26.bb10launcher.model
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
+import android.util.Log
 
 class LauncherPrefs(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     var gridSpec: GridSpec
         get() = GridSpec.fromKey(prefs.getString(KEY_GRID_SPEC, "5x4"))
@@ -24,6 +27,29 @@ class LauncherPrefs(context: Context) {
         set(value) {
             prefs.edit().putBoolean(KEY_SHOW_WALLPAPER_WHEN_EMPTY, value).apply()
         }
+
+    var flowPeekHubEnabled: Boolean
+        get() = prefs.getBoolean(KEY_FLOW_PEEK_HUB_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_FLOW_PEEK_HUB_ENABLED, value).apply()
+            writeSecureFlowSetting(value)
+        }
+
+    fun syncFlowPeekSettingToSecure() {
+        writeSecureFlowSetting(flowPeekHubEnabled)
+    }
+
+    private fun writeSecureFlowSetting(enabled: Boolean) {
+        try {
+            Settings.Secure.putInt(
+                appContext.contentResolver,
+                SECURE_KEY_FLOW_PEEK_HUB,
+                if (enabled) 1 else 0,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to sync $SECURE_KEY_FLOW_PEEK_HUB", e)
+        }
+    }
 
     /** Null or blank means default system Phone dialer. Stores AppEntry.key (`component#serial`). */
     var leftShortcutComponent: String?
@@ -128,9 +154,12 @@ class LauncherPrefs(context: Context) {
     }
 
     companion object {
+        private const val TAG = "LauncherPrefs"
         private const val PREFS_NAME = "bb10_launcher_prefs"
         const val KEY_GRID_SPEC = "grid_spec"
         const val KEY_SHOW_WALLPAPER_WHEN_EMPTY = "show_wallpaper_when_empty"
+        const val KEY_FLOW_PEEK_HUB_ENABLED = "flow_peek_hub_enabled"
+        const val SECURE_KEY_FLOW_PEEK_HUB = "bb10_flow_peek_hub_enabled"
         const val KEY_LEFT_SHORTCUT = "left_shortcut_component"
         const val KEY_RIGHT_SHORTCUT = "right_shortcut_component"
         const val KEY_HIDDEN_APPS = "hidden_app_keys"

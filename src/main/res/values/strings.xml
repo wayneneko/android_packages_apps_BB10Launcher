@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BB10 Launcher</string>
+    <string name="launcher_settings_app_name">Launcher Settings</string>
 
     <!-- Bottom bar & pages -->
     <string name="cd_phone_shortcut">Phone</string>
@@ -106,12 +107,8 @@
     <string name="folder_remove_app">Move out of folder</string>
     <string name="folder_empty_dissolved">Empty folder removed</string>
 
-    <!-- Context & desktop menu -->
-    <string name="desktop_menu_title">Home Screen</string>
+    <!-- Context menu -->
     <string name="menu_change_wallpaper">Change wallpaper</string>
-    <string name="menu_launcher_settings">BB10 Launcher settings</string>
-    <string name="menu_edit_icons">Arrange icons</string>
-    <string name="menu_default_home">Default home app</string>
 
     <string name="app_action_app_info">App info</string>
     <string name="app_action_hide">Hide from home screen</string>
@@ -123,6 +120,9 @@
     <string name="settings_section_home">Home &amp; Active Frames</string>
     <string name="settings_wallpaper_when_empty">Show wallpaper when all apps are closed</string>
     <string name="settings_wallpaper_when_empty_summary">Keep Home on clean wallpaper instead of jumping to App Grid page 1</string>
+    <string name="settings_flow_peek_hub">BB10 Flow Peek &amp; Hub</string>
+    <string name="settings_flow_peek_hub_summary">Swipe up from bottom edge to peek unread counts, drag right to pull open BlackBerry Hub, drag left or down to cancel</string>
+    <string name="settings_change_wallpaper_summary">Choose a wallpaper for Home screen and lock screen</string>
 
     <string name="settings_section_grid">App Grid</string>
     <string name="settings_grid_size">Grid layout</string>

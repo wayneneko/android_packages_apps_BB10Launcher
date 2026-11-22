@@ -648,6 +648,9 @@ class HubPageView @JvmOverloads constructor(
         undoBar.visibility = GONE
     }
 
+    val isFilterDrawerOpen: Boolean
+        get() = filterDrawer.isOpen
+
     fun handleBackPress(): Boolean {
         if (replyOverlayBar.visibility == VISIBLE) {
             closeInlineReply()

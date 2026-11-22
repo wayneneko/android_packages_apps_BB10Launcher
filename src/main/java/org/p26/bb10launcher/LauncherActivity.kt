@@ -5,6 +5,9 @@
 
 package org.p26.bb10launcher
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -13,6 +16,7 @@ import android.os.Bundle
 import android.os.UserHandle
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -30,7 +34,10 @@ import kotlinx.coroutines.launch
 import org.p26.bb10launcher.hub.HubCalendarEvent
 import org.p26.bb10launcher.hub.HubFilter
 import org.p26.bb10launcher.hub.HubItem
+import org.p26.bb10launcher.hub.HubPeekContentView
+import org.p26.bb10launcher.hub.HubPeekService
 import org.p26.bb10launcher.hub.HubSource
+import org.p26.bb10launcher.hub.HubUiState
 import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.AppEntry
 import org.p26.bb10launcher.model.GridPage
@@ -39,6 +46,8 @@ import org.p26.bb10launcher.model.LauncherPrefs
 import org.p26.bb10launcher.ui.activeframes.ActiveFrameCardView
 import org.p26.bb10launcher.ui.activeframes.PassportFramesLayout
 import org.p26.bb10launcher.ui.bottombar.BottomBarView
+import org.p26.bb10launcher.ui.flow.BB10HomeFlowController
+import org.p26.bb10launcher.ui.flow.BB10HomePeekOverlayView
 import org.p26.bb10launcher.ui.grid.AppGridPageView
 import org.p26.bb10launcher.ui.grid.AppIconView
 import org.p26.bb10launcher.ui.grid.DragController
@@ -51,6 +60,7 @@ import org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
 import org.p26.bb10launcher.ui.settings.LauncherSettingsActivity
 import org.p26.bb10launcher.util.GestureContractHelper
 import org.p26.bb10launcher.util.SystemActions
+import kotlin.math.abs
 
 /**
  * Main BB10 Home Activity implementing the 3-zone horizontal BlackBerry Flow:
@@ -62,6 +72,7 @@ class LauncherActivity : AppCompatActivity() {
         get() = application as BB10LauncherApplication
 
     private lateinit var dragLayer: DragLayerLayout
+    private lateinit var hubUnderlay: HubPeekContentView
     private lateinit var topScrim: View
     private lateinit var bottomScrim: View
     private lateinit var mainContent: View
@@ -69,11 +80,13 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var editModeDoneBtn: View
     private lateinit var flowPager: ViewPager2
     private lateinit var bottomBar: BottomBarView
+    private lateinit var homePeekOverlay: BB10HomePeekOverlayView
     private lateinit var folderOverlay: FolderOverlayView
     private lateinit var dragOverlayContainer: FrameLayout
 
     private lateinit var pagerAdapter: BB10FlowPagerAdapter
     private lateinit var dragController: DragController
+    private lateinit var homeFlowController: BB10HomeFlowController
 
     private var isEditMode: Boolean = false
     private var initialLandingDone: Boolean = false
@@ -81,9 +94,21 @@ class LauncherActivity : AppCompatActivity() {
     private var latestPages: List<GridPage> = emptyList()
     private var latestUnread: Set<String> = emptySet()
     private var latestHubUnreadCount: Int = 0
+    private var latestHubState: HubUiState = HubUiState()
     private var previousTaskCount: Int = 0
     private var pendingAdapterRefreshAfterDrag: Boolean = false
     private var lastLightStatusBars: Boolean = false
+
+    private var latestTopInsetPx: Int = 0
+    private var latestBottomInsetPx: Int = 0
+    private var isIndicatorScrubbing: Boolean = false
+    private var hubScrubDismissing: Boolean = false
+    private var lastScrubTargetPage: Int = BB10PageIndicatorView.PAGE_ACTIVE_FRAMES
+    private var pendingFullHubNotify: Boolean = false
+    private var latestHubReveal: Float = 0f
+    private var latestPagerScrollPages: Float = BB10PageIndicatorView.PAGE_ACTIVE_FRAMES.toFloat()
+    private var scrubPagerAnimator: ValueAnimator? = null
+    private val fastDecelerate = DecelerateInterpolator()
 
     private val hubPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -112,6 +137,7 @@ class LauncherActivity : AppCompatActivity() {
         setContentView(R.layout.activity_launcher)
 
         dragLayer = findViewById(R.id.root_drag_layer)
+        hubUnderlay = findViewById(R.id.home_flow_hub_underlay)
         topScrim = findViewById(R.id.top_scrim)
         bottomScrim = findViewById(R.id.bottom_scrim)
         mainContent = findViewById(R.id.main_content)
@@ -119,10 +145,14 @@ class LauncherActivity : AppCompatActivity() {
         editModeDoneBtn = findViewById(R.id.edit_mode_done)
         flowPager = findViewById(R.id.flow_pager)
         bottomBar = findViewById(R.id.bottom_bar)
+        homePeekOverlay = findViewById(R.id.home_flow_peek_overlay)
         folderOverlay = findViewById(R.id.folder_overlay)
         dragOverlayContainer = findViewById(R.id.drag_overlay_container)
 
+        hubUnderlay.configure(app.iconLoader)
+
         setupDragController()
+        setupHomeFlowController()
         setupFlowPager()
         setupWindowInsets()
         setupBottomBar()
@@ -132,7 +162,9 @@ class LauncherActivity : AppCompatActivity() {
         editModeDoneBtn.setOnClickListener { exitEditMode() }
         app.prefs.registerListener(prefsListener)
 
-        handleGestureContractIfPresent(intent)
+        if (!handleGestureContractIfPresent(intent)) {
+            applyTargetPageFromIntent(intent, smooth = false)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -146,14 +178,43 @@ class LauncherActivity : AppCompatActivity() {
         super.onResume()
         app.recentTasksRepository.refreshNow()
         app.hubRepository.onLauncherResumed()
+        if (pendingFullHubNotify ||
+            (::flowPager.isInitialized && flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB)
+        ) {
+            dispatchFullHubVisibleAfterDraw()
+        }
+    }
+
+    private fun dispatchFullHubVisibleAfterDraw() {
+        dragLayer.postOnAnimation {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                ::flowPager.isInitialized &&
+                flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB
+            ) {
+                pendingFullHubNotify = false
+                HubPeekService.notifyFullHubVisible()
+            }
+        }
     }
 
     override fun onStop() {
+        cancelScrubPagerAnimator()
+        bottomBar.pageIndicator.cancelScrubIfActive()
+        if (isIndicatorScrubbing || hubScrubDismissing) {
+            isIndicatorScrubbing = false
+            hubScrubDismissing = false
+            bottomBar.animate().cancel()
+            bottomBar.setScrubModeActive(false, animate = false)
+            applyHubRevealChrome(if (flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
+        }
+        homeFlowController.cancelImmediately()
         dragController.cancelDrag()
         super.onStop()
     }
 
     override fun onDestroy() {
+        cancelScrubPagerAnimator()
+        homeFlowController.cancelImmediately()
         app.prefs.unregisterListener(prefsListener)
         super.onDestroy()
     }
@@ -162,6 +223,9 @@ class LauncherActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
 
+        cancelScrubPagerAnimator()
+        bottomBar.pageIndicator.cancelScrubIfActive()
+        homeFlowController.cancelImmediately()
         if (folderOverlay.isOpen) {
             folderOverlay.dismiss()
         }
@@ -175,15 +239,41 @@ class LauncherActivity : AppCompatActivity() {
             return
         }
 
-        when (intent.getStringExtra(EXTRA_TARGET_PAGE)) {
-            TARGET_HUB -> flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_HUB, true)
-            TARGET_ACTIVE_FRAMES -> flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, true)
-            TARGET_APP_GRID -> flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_FIRST_GRID, true)
-            else -> navigateHomeDefault()
+        if (!applyTargetPageFromIntent(intent, smooth = !intent.getBooleanExtra(EXTRA_SKIP_GESTURE_CONTRACT, false))) {
+            navigateHomeDefault()
         }
     }
 
+    private fun applyTargetPageFromIntent(intent: Intent?, smooth: Boolean): Boolean {
+        val target = intent?.getStringExtra(EXTRA_TARGET_PAGE) ?: return false
+        intent.removeExtra(EXTRA_TARGET_PAGE)
+        val pageIndex = when (target) {
+            TARGET_HUB -> BB10PageIndicatorView.PAGE_HUB
+            TARGET_ACTIVE_FRAMES -> BB10PageIndicatorView.PAGE_ACTIVE_FRAMES
+            TARGET_APP_GRID -> BB10PageIndicatorView.PAGE_FIRST_GRID
+            else -> return false
+        }
+        initialLandingDone = true
+        flowPager.setCurrentItem(pageIndex, smooth)
+        if (!smooth) {
+            flowPager.requestTransform()
+            bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, pageIndex)
+            applyHubRevealChrome(if (pageIndex == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
+        }
+        if (pageIndex == BB10PageIndicatorView.PAGE_HUB) {
+            pendingFullHubNotify = true
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                dispatchFullHubVisibleAfterDraw()
+            }
+        }
+        return true
+    }
+
     private fun handleGestureContractIfPresent(intent: Intent?): Boolean {
+        if (intent?.getBooleanExtra(EXTRA_SKIP_GESTURE_CONTRACT, false) == true) {
+            GestureContractHelper.consumeFromIntent(intent)
+            return false
+        }
         val contract = GestureContractHelper.consumeFromIntent(intent) ?: return false
         initialLandingDone = true
 
@@ -218,18 +308,98 @@ class LauncherActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(mainContent) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            latestTopInsetPx = bars.top
+            latestBottomInsetPx = bars.bottom
 
             (bottomBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-                lp.leftMargin = bars.left
-                lp.rightMargin = bars.right
-                lp.bottomMargin = bars.bottom
+                lp.leftMargin = 0
+                lp.rightMargin = 0
+                lp.bottomMargin = 0
+                lp.height = bottomBarHeight + bars.bottom
                 bottomBar.layoutParams = lp
             }
+            bottomBar.setPadding(bars.left, 0, bars.right, bars.bottom)
 
             editModeBar.setPadding(editPadStart, bars.top + editPadBaseV, editPadEnd, editPadBaseV)
+            hubUnderlay.applySystemInsets(bars.top, bars.bottom)
+            homePeekOverlay.setTopInset(bars.top)
             pagerAdapter.setSystemInsets(bars.top, bars.bottom, bottomBarHeight, ime.bottom)
             insets
         }
+    }
+
+    private fun setupHomeFlowController() {
+        val bottomBarHeight = resources.getDimensionPixelSize(R.dimen.bb10_bottom_bar_height)
+        val extraBezelMargin = (14 * resources.displayMetrics.density).toInt()
+        homeFlowController = BB10HomeFlowController(
+            context = this,
+            host = object : BB10HomeFlowController.Host {
+                override fun isFlowGestureAllowed(): Boolean {
+                    return app.prefs.flowPeekHubEnabled &&
+                        !isEditMode &&
+                        !dragController.isDragging &&
+                        !folderOverlay.isOpen &&
+                        !(pagerAdapter.hubView?.isFilterDrawerOpen == true)
+                }
+
+                override fun isIndicatorScrubbing(): Boolean {
+                    return isIndicatorScrubbing || bottomBar.pageIndicator.isScrubActive
+                }
+
+                override fun getCurrentPage(): Int = flowPager.currentItem
+                override fun getViewportWidth(): Int = dragLayer.width
+                override fun getViewportHeight(): Int = dragLayer.height
+                override fun getBottomEdgeZoneHeightPx(): Int {
+                    return latestBottomInsetPx + bottomBarHeight + extraBezelMargin
+                }
+
+                override fun getFlowPagerView(): View = flowPager
+                override fun getCurrentContentPageView(): View? {
+                    return when (val pos = flowPager.currentItem) {
+                        BB10PageIndicatorView.PAGE_ACTIVE_FRAMES -> pagerAdapter.activeFramesView
+                        else -> pagerAdapter.getGridPageViewAt(pos)
+                    }
+                }
+
+                override fun getBottomBarView(): View = bottomBar
+                override fun getBottomScrimView(): View = bottomScrim
+                override fun getHubUnderlayView(): HubPeekContentView = hubUnderlay
+                override fun getPeekOverlayView(): BB10HomePeekOverlayView = homePeekOverlay
+
+                override fun setPagerUserInputEnabled(enabled: Boolean) {
+                    flowPager.isUserInputEnabled = enabled
+                }
+
+                override fun onFlowGestureStarted() {
+                    cancelScrubPagerAnimator()
+                    pagerAdapter.activeFramesView?.animate()?.cancel()
+                }
+
+                override fun onPrepareHubUnderlay() {
+                    hubUnderlay.applySystemInsets(latestTopInsetPx, latestBottomInsetPx)
+                    hubUnderlay.bindState(latestHubState)
+                }
+
+                override fun onCommitActiveFrames() {
+                    cancelScrubPagerAnimator()
+                    // Fast smooth horizontal page-slide animation straight to Active Frames (HOME)
+                    // instead of an abrupt blink/flash!
+                    animatePagerScrubTo(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES)
+                }
+
+                override fun onCommitHub() {
+                    cancelScrubPagerAnimator()
+                    flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_HUB, false)
+                    flowPager.requestTransform()
+                    bottomBar.pageIndicator.setPageState(
+                        pagerAdapter.itemCount,
+                        BB10PageIndicatorView.PAGE_HUB,
+                    )
+                    applyHubRevealChrome(1f)
+                }
+            },
+        )
+        dragLayer.homeFlowController = homeFlowController
     }
 
     private fun setupDragController() {
@@ -337,7 +507,11 @@ class LauncherActivity : AppCompatActivity() {
                 }
 
                 override fun onOpenHubSettings() {
-                    startActivity(Intent(this@LauncherActivity, LauncherSettingsActivity::class.java))
+                    startActivity(
+                        Intent(this@LauncherActivity, LauncherSettingsActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
                 }
             },
             activeFrameListener = object : PassportFramesLayout.CardListener {
@@ -394,12 +568,7 @@ class LauncherActivity : AppCompatActivity() {
                         exitEditMode()
                     }
                 }
-
-                override fun onEmptySpaceLongPressed() {
-                    showDesktopMenu()
-                }
             },
-            onWallpaperLongPress = { showDesktopMenu() },
         )
 
         flowPager.adapter = pagerAdapter
@@ -411,18 +580,25 @@ class LauncherActivity : AppCompatActivity() {
                 positionOffset: Float,
                 positionOffsetPixels: Int,
             ) {
+                latestPagerScrollPages = position + positionOffset
                 bottomBar.pageIndicator.setScrollProgress(position, positionOffset)
                 val hubReveal = if (position == BB10PageIndicatorView.PAGE_HUB) {
                     (1f - positionOffset).coerceIn(0f, 1f)
                 } else {
                     0f
                 }
+                if (hubScrubDismissing && hubReveal < 0.98f && scrubPagerAnimator == null) {
+                    hubScrubDismissing = false
+                    bottomBar.animate().cancel()
+                }
                 applyHubRevealChrome(hubReveal)
             }
 
             override fun onPageSelected(position: Int) {
-                bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, position)
-                applyHubRevealChrome(if (position == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
+                if (!isIndicatorScrubbing) {
+                    bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, position)
+                    applyHubRevealChrome(if (position == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
+                }
                 if (position == BB10PageIndicatorView.PAGE_ACTIVE_FRAMES) {
                     app.recentTasksRepository.refreshNow()
                 }
@@ -437,24 +613,50 @@ class LauncherActivity : AppCompatActivity() {
                     exitEditMode()
                 }
             }
+
+            override fun onPageScrollStateChanged(state: Int) {
+                if (state == ViewPager2.SCROLL_STATE_IDLE && !isIndicatorScrubbing) {
+                    val pos = flowPager.currentItem
+                    latestPagerScrollPages = pos.toFloat()
+                    bottomBar.pageIndicator.setPageState(pagerAdapter.itemCount, pos)
+                    if (!hubScrubDismissing) {
+                        applyHubRevealChrome(if (pos == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
+                    }
+                }
+            }
         })
     }
 
     private fun applyHubRevealChrome(hubReveal: Float) {
+        latestHubReveal = hubReveal
         val pagerW = flowPager.width.toFloat()
         val peelX = hubReveal * pagerW
 
-        bottomBar.translationX = peelX
-        bottomBar.alpha = 1f
-        bottomBar.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
+        val dockManagedByFlow = ::homeFlowController.isInitialized && homeFlowController.isManagingDock
+        if (isIndicatorScrubbing) {
+            // Video 1: Keep full-width solid black bottom bar pinned cleanly on top across ALL pages
+            bottomBar.animate().cancel()
+            bottomBar.translationX = 0f
+            bottomBar.translationY = 0f
+            bottomBar.alpha = 1f
+            bottomBar.visibility = View.VISIBLE
+        } else if (!hubScrubDismissing) {
+            bottomBar.translationX = peelX
+            if (!dockManagedByFlow) {
+                bottomBar.alpha = 1f
+                bottomBar.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
+            }
+        }
 
         topScrim.translationX = peelX
         topScrim.alpha = 1f
         topScrim.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
 
         bottomScrim.translationX = peelX
-        bottomScrim.alpha = 1f
-        bottomScrim.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
+        if (!dockManagedByFlow) {
+            bottomScrim.alpha = 1f
+            bottomScrim.visibility = if (hubReveal >= 0.999f) View.INVISIBLE else View.VISIBLE
+        }
 
         updateSystemBarIconAppearance(onHub = hubReveal > 0.55f)
     }
@@ -473,23 +675,115 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun setupBottomBar() {
-        bottomBar.pageIndicator.onPageSelectedListener = { targetPage ->
-            flowPager.setCurrentItem(targetPage, true)
+        bottomBar.pageIndicator.onScrubStateChanged = { scrubbing ->
+            isIndicatorScrubbing = scrubbing
+            bottomBar.setScrubModeActive(scrubbing, animate = true)
+            if (scrubbing) {
+                lastScrubTargetPage = flowPager.currentItem
+                hubScrubDismissing = false
+                bottomBar.animate().cancel()
+                applyHubRevealChrome(latestHubReveal)
+            } else {
+                val settlingOnHub = lastScrubTargetPage == BB10PageIndicatorView.PAGE_HUB
+                if (settlingOnHub) {
+                    hubScrubDismissing = true
+                    bottomBar.animate()
+                        .alpha(0f)
+                        .setDuration(160L)
+                        .setInterpolator(fastDecelerate)
+                        .withEndAction {
+                            hubScrubDismissing = false
+                            applyHubRevealChrome(if (flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB) 1f else 0f)
+                        }
+                        .start()
+                } else {
+                    applyHubRevealChrome(latestHubReveal)
+                }
+            }
+        }
+        bottomBar.pageIndicator.onPageSelectedListener = { targetPage, fromScrub ->
+            if (fromScrub) {
+                lastScrubTargetPage = targetPage
+                animatePagerScrubTo(targetPage)
+            } else {
+                cancelScrubPagerAnimator()
+                flowPager.setCurrentItem(targetPage, true)
+            }
+        }
+    }
+
+    /**
+     * Drives ViewPager2 smoothly across arbitrary page distances during Bottom Bar Scrub
+     * (Video 1 `00:12`, `00:16`) without ViewPager2's multi-page jump stutter.
+     */
+    private fun animatePagerScrubTo(targetPage: Int) {
+        val clampedTarget = targetPage.coerceIn(0, (pagerAdapter.itemCount - 1).coerceAtLeast(0))
+        val pageWidth = flowPager.width
+        if (pageWidth <= 0) {
+            flowPager.setCurrentItem(clampedTarget, false)
+            return
+        }
+
+        cancelScrubPagerAnimator()
+        val startPages = latestPagerScrollPages
+        val deltaPages = clampedTarget - startPages
+        if (abs(deltaPages) < 0.01f) {
+            if (flowPager.currentItem != clampedTarget) {
+                flowPager.setCurrentItem(clampedTarget, false)
+            }
+            return
+        }
+
+        if (!flowPager.isFakeDragging) {
+            flowPager.beginFakeDrag()
+        }
+        val totalDragPx = -deltaPages * pageWidth
+        var prevDragPx = 0f
+        scrubPagerAnimator = ValueAnimator.ofFloat(0f, totalDragPx).apply {
+            duration = (135L + (abs(deltaPages) * 28f).toLong()).coerceAtMost(210L)
+            interpolator = fastDecelerate
+            addUpdateListener { anim ->
+                val curPx = anim.animatedValue as Float
+                val step = curPx - prevDragPx
+                prevDragPx = curPx
+                if (flowPager.isFakeDragging) {
+                    flowPager.fakeDragBy(step)
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var wasCancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    wasCancelled = true
+                }
+                override fun onAnimationEnd(animation: Animator) {
+                    scrubPagerAnimator = null
+                    if (flowPager.isFakeDragging) {
+                        flowPager.endFakeDrag()
+                    }
+                    if (!wasCancelled && flowPager.currentItem != clampedTarget) {
+                        flowPager.setCurrentItem(clampedTarget, false)
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun cancelScrubPagerAnimator() {
+        scrubPagerAnimator?.cancel()
+        scrubPagerAnimator = null
+        if (::flowPager.isInitialized && flowPager.isFakeDragging) {
+            flowPager.endFakeDrag()
         }
     }
 
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when {
-                    folderOverlay.isOpen -> folderOverlay.dismiss()
-                    isEditMode -> exitEditMode()
-                    flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB &&
-                        pagerAdapter.hubView?.handleBackPress() == true -> Unit
-                    flowPager.currentItem != BB10PageIndicatorView.PAGE_ACTIVE_FRAMES -> {
-                        flowPager.setCurrentItem(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES, true)
-                    }
-                }
+                // Intentionally disabled across LauncherActivity (Option 2):
+                // blocks both hardware/3-button Back page-jumping and system back exit.
+                // Folders, edit mode, and Hub drawer dismiss via tap-outside / UI controls,
+                // while LauncherSettingsActivity retains standard Back navigation.
             }
         })
     }
@@ -532,8 +826,17 @@ class LauncherActivity : AppCompatActivity() {
 
                 launch {
                     app.hubRepository.uiState.collect { hubState ->
+                        latestHubState = hubState
                         latestHubUnreadCount = hubState.totalUnreadCount
                         pagerAdapter.updateHubState(hubState)
+                        homePeekOverlay.setUnreadCounts(
+                            notifications = hubState.unreadNotificationCount,
+                            sms = hubState.unreadSmsCount,
+                            calls = hubState.unreadCallCount,
+                        )
+                        if (hubUnderlay.visibility == View.VISIBLE) {
+                            hubUnderlay.bindState(hubState)
+                        }
                         bottomBar.pageIndicator.setHubUnread(
                             hubState.totalUnreadCount > 0 || latestUnread.isNotEmpty(),
                         )
@@ -768,27 +1071,6 @@ class LauncherActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showDesktopMenu() {
-        SystemActions.hapticLongPress(dragLayer)
-        val items = arrayOf(
-            getString(R.string.menu_change_wallpaper),
-            getString(R.string.menu_edit_icons),
-            getString(R.string.menu_launcher_settings),
-            getString(R.string.menu_default_home),
-        )
-        AlertDialog.Builder(this)
-            .setTitle(R.string.desktop_menu_title)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> SystemActions.openWallpaperPicker(this)
-                    1 -> enterEditMode()
-                    2 -> startActivity(Intent(this, LauncherSettingsActivity::class.java))
-                    3 -> SystemActions.openDefaultHomeSettings(this)
-                }
-            }
-            .show()
-    }
-
     private fun showAppActionDialog(appItem: LauncherItem.AppItem, containingFolderId: String?) {
         val entry = appItem.entry
         val actions = mutableListOf<Pair<String, () -> Unit>>()
@@ -828,6 +1110,7 @@ class LauncherActivity : AppCompatActivity() {
     companion object {
         private const val STATE_CURRENT_PAGE = "state_current_page"
         const val EXTRA_TARGET_PAGE = "org.p26.bb10launcher.extra.TARGET_PAGE"
+        const val EXTRA_SKIP_GESTURE_CONTRACT = "org.p26.bb10launcher.extra.SKIP_GESTURE_CONTRACT"
         const val TARGET_HUB = "hub"
         const val TARGET_ACTIVE_FRAMES = "active_frames"
         const val TARGET_APP_GRID = "app_grid"

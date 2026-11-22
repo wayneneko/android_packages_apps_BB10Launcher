@@ -839,8 +839,11 @@ class HubRepository(
         }
         onUnreadPackagesChanged(unreadKeys)
 
+        val peekItems = fusedAll.take(30)
+
         _uiState.value = HubUiState(
             items = filtered,
+            peekItems = peekItems,
             totalItemCount = fusedAll.size,
             totalUnreadCount = unreadItems.size,
             visibleUnreadCount = visibleUnreadCount,

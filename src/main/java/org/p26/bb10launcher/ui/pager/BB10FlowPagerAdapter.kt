@@ -31,7 +31,6 @@ class BB10FlowPagerAdapter(
     private val hubCallbacks: HubPageView.Callbacks,
     private val activeFrameListener: PassportFramesLayout.CardListener,
     private val gridListener: AppGridPageView.InteractionListener,
-    private val onWallpaperLongPress: () -> Unit,
 ) : RecyclerView.Adapter<BB10FlowPagerAdapter.PageHolder>() {
 
     private var gridPages: List<GridPage> = listOf(GridPage(0, emptyList()))
@@ -162,7 +161,6 @@ class BB10FlowPagerAdapter(
                 it.bindState(hubState)
             }
             TYPE_ACTIVE_FRAMES -> ActiveFramesPageView(parent.context).apply {
-                onWallpaperLongPress = this@BB10FlowPagerAdapter.onWallpaperLongPress
                 setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
                 submitTasks(activeTasks, activeFrameListener)
             }.also { activeFramesView = it }
@@ -176,7 +174,11 @@ class BB10FlowPagerAdapter(
     }
 
     override fun onBindViewHolder(holder: PageHolder, position: Int) {
-        when (val view = holder.itemView) {
+        val itemView = holder.itemView
+        itemView.scaleX = 1f
+        itemView.scaleY = 1f
+        itemView.alpha = 1f
+        when (val view = itemView) {
             is HubPageView -> {
                 hubView = view
                 view.configure(iconLoader, hubCallbacks)
@@ -208,6 +210,9 @@ class BB10FlowPagerAdapter(
     override fun onViewRecycled(holder: PageHolder) {
         super.onViewRecycled(holder)
         val view = holder.itemView
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.alpha = 1f
         if (view === hubView) {
             hubView = null
         } else if (view === activeFramesView) {

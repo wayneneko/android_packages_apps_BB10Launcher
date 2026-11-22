@@ -46,7 +46,6 @@ class AppGridPageView @JvmOverloads constructor(
             rawY: Float,
         )
         fun onEmptySpaceClicked()
-        fun onEmptySpaceLongPressed()
     }
 
     data class HitResult(
@@ -73,14 +72,9 @@ class AppGridPageView @JvmOverloads constructor(
         clipToPadding = false
         setPadding(padH, padTop, padH, padBottom)
         isClickable = true
-        isLongClickable = true
 
         setOnClickListener {
             listener?.onEmptySpaceClicked()
-        }
-        setOnLongClickListener {
-            listener?.onEmptySpaceLongPressed()
-            true
         }
     }
 

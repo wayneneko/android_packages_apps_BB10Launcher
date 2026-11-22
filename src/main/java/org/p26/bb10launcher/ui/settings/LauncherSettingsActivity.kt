@@ -75,6 +75,19 @@ class LauncherSettingsActivity : AppCompatActivity() {
         ) { isChecked ->
             prefs.showWallpaperWhenEmpty = isChecked
         }
+        addSwitchItem(
+            title = getString(R.string.settings_flow_peek_hub),
+            summary = getString(R.string.settings_flow_peek_hub_summary),
+            checked = prefs.flowPeekHubEnabled,
+        ) { isChecked ->
+            prefs.flowPeekHubEnabled = isChecked
+        }
+        addClickableItem(
+            title = getString(R.string.menu_change_wallpaper),
+            summary = getString(R.string.settings_change_wallpaper_summary),
+        ) {
+            SystemActions.openWallpaperPicker(this)
+        }
 
         // Section 2: BlackBerry Hub
         addSectionHeader(getString(R.string.settings_section_hub))

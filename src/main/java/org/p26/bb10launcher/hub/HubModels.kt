@@ -170,6 +170,7 @@ data class HubAppSummary(
  */
 data class HubUiState(
     val items: List<HubItem> = emptyList(),
+    val peekItems: List<HubItem> = emptyList(),
     val totalItemCount: Int = 0,
     val totalUnreadCount: Int = 0,
     val visibleUnreadCount: Int = 0,

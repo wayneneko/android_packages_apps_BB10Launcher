@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BB10 桌面</string>
+    <string name="launcher_settings_app_name">桌面设置</string>
 
     <!-- Bottom bar & pages -->
     <string name="cd_phone_shortcut">电话</string>
@@ -106,12 +107,8 @@
     <string name="folder_remove_app">移出文件夹</string>
     <string name="folder_empty_dissolved">空文件夹已移除</string>
 
-    <!-- Context & desktop menu -->
-    <string name="desktop_menu_title">桌面选项</string>
+    <!-- Context menu -->
     <string name="menu_change_wallpaper">更换壁纸</string>
-    <string name="menu_launcher_settings">BB10 桌面设置</string>
-    <string name="menu_edit_icons">整理图标</string>
-    <string name="menu_default_home">切换默认桌面</string>
 
     <string name="app_action_app_info">应用信息</string>
     <string name="app_action_hide">从桌面隐藏</string>
@@ -123,6 +120,9 @@
     <string name="settings_section_home">Home 与活动框架</string>
     <string name="settings_wallpaper_when_empty">所有应用关闭时显示壁纸</string>
     <string name="settings_wallpaper_when_empty_summary">关闭全部卡片后在 Home 页显示纯净壁纸，而非自动跳转到应用第一页</string>
+    <string name="settings_flow_peek_hub">BB10 Flow 偷看与 Hub 手势（Peek）</string>
+    <string name="settings_flow_peek_hub_summary">底部边缘上滑预览未读通知，向右抽屉式拉出 BlackBerry Hub，左滑或下滑随时取消</string>
+    <string name="settings_change_wallpaper_summary">选择主屏幕或锁屏壁纸</string>
 
     <string name="settings_section_grid">应用网格</string>
     <string name="settings_grid_size">网格排列</string>

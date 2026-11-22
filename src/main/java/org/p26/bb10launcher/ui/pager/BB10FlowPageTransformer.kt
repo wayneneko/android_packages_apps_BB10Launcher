@@ -83,6 +83,8 @@ class BB10FlowPageTransformer : ViewPager2.PageTransformer {
     private fun transformActiveFramesPage(home: ActiveFramesPageView, position: Float) {
         home.clipBounds = null
         home.translationX = 0f
+        home.scaleX = 1f
+        home.scaleY = 1f
         home.alpha = 1f
         // Elevate Home cleanly above stationary Hub while peeling rightward
         home.translationZ = if (position > 0f && position < 1f) 16f else 0f
@@ -92,6 +94,8 @@ class BB10FlowPageTransformer : ViewPager2.PageTransformer {
         page.clipBounds = null
         page.translationX = 0f
         page.translationZ = 0f
+        page.scaleX = 1f
+        page.scaleY = 1f
         page.alpha = 1f
     }
 }

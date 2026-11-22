@@ -6,14 +6,19 @@
 package org.p26.bb10launcher.ui.grid
 
 import android.content.Context
+import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.widget.FrameLayout
+import org.p26.bb10launcher.ui.flow.BB10HomeFlowController
 
 /**
- * Root container for LauncherActivity that hands touch ownership cleanly to [DragController]
- * whenever an icon or folder is being dragged across pages, including when the user holds still
- * to enter drag and lifts without an intervening ACTION_MOVE.
+ * Root container for LauncherActivity that arbitrates touch ownership cleanly between:
+ * 1. [DragController] whenever an icon or folder is being dragged across pages;
+ * 2. [BB10HomeFlowController] for bottom-bezel upward Peek / Active Frames / Hub Drawer gestures;
+ * 3. Full-screen system edge-back gesture exclusion so left/right edge swipes belong to the
+ *    Launcher pager / BB10 Flow instead of triggering the system `<` back arrow (exempt from
+ *    the 200dp vertical exclusion cap because `LauncherActivity` is `ACTIVITY_TYPE_HOME`).
  */
 class DragLayerLayout @JvmOverloads constructor(
     context: Context,
@@ -22,15 +27,37 @@ class DragLayerLayout @JvmOverloads constructor(
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
     var dragController: DragController? = null
+    var homeFlowController: BB10HomeFlowController? = null
+
+    private val fullScreenExclusionRect = Rect()
+    private val systemGestureExclusionList = listOf(fullScreenExclusionRect)
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val w = right - left
+        val h = bottom - top
+        if (w > 0 && h > 0) {
+            fullScreenExclusionRect.set(0, 0, w, h)
+            systemGestureExclusionRects = systemGestureExclusionList
+        }
+    }
+
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        val flow = homeFlowController
+        // Keep DragLayerLayout eligible to intercept upward bottom-bezel swipes (e.g., exiting
+        // BlackBerry Hub via bottom bezel where HubTimelineRecyclerView calls disallowIntercept on
+        // ACTION_DOWN) while preserving child-level ViewPager2 disallowance for row swipes.
+        if (disallowIntercept && flow != null && flow.isTrackingEdge && !flow.isIndicatorScrubbingNow()) {
+            return
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val controller = dragController
         if (controller != null && controller.isDragging) {
             val action = ev.actionMasked
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                // Dispatch child cancellation cleanly first, then always finalize DragController
-                // (ViewGroup.dispatchTouchEvent drops onTouchEvent(ACTION_UP) when intercepting
-                // on the UP event itself after a stationary long-press).
                 super.dispatchTouchEvent(ev)
                 controller.handleTouchEvent(ev)
                 return true
@@ -44,6 +71,10 @@ class DragLayerLayout @JvmOverloads constructor(
         if (controller != null && controller.isDragging) {
             return true
         }
+        val flow = homeFlowController
+        if (flow != null && flow.onInterceptTouchEvent(ev)) {
+            return true
+        }
         return super.onInterceptTouchEvent(ev)
     }
 
@@ -51,6 +82,10 @@ class DragLayerLayout @JvmOverloads constructor(
         val controller = dragController
         if (controller != null && controller.isDragging) {
             return controller.handleTouchEvent(event)
+        }
+        val flow = homeFlowController
+        if (flow != null && flow.isHandlingGesture) {
+            return flow.onTouchEvent(event)
         }
         return super.onTouchEvent(event)
     }

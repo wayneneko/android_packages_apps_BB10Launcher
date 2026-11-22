@@ -37,6 +37,7 @@ class BB10LauncherApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         prefs = LauncherPrefs(this)
+        prefs.syncFlowPeekSettingToSecure()
         iconLoader = IconLoader(this)
         workspaceStorage = WorkspaceStorage(this)
         appRepository = AppRepository(this, prefs, workspaceStorage, iconLoader)

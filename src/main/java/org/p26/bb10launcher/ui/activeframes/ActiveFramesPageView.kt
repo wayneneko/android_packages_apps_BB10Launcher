@@ -30,8 +30,6 @@ class ActiveFramesPageView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
-    var onWallpaperLongPress: (() -> Unit)? = null
-
     private val scrollView: DirectionLockedScrollView
     val framesLayout: PassportFramesLayout
 
@@ -41,9 +39,7 @@ class ActiveFramesPageView @JvmOverloads constructor(
         clipChildren = false
         clipToPadding = false
 
-        framesLayout = PassportFramesLayout(context).apply {
-            onEmptyAreaLongClick = { onWallpaperLongPress?.invoke() }
-        }
+        framesLayout = PassportFramesLayout(context)
 
         scrollView = DirectionLockedScrollView(context).apply {
             isFillViewport = true

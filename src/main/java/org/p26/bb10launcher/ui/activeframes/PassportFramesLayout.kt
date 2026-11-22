@@ -61,18 +61,12 @@ class PassportFramesLayout @JvmOverloads constructor(
 
     var cardListener: CardListener? = null
     var onEmptyAreaClick: (() -> Unit)? = null
-    var onEmptyAreaLongClick: (() -> Unit)? = null
 
     init {
         clipChildren = false
         clipToPadding = false
         isClickable = true
-        isLongClickable = true
         setOnClickListener { onEmptyAreaClick?.invoke() }
-        setOnLongClickListener {
-            onEmptyAreaLongClick?.invoke()
-            true
-        }
     }
 
     fun setViewportHeight(heightPx: Int) {

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.p26.bb10launcher.LauncherActivity
 import org.p26.bb10launcher.util.IconLoader
 import java.text.Collator
 import java.util.UUID
@@ -390,7 +391,12 @@ class AppRepository(
                 emptyList()
             }
             for (info in activities) {
-                if (info.componentName.packageName == myPackage) continue
+                if (info.componentName.packageName == myPackage &&
+                    (info.componentName.className == LauncherActivity::class.java.name ||
+                        user != Process.myUserHandle())
+                ) {
+                    continue
+                }
                 val appFlags = info.applicationInfo.flags
                 val isSystem = (appFlags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
                 entries.add(
