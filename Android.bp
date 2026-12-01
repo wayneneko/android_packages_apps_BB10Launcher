@@ -7,6 +7,74 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
+rust_defaults {
+    name: "bb10_core_defaults",
+    edition: "2021",
+    srcs: ["rust/core/lib.rs"],
+    rustlibs: [
+        "libaho_corasick",
+        "libmemchr",
+        "librustc_hash",
+        "libsmallvec",
+        "libparking_lot",
+        "liblog_rust",
+    ],
+    target: {
+        android: {
+            flags: [
+                "-C opt-level=s",
+                "-C force-unwind-tables=no",
+            ],
+        },
+    },
+}
+
+rust_library {
+    name: "libbb10_core",
+    defaults: ["bb10_core_defaults"],
+    crate_name: "bb10_core",
+    host_supported: true,
+    system_ext_specific: true,
+}
+
+rust_test_host {
+    name: "libbb10_core_host_test",
+    defaults: ["bb10_core_defaults"],
+    crate_name: "bb10_core",
+    test_suites: ["general-tests"],
+    test_options: {
+        unit_test: true,
+    },
+}
+
+rust_ffi_shared {
+    name: "libbb10_core_jni",
+    crate_name: "bb10_core_jni",
+    edition: "2021",
+    srcs: ["rust/jni/lib.rs"],
+    prefer_rlib: true,
+    system_ext_specific: true,
+    flags: [
+        "-C opt-level=s",
+        "-C lto=fat",
+        "-C codegen-units=1",
+        "-C force-unwind-tables=no",
+    ],
+    ld_flags: [
+        "-Wl,--icf=all",
+        "-Wl,--gc-sections",
+    ],
+    strip: {
+        all: true,
+    },
+    rustlibs: [
+        "libbb10_core",
+        "libjni",
+        "liblog_rust",
+        "libandroid_logger",
+    ],
+}
+
 android_app {
     name: "BB10Launcher",
 
@@ -19,6 +87,10 @@ android_app {
     privapp_allowlist: "org.p26.bb10launcher.xml",
     certificate: "platform",
     system_ext_specific: true,
+
+    jni_libs: [
+        "libbb10_core_jni",
+    ],
 
     required: [
         "default-permissions_org.p26.bb10launcher",

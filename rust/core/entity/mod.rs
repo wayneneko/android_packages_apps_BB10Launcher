@@ -1,0 +1,566 @@
+// SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline Smart Code (OTP & Parcel Pickup Code) extraction, CJK-aware UTF-16 detail entity
+//! span scanning, and fast phone/snippet normalization for BlackBerry Hub (`bb10_core::entity`).
+
+pub mod detail_spans;
+pub mod phone_norm;
+pub mod smart_code;
+
+/// Discriminator for actionable codes extracted from notifications or SMS messages.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmartCodeKind {
+    /// One-time verification / authentication code.
+    Otp = 1,
+    /// Express parcel locker or station pickup code.
+    PickupCode = 2,
+}
+
+/// Structured smart code extracted from a notification or SMS `(title, body)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartCode {
+    /// Semantic kind of the extracted code (`Otp` vs `PickupCode`).
+    pub kind: SmartCodeKind,
+    /// Exact copyable code token (e.g. `"9527"`, `"3-2-1048"`, `"A05-2319"`).
+    pub code: String,
+}
+
+/// Category of clickable entity span detected inside a message detail body.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    /// HTTP/HTTPS or `www.` web link.
+    Url = 1,
+    /// Email address (`mailto:`).
+    Email = 2,
+    /// Validated callable phone / service number (`tel:`).
+    Phone = 3,
+    /// One-time verification code span.
+    OtpCode = 4,
+    /// Express parcel pickup code span.
+    PickupCode = 5,
+}
+
+/// Non-overlapping clickable entity span with UTF-16 code-unit offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedEntity {
+    /// Entity classification.
+    pub kind: EntityKind,
+    /// Inclusive UTF-16 start offset in the scanned string.
+    pub start_utf16: u32,
+    /// Exclusive UTF-16 end offset in the scanned string.
+    pub end_utf16: u32,
+    /// Normalized action target (full URL with scheme, dialable digits, email, or code).
+    pub action_value: String,
+}
+
+/// Extracts the primary OTP verification code or parcel pickup code from `(title, body)`.
+pub fn extract_smart_code(title: &str, body: &str) -> Option<SmartCode> {
+    smart_code::extract_smart_code(title, body)
+}
+
+/// Scans `text` for non-overlapping clickable entities with UTF-16 offsets.
+pub fn scan_detail_entities(text: &str) -> Vec<DetectedEntity> {
+    detail_spans::scan_detail_entities(text)
+}
+
+/// Extracts up to the trailing 10 ASCII digits from `raw`.
+pub fn normalize_phone_digits(raw: &str) -> String {
+    phone_norm::normalize_phone_digits(raw)
+}
+
+/// Extracts deduplicated 7..=10 trailing-digit phone candidates across `fields`.
+pub fn extract_phone_candidates(fields: &[&str]) -> Vec<String> {
+    phone_norm::extract_phone_candidates(fields)
+}
+
+/// Collapses contiguous whitespace to `' '`, lowercases, and truncates to `max_chars` chars.
+pub fn collapse_whitespace_snippet(text: &str, max_chars: usize) -> String {
+    phone_norm::collapse_whitespace_snippet(text, max_chars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice_utf16(text: &str, start_utf16: u32, end_utf16: u32) -> String {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        String::from_utf16(&units[start_utf16 as usize..end_utf16 as usize])
+            .expect("valid UTF-16 entity slice")
+    }
+
+    // ========================================================================
+    // 1. Parcel Pickup Code Extraction Tests (Cainiao, HiveBox, Tuxi, SF, JD...)
+    // ========================================================================
+
+    #[test]
+    fn pickup_cainiao_hyphenated_three_part() {
+        let sms = "【菜鸟驿站】您的极兔包裹(尾号8912)已到阳光花园3栋驿站(距您300米)，请于21:00前凭取件码3-2-1048取件，驿站电话13800138000";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "3-2-1048".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_cainiao_multi_digit_shelf_without_explicit_label() {
+        let sms = "您的包裹已到站，请凭 12-4-8821 到店领取，24小时自助营业，详询0755-88886666";
+        assert_eq!(
+            extract_smart_code("菜鸟驿站", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "12-4-8821".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_hivebox_alpha_shelf_two_part() {
+        let sms = "【丰巢】您的顺丰快递已存入丰巢智能柜，取件码：A05-2319，超过24小时可能产生滞留费";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "A05-2319".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_mama_station_bracketed_code() {
+        let sms = "【妈妈驿站】请凭取件码【B2-6018】前往小区北门妈妈驿站取包裹，距您500m";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "B2-6018".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_alpha_three_part_and_two_part_digits() {
+        assert_eq!(
+            extract_smart_code(
+                "兔喜生活",
+                "【兔喜快递超市】您的快件已到店，取货码 A-12-305，请于18:30前领取"
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "A-12-305".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code(
+                "",
+                "【快宝驿站】包裹已入库，凭取件编号 88-2910 到快宝驿站领取"
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "88-2910".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_pure_digits_and_alphanumeric_near_label() {
+        assert_eq!(
+            extract_smart_code(
+                "",
+                "【丰巢】请凭取件码882910至阳光花园3号丰巢快递柜取件"
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "882910".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code(
+                "",
+                "【京东快递】您的京东包裹已放入自提柜，提货码 A82910，请及时提取"
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "A82910".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code("Locker", "Your parcel is ready. Pickup code: 60492811."),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "60492811".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_rejects_in_transit_courier_sms_with_no_pickup_code() {
+        let sms = "【顺丰速运】您的快件SF1234567890123尾号8912于2026-11-25正在派送，派件员张师傅13800138000，客服95338";
+        assert_eq!(extract_smart_code("", sms), None);
+    }
+
+    // ========================================================================
+    // 2. OTP Extraction & Bank Context Disambiguation Tests
+    // ========================================================================
+
+    #[test]
+    fn otp_cmb_bank_tail_and_amount_disambiguation() {
+        let sms = "【招商银行】您尾号6789卡消费1200元，动态码9527，切勿泄露";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "9527".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn otp_bank_usd_rmb_tail_after_otp() {
+        let sms = "【工商银行】验证码839201，用于您尾号0419信用卡支出RMB 3580.00元（2026年11月25日 16:45）。详询95588";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "839201".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn otp_carrier_app_login_not_confused_with_pickup() {
+        let sms = "【顺丰速运】您的登录验证码为 482910，5分钟内有效，切勿泄露给他人";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "482910".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn otp_google_prefix_and_alphanumeric_adjacent_label() {
+        assert_eq!(
+            extract_smart_code(
+                "Google",
+                "G-482910 is your Google verification code. Do not share it."
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "G-482910".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code("", "【某游戏】您的安全验证码：A8F92K，请在10分钟内完成绑定"),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "A8F92K".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn otp_compound_noun_account_or_order_confirmation_code() {
+        assert_eq!(
+            extract_smart_code("", "【阿里云】账号登录验证码：619042，切勿向他人提供"),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "619042".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code("", "【美团】您的订单确认码 7391，到店出示即可核销"),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "7391".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn otp_year_rejection_unless_immediately_after_keyword() {
+        // Year 2026 in copyright/date rejected; real OTP 583920 selected
+        assert_eq!(
+            extract_smart_code(
+                "",
+                "© 2026 Example Inc. On 2026-11-25 at 12:30, your passcode is 583920."
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "583920".to_owned(),
+            })
+        );
+        // Year-range number 2026 explicitly labeled by `验证码：` within 4 chars IS allowed!
+        assert_eq!(
+            extract_smart_code("", "【测试服务】验证码：2026，5分钟内有效"),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "2026".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn otp_english_word_boundary_and_anti_fraud_sender_guard() {
+        // `barcode` / `zipcode` / `http` must NOT trigger `otp` or `code`
+        assert_eq!(
+            extract_smart_code("Scanner", "Scanned barcode 849201 at http://example.com/123456"),
+            None
+        );
+        assert_eq!(
+            extract_smart_code("Shipping", "Destination zip code 94043, error code 5002"),
+            None
+        );
+        // Anti-fraud warning from bank short number `95555` with no code in body must NOT return `95555`
+        assert_eq!(
+            extract_smart_code("95555", "尊敬的客户，银行工作人员绝不会索要您的短信验证码，谨防诈骗！"),
+            None
+        );
+    }
+
+    // ========================================================================
+    // 3. Detail Span Scanner Tests (CJK URLs, Emails, Phones, Emoji UTF-16)
+    // ========================================================================
+
+    #[test]
+    fn detail_spans_url_stops_before_chinese_and_fullwidth_punct() {
+        let text = "请打开https://example.com/a?b=1，请点击（备用：www.test.org/path(1)）。";
+        let spans = scan_detail_entities(text);
+        assert_eq!(spans.len(), 2);
+
+        assert_eq!(spans[0].kind, EntityKind::Url);
+        assert_eq!(spans[0].action_value, "https://example.com/a?b=1");
+        assert_eq!(
+            slice_utf16(text, spans[0].start_utf16, spans[0].end_utf16),
+            "https://example.com/a?b=1"
+        );
+
+        assert_eq!(spans[1].kind, EntityKind::Url);
+        assert_eq!(spans[1].action_value, "https://www.test.org/path(1)");
+        assert_eq!(
+            slice_utf16(text, spans[1].start_utf16, spans[1].end_utf16),
+            "www.test.org/path(1)"
+        );
+    }
+
+    #[test]
+    fn detail_spans_url_strips_unbalanced_ascii_parens_and_periods() {
+        let text = "Check (https://en.wikipedia.org/wiki/Rust_(programming_language)), or mail dev.team+p26@zinwa.org.";
+        let spans = scan_detail_entities(text);
+        assert_eq!(spans.len(), 2);
+
+        assert_eq!(spans[0].kind, EntityKind::Url);
+        assert_eq!(
+            spans[0].action_value,
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+        assert_eq!(
+            slice_utf16(text, spans[0].start_utf16, spans[0].end_utf16),
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+
+        assert_eq!(spans[1].kind, EntityKind::Email);
+        assert_eq!(spans[1].action_value, "dev.team+p26@zinwa.org");
+        assert_eq!(
+            slice_utf16(text, spans[1].start_utf16, spans[1].end_utf16),
+            "dev.team+p26@zinwa.org"
+        );
+    }
+
+    #[test]
+    fn detail_spans_rejects_order_numbers_dates_tail_and_keeps_valid_phones() {
+        let text = "订单号202611250001928374于2026-11-25发货，尾号6789消费1200.50元，取件码3-2-1048，快递员+86 138-0013-8000，固话0755-88886666，客服400-800-8888或95533。";
+        let spans = scan_detail_entities(text);
+
+        let summary: Vec<(EntityKind, &str, String)> = spans
+            .iter()
+            .map(|e| {
+                (
+                    e.kind,
+                    e.action_value.as_str(),
+                    slice_utf16(text, e.start_utf16, e.end_utf16),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            summary,
+            vec![
+                (EntityKind::PickupCode, "3-2-1048", "3-2-1048".to_owned()),
+                (EntityKind::Phone, "+8613800138000", "+86 138-0013-8000".to_owned()),
+                (EntityKind::Phone, "075588886666", "0755-88886666".to_owned()),
+                (EntityKind::Phone, "4008008888", "400-800-8888".to_owned()),
+                (EntityKind::Phone, "95533", "95533".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn detail_spans_emoji_surrogate_pair_utf16_offsets_and_overlap_priority() {
+        // Each supplementary emoji (`📦`, `🔑`, `📞`) takes 4 UTF-8 bytes and 2 UTF-16 code units!
+        let text = "📦顺丰通知🔑您的验证码是95533，详情https://sf-express.com/t?tel=13800138000📞致电10086或+852 9123 4567";
+        let spans = scan_detail_entities(text);
+
+        assert_eq!(spans.len(), 4);
+
+        // `95533` is both a bank short code and the OTP here -> `OtpCode` wins over `Phone`!
+        assert_eq!(spans[0].kind, EntityKind::OtpCode);
+        assert_eq!(spans[0].action_value, "95533");
+        assert_eq!(slice_utf16(text, spans[0].start_utf16, spans[0].end_utf16), "95533");
+
+        // `13800138000` inside URL query -> `Url` wins over `Phone`, stops right before `📞`!
+        assert_eq!(spans[1].kind, EntityKind::Url);
+        assert_eq!(spans[1].action_value, "https://sf-express.com/t?tel=13800138000");
+        assert_eq!(
+            slice_utf16(text, spans[1].start_utf16, spans[1].end_utf16),
+            "https://sf-express.com/t?tel=13800138000"
+        );
+
+        assert_eq!(spans[2].kind, EntityKind::Phone);
+        assert_eq!(spans[2].action_value, "10086");
+        assert_eq!(slice_utf16(text, spans[2].start_utf16, spans[2].end_utf16), "10086");
+
+        assert_eq!(spans[3].kind, EntityKind::Phone);
+        assert_eq!(spans[3].action_value, "+85291234567");
+        assert_eq!(
+            slice_utf16(text, spans[3].start_utf16, spans[3].end_utf16),
+            "+852 9123 4567"
+        );
+    }
+
+    // ========================================================================
+    // 4. Phone Normalization, Candidate Extraction & Snippet Collapse Tests
+    // ========================================================================
+
+    #[test]
+    fn phone_norm_and_candidates_match_hub_deduplicator() {
+        assert_eq!(normalize_phone_digits("+86 138-0013-8000"), "3800138000");
+        assert_eq!(normalize_phone_digits("95533"), "95533");
+        assert_eq!(normalize_phone_digits("   "), "");
+
+        let cands = extract_phone_candidates(&[
+            "+86 138-0013-8000",
+            "未接来电: (415) 555-2671 或 13800138000",
+            "(123)456", // only 6 digits -> excluded
+            "0755-88886666",
+        ]);
+        assert_eq!(
+            cands,
+            vec![
+                "3800138000".to_owned(),
+                "4155552671".to_owned(),
+                "5588886666".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn snippet_collapses_whitespace_lowercases_and_truncates_by_chars() {
+        assert_eq!(
+            collapse_whitespace_snippet("  Hello\t\n  WORLD\u{3000}你好！  ", 64),
+            "hello world 你好！"
+        );
+        assert_eq!(collapse_whitespace_snippet("   \n\t  ", 64), "");
+        assert_eq!(collapse_whitespace_snippet("ABC   DEF", 4), "abc ");
+        assert_eq!(collapse_whitespace_snippet("中文  测试字符串", 5), "中文 测试");
+    }
+
+    #[test]
+    fn otp_same_digits_in_card_tail_and_otp_selects_otp_span() {
+        // Even if card tail happens to equal the OTP (`9527`), `scan_detail_entities` must attach
+        // the `OtpCode` span to the actual OTP token after `动态码`, never to `尾号9527`!
+        let text = "【招商银行】您尾号9527卡消费¥1200，动态码9527，切勿泄露";
+        let spans = scan_detail_entities(text);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].kind, EntityKind::OtpCode);
+        assert_eq!(spans[0].action_value, "9527");
+        let prefix_utf16 = "【招商银行】您尾号9527卡消费¥1200，动态码"
+            .encode_utf16()
+            .count() as u32;
+        assert_eq!(spans[0].start_utf16, prefix_utf16);
+        assert_eq!(spans[0].end_utf16, prefix_utf16 + 4);
+    }
+
+    #[test]
+    fn detail_spans_multiple_adjacent_phones_and_landline_formats() {
+        let text = "紧急联系 +86 13800138000 10010 或座机 (021) 66668888 / 12306";
+        let spans = scan_detail_entities(text);
+        let values: Vec<(&str, String)> = spans
+            .iter()
+            .map(|e| {
+                (
+                    e.action_value.as_str(),
+                    slice_utf16(text, e.start_utf16, e.end_utf16),
+                )
+            })
+            .collect();
+        assert_eq!(
+            values,
+            vec![
+                ("+8613800138000", "+86 13800138000".to_owned()),
+                ("10010", "10010".to_owned()),
+                ("02166668888", "(021) 66668888".to_owned()),
+                ("12306", "12306".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn otp_currency_symbols_traffic_units_and_english_variants() {
+        assert_eq!(
+            extract_smart_code(
+                "",
+                "【中国移动】您本月已用流量1024MB（剩余25%），服务随机码 394810，5分钟内有效"
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "394810".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code(
+                "",
+                "Spent $1200 USD on card ending in 6789. Your one-time security code is 740291."
+            ),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "740291".to_owned(),
+            })
+        );
+        assert_eq!(
+            extract_smart_code("Auth", "Your login code 681920 may expire in 60s."),
+            Some(SmartCode {
+                kind: SmartCodeKind::Otp,
+                code: "681920".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn pickup_locker_verification_code_compound_keyword() {
+        // `取件验证码` in parcel locker SMS must classify as `PickupCode`, not `Otp`!
+        let sms = "【丰巢】您的快件已存入丰巢柜，请凭取件验证码 651892 尽快至快递柜取件";
+        assert_eq!(
+            extract_smart_code("", sms),
+            Some(SmartCode {
+                kind: SmartCodeKind::PickupCode,
+                code: "651892".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn detail_spans_cjk_quotes_brackets_and_taobao_share_links() {
+        let text = "复制整段打开 https://m.tb.cn/h.5xYz12?tk=9aBcDeFgHiJ「手机淘宝」或《https://a.cn/p?x=1》查看！";
+        let spans = scan_detail_entities(text);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].action_value, "https://m.tb.cn/h.5xYz12?tk=9aBcDeFgHiJ");
+        assert_eq!(spans[1].action_value, "https://a.cn/p?x=1");
+    }
+}
