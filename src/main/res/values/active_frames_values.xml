@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <dimen name="bb10_active_frame_footer_height">30dp</dimen>
+    <dimen name="bb10_active_frame_footer_height_compact">24dp</dimen>
+    <dimen name="bb10_active_frame_compact_min_height">112dp</dimen>
+    <dimen name="bb10_active_frame_compact_max_height">168dp</dimen>
+    <dimen name="bb10_active_frame_footer_icon_size">18dp</dimen>
+    <dimen name="bb10_active_frame_footer_icon_size_compact">15dp</dimen>
+    <dimen name="bb10_active_frame_footer_text_size">11.8sp</dimen>
+    <dimen name="bb10_active_frame_footer_text_size_compact">10.8sp</dimen>
+    <dimen name="bb10_active_frame_close_size">28dp</dimen>
+    <dimen name="bb10_active_frame_close_size_compact">23dp</dimen>
+    <dimen name="bb10_active_frame_elevation">3dp</dimen>
+
+    <color name="bb10_active_frame_seam_light">#1A000000</color>
+    <color name="bb10_active_frame_seam_dark">#26FFFFFF</color>
+    <color name="bb10_active_frame_matte_veil">#B812151C</color>
+    <color name="bb10_active_frame_inner_frame">#24FFFFFF</color>
+    <color name="bb10_active_frame_press_veil_light">#14000000</color>
+    <color name="bb10_active_frame_press_veil_dark">#1FFFFFFF</color>
+</resources>

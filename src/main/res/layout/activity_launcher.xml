@@ -115,6 +115,13 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- Desktop Universal Search overlay (Phase 5 physical QWERTY instant type-to-search) -->
+    <org.p26.bb10launcher.ui.search.UniversalSearchOverlayView
+        android:id="@+id/universal_search_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Floating drag view host -->
     <FrameLayout
         android:id="@+id/drag_overlay_container"

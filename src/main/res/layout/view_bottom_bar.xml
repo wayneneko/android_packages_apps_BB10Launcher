@@ -1,39 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <ImageButton
-        android:id="@+id/btn_bottom_left"
+    <FrameLayout
+        android:id="@+id/left_shortcut_container"
         android:layout_width="@dimen/bb10_bottom_shortcut_size"
         android:layout_height="@dimen/bb10_bottom_shortcut_size"
         android:layout_gravity="start|center_vertical"
         android:layout_marginStart="8dp"
-        android:background="@drawable/bg_icon_focus_selector"
-        android:contentDescription="@string/cd_phone_shortcut"
-        android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="fitCenter"
-        android:src="@drawable/ic_bb10_phone" />
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+        <ImageButton
+            android:id="@+id/btn_bottom_left"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_icon_focus_selector"
+            android:contentDescription="@string/cd_phone_shortcut"
+            android:focusable="true"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_bb10_phone" />
+    </FrameLayout>
 
     <org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
         android:id="@+id/page_indicator"
         android:layout_width="match_parent"
-        android:layout_height="144dp"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginStart="56dp"
-        android:layout_marginEnd="56dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:layout_marginStart="58dp"
+        android:layout_marginEnd="58dp"
         android:contentDescription="@string/cd_page_indicator" />
 
-    <ImageButton
-        android:id="@+id/btn_bottom_right"
+    <FrameLayout
+        android:id="@+id/right_shortcut_container"
         android:layout_width="@dimen/bb10_bottom_shortcut_size"
         android:layout_height="@dimen/bb10_bottom_shortcut_size"
         android:layout_gravity="end|center_vertical"
         android:layout_marginEnd="8dp"
-        android:background="@drawable/bg_icon_focus_selector"
-        android:contentDescription="@string/cd_camera_shortcut"
-        android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="fitCenter"
-        android:src="@drawable/ic_bb10_camera" />
+        android:clipChildren="false"
+        android:clipToPadding="false">
+
+        <ImageButton
+            android:id="@+id/btn_bottom_right"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_icon_focus_selector"
+            android:contentDescription="@string/cd_camera_shortcut"
+            android:focusable="true"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_bb10_camera" />
+    </FrameLayout>
 
 </merge>

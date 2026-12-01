@@ -29,14 +29,36 @@ class DragLayerLayout @JvmOverloads constructor(
     var dragController: DragController? = null
     var homeFlowController: BB10HomeFlowController? = null
 
+    /**
+     * When true (an in-Launcher secondary page, drawer, modal, or filtered Hub sub-page is open),
+     * clears `systemGestureExclusionRects` so Android's system left/right edge-back gesture
+     * (`EdgeBackGestureHandler` `<` arrow) works identically to external secondary Activities.
+     * When false (Launcher root: Hub unified inbox, Active Frames, or App Grid), excludes the
+     * full Home window so edge swipes belong cleanly to BB10 Flow & ViewPager2.
+     */
+    var allowSystemBackGesture: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                applySystemGestureExclusion()
+            }
+        }
+
     private val fullScreenExclusionRect = Rect()
     private val systemGestureExclusionList = listOf(fullScreenExclusionRect)
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        val w = right - left
-        val h = bottom - top
-        if (w > 0 && h > 0) {
+        applySystemGestureExclusion()
+    }
+
+    private fun applySystemGestureExclusion() {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        if (allowSystemBackGesture) {
+            systemGestureExclusionRects = emptyList()
+        } else {
             fullScreenExclusionRect.set(0, 0, w, h)
             systemGestureExclusionRects = systemGestureExclusionList
         }

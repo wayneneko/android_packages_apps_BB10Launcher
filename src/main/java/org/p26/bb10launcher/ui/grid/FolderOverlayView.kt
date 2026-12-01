@@ -63,6 +63,9 @@ class FolderOverlayView @JvmOverloads constructor(
         recycler = findViewById(R.id.folder_apps_recycler)
 
         recycler.layoutManager = GridLayoutManager(context, 4)
+        recycler.itemAnimator = null
+        recycler.clipChildren = true
+        recycler.clipToPadding = true
         recycler.adapter = adapter
 
         scrim.setOnClickListener { dismiss() }

@@ -20,6 +20,7 @@ import android.view.View
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -51,6 +52,7 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
     private val d = resources.displayMetrics.density
 
     private var topInsetPx: Int = 0
+    private var systemUiOwnsDateHeader: Boolean = true
     private var contentScale: Float = 1f      // 1.0 -> 0.68 (symmetric margin m = (1 - scale) / 2)
     private var shadowStrengthScale: Float = 1f // 1..0 extra multiplier for smooth commit fade-out
     private var bellAlpha: Float = 0f         // 0..1 visibility of sliding left-edge notification bell
@@ -59,8 +61,10 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
     private var dateAlpha: Float = 0f         // 0..1 temporary top-left Row 2 date line
     private var solidDateBarAlpha: Float = 0f // 0..1 solid dark date bar during deep Hub peek
 
-    private var unreadNotifications: Int = 0
+    private var unreadGeneral: Int = 0
+    private var unreadEmail: Int = 0
     private var unreadSms: Int = 0
+    private var unreadMessages: Int = 0
     private var unreadCalls: Int = 0
 
     private var cachedDateText: String = ""
@@ -140,11 +144,41 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
         }
     }
 
-    fun setUnreadCounts(notifications: Int, sms: Int, calls: Int) {
-        if (unreadNotifications != notifications || unreadSms != sms || unreadCalls != calls) {
-            unreadNotifications = notifications.coerceAtLeast(0)
-            unreadSms = sms.coerceAtLeast(0)
-            unreadCalls = calls.coerceAtLeast(0)
+    /**
+     * When BB10 UI Mode is active, SystemUI's top StatusBar window renders the unified
+     * 2-row pure black date header across both Launcher and Apps; skip our legacy Row-2
+     * charcoal date bar to eliminate any duplicate text or seam.
+     */
+    fun setSystemUiOwnsDateHeader(owned: Boolean) {
+        if (systemUiOwnsDateHeader != owned) {
+            systemUiOwnsDateHeader = owned
+            updateVisibilityAndInvalidate()
+        }
+    }
+
+    fun setUnreadCounts(
+        general: Int,
+        email: Int,
+        sms: Int,
+        messages: Int,
+        calls: Int,
+    ) {
+        val g = general.coerceAtLeast(0)
+        val e = email.coerceAtLeast(0)
+        val s = sms.coerceAtLeast(0)
+        val m = messages.coerceAtLeast(0)
+        val c = calls.coerceAtLeast(0)
+        if (unreadGeneral != g ||
+            unreadEmail != e ||
+            unreadSms != s ||
+            unreadMessages != m ||
+            unreadCalls != c
+        ) {
+            unreadGeneral = g
+            unreadEmail = e
+            unreadSms = s
+            unreadMessages = m
+            unreadCalls = c
             if (visibility == VISIBLE) invalidate()
         }
     }
@@ -166,11 +200,27 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
         this.dateAlpha = dateAlpha.coerceIn(0f, 1f)
         this.solidDateBarAlpha = solidDateBarAlpha.coerceIn(0f, 1f)
 
+        updateVisibilityAndInvalidate()
+    }
+
+    fun reset() {
+        updateVisuals(
+            contentScale = 1f,
+            bellAlpha = 0f,
+            curtainX = 0f,
+            rightScrimAlpha = 0f,
+            dateAlpha = 0f,
+            solidDateBarAlpha = 0f,
+            shadowStrengthScale = 0f,
+        )
+    }
+
+    private fun updateVisibilityAndInvalidate() {
         val anyVisible = (this.contentScale < 0.998f && this.shadowStrengthScale > 0.005f) ||
             this.bellAlpha > 0.005f ||
             this.curtainX > 0.5f ||
             this.rightScrimAlpha > 0.005f ||
-            this.dateAlpha > 0.005f
+            (!systemUiOwnsDateHeader && this.dateAlpha > 0.005f)
 
         visibility = if (anyVisible) VISIBLE else GONE
         if (anyVisible) {
@@ -266,29 +316,30 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
             canvas.drawRect(shadowLeft, 0f, curtainX, h, shadowPaint)
         }
 
-        // 4. White notification Bell + count — PURE HORIZONTAL SLIDE from left bezel at 100% solid
-        //    opacity (NO alpha fade-in/fade-out!):
+        // 4. Categorized BB10 monochrome white unread column — PURE HORIZONTAL SLIDE from left
+        //    bezel at 100% solid opacity (NO alpha fade-in/fade-out!):
         //    - During vertical lift (`curtainX <= 0.5`): tethered to the shrinking App Grid's left
-        //      edge (`bellCx = mW - 8% W`), so it physically slides out from behind the left edge
-        //      (`-8% -> +8% W`) as you lift and slides cleanly back off the left edge on cancel.
+        //      edge (`bellCx = mW - 8.8% W`), landing at `7.2% W` (`104px` on `1440x1440`, matching
+        //      `IMG_20261123_232143_112206.png` 1:1) and sliding cleanly off left edge on cancel.
         //    - During Hub Peek (`curtainX > 0.5`): rides at gap midpoint `curtainX + mW / 2`.
         if (bellAlpha > 0.005f && marginFrac > 0.004f) {
             val mW = marginFrac * w
             val innerLeft = (curtainX + mW).coerceAtMost(w)
-            val verticalBellX = mW - w * 0.08f
+            val verticalBellX = mW - w * 0.088f
             val drawerBellX = mW * 0.5f
             val drawerBlend = (revealFrac / 0.10f).coerceIn(0f, 1f)
             val bellCx = curtainX + verticalBellX + (drawerBellX - verticalBellX) * drawerBlend
-            if (innerLeft > curtainX + 1f && bellCx > -28f * d && bellCx < w + 28f * d) {
+            if (innerLeft > curtainX + 1f && bellCx > -34f * d && bellCx < w + 34f * d) {
                 canvas.save()
                 canvas.clipRect(curtainX, 0f, innerLeft, h)
-                drawNotificationColumn(canvas, bellCx, h * 0.475f, 1f)
+                drawNotificationColumn(canvas, bellCx, h * 0.51f, min(w, h), 1f)
                 canvas.restore()
             }
         }
 
-        // 5. Fixed-height top-left Row 2 Date line (100% opaque charcoal bar during Hub Peek)
-        if (dateAlpha > 0.005f) {
+        // 5. Legacy fallback top-left Row 2 Date line (ONLY when BB10 UI Mode is off and SystemUI
+        //    is not drawing the unified 2-row pure black date header)
+        if (!systemUiOwnsDateHeader && dateAlpha > 0.005f) {
             val topPad = if (topInsetPx > 0) topInsetPx else (26f * d).roundToInt()
             val barBottom = topPad + 26f * d
             if (solidDateBarAlpha > 0.01f && curtainX > 1f) {
@@ -303,88 +354,302 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
         }
     }
 
-    private fun drawNotificationColumn(canvas: Canvas, cx: Float, centerY: Float, alpha: Float) {
-        // Scale shadow alpha quadratically with icon alpha so low-alpha fade-in stays pure crisp
-        // translucent white instead of muddy dark gray (`04a` fix).
-        val shadowA = (alpha * alpha * 0x90).roundToInt().coerceIn(0, 0x90)
+    private fun drawNotificationColumn(
+        canvas: Canvas,
+        cx: Float,
+        centerY: Float,
+        shortSide: Float,
+        alpha: Float,
+    ) {
+        // 1u == 1px on 1440x1440 (BlackBerry Passport & Zinwa P26 reference grid)
+        val u = (shortSide / 1440f).coerceAtLeast(0.5f)
+        val shadowA = (alpha * alpha * 0x72).roundToInt().coerceIn(0, 0x72)
         if (shadowA > 8) {
             val sc = Color.argb(shadowA, 0, 0, 0)
-            iconFillPaint.setShadowLayer(2.0f * d, 0f, 0.8f * d, sc)
-            iconStrokePaint.setShadowLayer(2.0f * d, 0f, 0.8f * d, sc)
-            countTextPaint.setShadowLayer(2.0f * d, 0f, 0.8f * d, sc)
+            val blur = 3.6f * u
+            val dy = 1.8f * u
+            iconFillPaint.setShadowLayer(blur, 0f, dy, sc)
+            iconStrokePaint.setShadowLayer(blur, 0f, dy, sc)
+            countTextPaint.setShadowLayer(blur, 0f, dy, sc)
         } else {
             iconFillPaint.clearShadowLayer()
             iconStrokePaint.clearShadowLayer()
             countTextPaint.clearShadowLayer()
         }
 
-        val entries = ArrayList<Pair<Int, Int>>(3)
-        if (unreadNotifications > 0) entries.add(ICON_BELL to unreadNotifications)
+        val entries = ArrayList<Pair<Int, Int>>(5)
+        if (unreadGeneral > 0) entries.add(ICON_BELL to unreadGeneral)
+        if (unreadEmail > 0) entries.add(ICON_EMAIL to unreadEmail)
         if (unreadSms > 0) entries.add(ICON_SMS to unreadSms)
+        if (unreadMessages > 0) entries.add(ICON_CHAT to unreadMessages)
         if (unreadCalls > 0) entries.add(ICON_CALL to unreadCalls)
 
         if (entries.isEmpty()) {
             val dimAlpha = (alpha * 135f).roundToInt().coerceIn(0, 135)
-            drawBellIcon(canvas, cx, centerY - 7f * d, dimAlpha)
+            countTextPaint.textSize = 50f * u
+            val blockH = 122f * u
+            val top = centerY - blockH * 0.5f
+            drawBellGlyph(canvas, cx, top, u, dimAlpha)
             countTextPaint.alpha = dimAlpha
-            canvas.drawText("0", cx, centerY + 20f * d, countTextPaint)
+            canvas.drawText("0", cx, top + blockH, countTextPaint)
             return
         }
 
-        val itemHeight = 56f * d
-        val totalHeight = entries.size * itemHeight
-        var y = centerY - totalHeight / 2f + itemHeight * 0.42f
+        val n = entries.size
+        val baseBlockH = 122f * u
+        val baseGap = 55f * u
+        val rawTotalH = n * baseBlockH + (n - 1) * baseGap
+        val maxColH = height * 0.74f
+        val fitScale = if (maxColH > 0f && rawTotalH > maxColH) maxColH / rawTotalH else 1f
+        val s = u * fitScale
+        val blockH = 122f * s
+        val rowPitch = (122f + 55f) * s
+        val totalH = n * blockH + (n - 1) * (55f * s)
+
+        countTextPaint.textSize = 50f * s
         val aInt = (alpha * 255f).roundToInt().coerceIn(0, 255)
+        var blockTop = centerY - totalH * 0.5f
 
         for ((type, count) in entries) {
             when (type) {
-                ICON_BELL -> drawBellIcon(canvas, cx, y - 7f * d, aInt)
-                ICON_SMS -> drawSmsIcon(canvas, cx, y - 7f * d, aInt)
-                ICON_CALL -> drawCallIcon(canvas, cx, y - 7f * d, aInt)
+                ICON_BELL -> drawBellGlyph(canvas, cx, blockTop, s, aInt)
+                ICON_EMAIL -> drawEmailGlyph(canvas, cx, blockTop, s, aInt)
+                ICON_SMS -> drawSmsGlyph(canvas, cx, blockTop, s, aInt)
+                ICON_CHAT -> drawChatGlyph(canvas, cx, blockTop, s, aInt)
+                ICON_CALL -> drawCallGlyph(canvas, cx, blockTop, s, aInt)
             }
             countTextPaint.alpha = aInt
             val label = if (count > 99) "99+" else count.toString()
-            canvas.drawText(label, cx, y + 20f * d, countTextPaint)
-            y += itemHeight
+            canvas.drawText(label, cx, blockTop + blockH, countTextPaint)
+            blockTop += rowPitch
         }
     }
 
-    private fun drawBellIcon(canvas: Canvas, cx: Float, cy: Float, alphaInt: Int) {
+    /**
+     * BB10 10.3 Bell glyph (46x56 at 1440p): top finial knob, semi-elliptical dome, concave
+     * flared flat-bottom lip, and separated semicircular clapper.
+     */
+    private fun drawBellGlyph(canvas: Canvas, cx: Float, iconTop: Float, s: Float, alphaInt: Int) {
         iconFillPaint.alpha = alphaInt
-        val s = 10.6f * d
         tempPath.reset()
-        tempPath.moveTo(cx, cy - s)
-        tempPath.cubicTo(cx + s * 0.65f, cy - s, cx + s * 0.72f, cy - s * 0.2f, cx + s * 0.78f, cy + s * 0.42f)
-        tempPath.lineTo(cx + s * 0.98f, cy + s * 0.68f)
-        tempPath.lineTo(cx - s * 0.98f, cy + s * 0.68f)
-        tempPath.lineTo(cx - s * 0.78f, cy + s * 0.42f)
-        tempPath.cubicTo(cx - s * 0.72f, cy - s * 0.2f, cx - s * 0.65f, cy - s, cx, cy - s)
+        tempPath.fillType = Path.FillType.WINDING
+        val top = iconTop
+        tempPath.moveTo(cx - 4.5f * s, top + 6.0f * s)
+        tempPath.cubicTo(
+            cx - 4.5f * s,
+            top - 0.4f * s,
+            cx + 4.5f * s,
+            top - 0.4f * s,
+            cx + 4.5f * s,
+            top + 6.0f * s,
+        )
+        tempPath.cubicTo(
+            cx + 15.2f * s,
+            top + 8.2f * s,
+            cx + 16.8f * s,
+            top + 19.5f * s,
+            cx + 17.6f * s,
+            top + 38.0f * s,
+        )
+        tempPath.quadTo(cx + 18.4f * s, top + 42.5f * s, cx + 23.0f * s, top + 45.2f * s)
+        tempPath.lineTo(cx + 23.0f * s, top + 47.6f * s)
+        tempPath.lineTo(cx - 23.0f * s, top + 47.6f * s)
+        tempPath.lineTo(cx - 23.0f * s, top + 45.2f * s)
+        tempPath.quadTo(cx - 18.4f * s, top + 42.5f * s, cx - 17.6f * s, top + 38.0f * s)
+        tempPath.cubicTo(
+            cx - 16.8f * s,
+            top + 19.5f * s,
+            cx - 15.2f * s,
+            top + 8.2f * s,
+            cx - 4.5f * s,
+            top + 6.0f * s,
+        )
+        tempPath.close()
+
+        tempRect.set(cx - 6.5f * s, top + 43.6f * s, cx + 6.5f * s, top + 56.0f * s)
+        tempPath.arcTo(tempRect, 0f, 180f, true)
         tempPath.close()
         canvas.drawPath(tempPath, iconFillPaint)
-        canvas.drawCircle(cx, cy + s * 0.88f, 2.1f * d, iconFillPaint)
     }
 
-    private fun drawSmsIcon(canvas: Canvas, cx: Float, cy: Float, alphaInt: Int) {
+    /**
+     * BB10 10.3 Email envelope glyph (55x39 at 1440p): solid white rectangle with crisp
+     * negative-space V-chevron flap seam.
+     */
+    private fun drawEmailGlyph(canvas: Canvas, cx: Float, iconTop: Float, s: Float, alphaInt: Int) {
         iconFillPaint.alpha = alphaInt
-        val halfW = 8.8f * d
-        val halfH = 6.4f * d
-        tempRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
-        canvas.drawRoundRect(tempRect, 2.3f * d, 2.3f * d, iconFillPaint)
         tempPath.reset()
-        tempPath.moveTo(cx - halfW * 0.35f, cy + halfH - 0.5f * d)
-        tempPath.lineTo(cx - halfW * 0.65f, cy + halfH + 4.0f * d)
-        tempPath.lineTo(cx + halfW * 0.12f, cy + halfH - 0.5f * d)
+        tempPath.fillType = Path.FillType.WINDING
+        val left = cx - 27.5f * s
+        val right = cx + 27.5f * s
+        val top = iconTop + 8.5f * s
+        val bottom = top + 39.0f * s
+        val r = 2.6f * s
+
+        tempPath.moveTo(left + 1.2f * s, top)
+        tempPath.lineTo(right - 1.2f * s, top)
+        tempPath.lineTo(cx, top + 21.2f * s)
+        tempPath.close()
+
+        tempPath.moveTo(left, top + 4.4f * s)
+        tempPath.lineTo(cx, top + 26.2f * s)
+        tempPath.lineTo(right, top + 4.4f * s)
+        tempPath.lineTo(right, bottom - r)
+        tempPath.quadTo(right, bottom, right - r, bottom)
+        tempPath.lineTo(left + r, bottom)
+        tempPath.quadTo(left, bottom, left, bottom - r)
         tempPath.close()
         canvas.drawPath(tempPath, iconFillPaint)
     }
 
-    private fun drawCallIcon(canvas: Canvas, cx: Float, cy: Float, alphaInt: Int) {
+    /**
+     * BB10 10.3 SMS / Text Message glyph (55x39 body + 14px bottom-left vertical tail at 1440p)
+     * with two equal-length horizontal bar cutouts (`IMG_20261123_232143_112206.png` 1:1).
+     */
+    private fun drawSmsGlyph(canvas: Canvas, cx: Float, iconTop: Float, s: Float, alphaInt: Int) {
+        iconFillPaint.alpha = alphaInt
+        tempPath.reset()
+        tempPath.fillType = Path.FillType.EVEN_ODD
+        val left = cx - 27.5f * s
+        val right = cx + 27.5f * s
+        val top = iconTop + 1.5f * s
+        val bodyBottom = top + 39.0f * s
+        val tailTipY = bodyBottom + 14.0f * s
+        val r = 2.6f * s
+        val tailLeftX = left + 8.8f * s
+        val tailRightX = left + 21.2f * s
+
+        tempPath.moveTo(left + r, top)
+        tempPath.lineTo(right - r, top)
+        tempPath.quadTo(right, top, right, top + r)
+        tempPath.lineTo(right, bodyBottom - r)
+        tempPath.quadTo(right, bodyBottom, right - r, bodyBottom)
+        tempPath.lineTo(tailRightX, bodyBottom)
+        tempPath.lineTo(tailLeftX, tailTipY)
+        tempPath.lineTo(tailLeftX, bodyBottom)
+        tempPath.lineTo(left + r, bodyBottom)
+        tempPath.quadTo(left, bodyBottom, left, bodyBottom - r)
+        tempPath.lineTo(left, top + r)
+        tempPath.quadTo(left, top, left + r, top)
+        tempPath.close()
+
+        val lineLeft = left + 8.8f * s
+        val lineRight = right - 8.8f * s
+        tempPath.addRect(lineLeft, top + 11.5f * s, lineRight, top + 16.3f * s, Path.Direction.CW)
+        tempPath.addRect(lineLeft, top + 22.7f * s, lineRight, top + 27.5f * s, Path.Direction.CW)
+        canvas.drawPath(tempPath, iconFillPaint)
+    }
+
+    /**
+     * BB10 10.3 IM / Chat glyph (overlapping dual rounded speech bubbles with 3 chat dots).
+     */
+    private fun drawChatGlyph(canvas: Canvas, cx: Float, iconTop: Float, s: Float, alphaInt: Int) {
+        iconFillPaint.alpha = alphaInt
+        tempPath.reset()
+        tempPath.fillType = Path.FillType.EVEN_ODD
+        val fgLeft = cx - 28.0f * s
+        val fgTop = iconTop + 2.0f * s
+        val fgRight = cx + 13.0f * s
+        val fgBottom = fgTop + 29.0f * s
+        val r = 4.2f * s
+
+        tempPath.moveTo(fgLeft + r, fgTop)
+        tempPath.lineTo(fgRight - r, fgTop)
+        tempPath.quadTo(fgRight, fgTop, fgRight, fgTop + r)
+        tempPath.lineTo(fgRight, fgBottom - r)
+        tempPath.quadTo(fgRight, fgBottom, fgRight - r, fgBottom)
+        tempPath.lineTo(fgLeft + 16.5f * s, fgBottom)
+        tempPath.lineTo(fgLeft + 7.0f * s, fgBottom + 10.0f * s)
+        tempPath.lineTo(fgLeft + 7.0f * s, fgBottom)
+        tempPath.lineTo(fgLeft + r, fgBottom)
+        tempPath.quadTo(fgLeft, fgBottom, fgLeft, fgBottom - r)
+        tempPath.lineTo(fgLeft, fgTop + r)
+        tempPath.quadTo(fgLeft, fgTop, fgLeft + r, fgTop)
+        tempPath.close()
+
+        val fgCx = (fgLeft + fgRight) * 0.5f
+        val fgCy = (fgTop + fgBottom) * 0.5f
+        val dotR = 2.5f * s
+        tempPath.addCircle(fgCx - 9.5f * s, fgCy, dotR, Path.Direction.CW)
+        tempPath.addCircle(fgCx, fgCy, dotR, Path.Direction.CW)
+        tempPath.addCircle(fgCx + 9.5f * s, fgCy, dotR, Path.Direction.CW)
+
+        val seamRight = fgRight + 3.8f * s
+        val seamBottom = fgBottom + 3.8f * s
+        val bgLeft = cx - 10.0f * s
+        val bgTop = fgTop + 12.0f * s
+        val bgRight = cx + 28.0f * s
+        val bgBottom = fgTop + 40.0f * s
+
+        tempPath.moveTo(seamRight, bgTop)
+        tempPath.lineTo(bgRight - r, bgTop)
+        tempPath.quadTo(bgRight, bgTop, bgRight, bgTop + r)
+        tempPath.lineTo(bgRight, bgBottom - r)
+        tempPath.quadTo(bgRight, bgBottom, bgRight - r, bgBottom)
+        tempPath.lineTo(bgRight - 6.5f * s, bgBottom)
+        tempPath.lineTo(bgRight - 6.5f * s, bgBottom + 9.5f * s)
+        tempPath.lineTo(bgRight - 15.5f * s, bgBottom)
+        tempPath.lineTo(bgLeft + r, bgBottom)
+        tempPath.quadTo(bgLeft, bgBottom, bgLeft, bgBottom - r)
+        tempPath.lineTo(bgLeft, seamBottom)
+        tempPath.lineTo(seamRight - 1.6f * s, seamBottom)
+        tempPath.quadTo(seamRight, seamBottom, seamRight, seamBottom - 1.6f * s)
+        tempPath.close()
+        canvas.drawPath(tempPath, iconFillPaint)
+    }
+
+    /**
+     * BB10 10.3 Missed Call glyph: solid white telephone handset + bounced missed-call arrow.
+     */
+    private fun drawCallGlyph(canvas: Canvas, cx: Float, iconTop: Float, s: Float, alphaInt: Int) {
+        iconFillPaint.alpha = alphaInt
         iconStrokePaint.alpha = alphaInt
-        val s = 8.0f * d
+        iconStrokePaint.strokeWidth = 3.6f * s
+
+        val k = 2.22f * s
+        val ox = cx - 12.0f * k
+        val oy = iconTop + 1.4f * s
+
         tempPath.reset()
-        tempPath.moveTo(cx - s * 0.75f, cy - s * 0.65f)
-        tempPath.quadTo(cx - s * 0.95f, cy + s * 0.25f, cx - s * 0.15f, cy + s * 0.75f)
-        tempPath.quadTo(cx + s * 0.45f, cy + s * 0.95f, cx + s * 0.80f, cy + s * 0.45f)
+        tempPath.fillType = Path.FillType.WINDING
+        tempPath.moveTo(ox + 6.62f * k, oy + 10.79f * k)
+        tempPath.cubicTo(
+            ox + 8.06f * k,
+            oy + 13.62f * k,
+            ox + 10.38f * k,
+            oy + 15.93f * k,
+            ox + 13.21f * k,
+            oy + 17.38f * k,
+        )
+        tempPath.lineTo(ox + 15.41f * k, oy + 15.18f * k)
+        tempPath.quadTo(ox + 15.80f * k, oy + 14.79f * k, ox + 16.43f * k, oy + 15.00f * k)
+        tempPath.quadTo(ox + 18.18f * k, oy + 15.57f * k, ox + 20.00f * k, oy + 15.57f * k)
+        tempPath.quadTo(ox + 21.00f * k, oy + 15.57f * k, ox + 21.00f * k, oy + 16.57f * k)
+        tempPath.lineTo(ox + 21.00f * k, oy + 20.00f * k)
+        tempPath.quadTo(ox + 21.00f * k, oy + 21.00f * k, ox + 20.00f * k, oy + 21.00f * k)
+        tempPath.cubicTo(
+            ox + 10.61f * k,
+            oy + 21.00f * k,
+            ox + 3.00f * k,
+            oy + 13.39f * k,
+            ox + 3.00f * k,
+            oy + 4.00f * k,
+        )
+        tempPath.quadTo(ox + 3.00f * k, oy + 3.00f * k, ox + 4.00f * k, oy + 3.00f * k)
+        tempPath.lineTo(ox + 7.50f * k, oy + 3.00f * k)
+        tempPath.quadTo(ox + 8.50f * k, oy + 3.00f * k, ox + 8.50f * k, oy + 4.00f * k)
+        tempPath.quadTo(ox + 8.50f * k, oy + 5.85f * k, ox + 9.07f * k, oy + 7.57f * k)
+        tempPath.quadTo(ox + 9.25f * k, oy + 8.16f * k, ox + 8.82f * k, oy + 8.59f * k)
+        tempPath.close()
+        canvas.drawPath(tempPath, iconFillPaint)
+
+        tempPath.reset()
+        tempPath.moveTo(ox + 11.8f * k, oy + 5.2f * k)
+        tempPath.lineTo(ox + 15.3f * k, oy + 8.7f * k)
+        tempPath.lineTo(ox + 20.2f * k, oy + 3.8f * k)
+        tempPath.moveTo(ox + 16.6f * k, oy + 3.8f * k)
+        tempPath.lineTo(ox + 20.2f * k, oy + 3.8f * k)
+        tempPath.lineTo(ox + 20.2f * k, oy + 7.4f * k)
         canvas.drawPath(tempPath, iconStrokePaint)
     }
 
@@ -402,7 +667,9 @@ class BB10HomePeekOverlayView @JvmOverloads constructor(
     companion object {
         const val PEEK_STRIP_WIDTH_FRACTION = 0.18f
         private const val ICON_BELL = 1
-        private const val ICON_SMS = 2
-        private const val ICON_CALL = 3
+        private const val ICON_EMAIL = 2
+        private const val ICON_SMS = 3
+        private const val ICON_CHAT = 4
+        private const val ICON_CALL = 5
     }
 }

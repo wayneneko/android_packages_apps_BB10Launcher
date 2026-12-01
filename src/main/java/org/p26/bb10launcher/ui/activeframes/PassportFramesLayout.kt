@@ -12,19 +12,26 @@ import android.content.Context
 import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import org.p26.bb10launcher.model.ActiveFrameTask
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Custom ViewGroup implementing BlackBerry Passport OS 10.3's exact Active Frames grid & reflow:
+ * Custom ViewGroup implementing BlackBerry Passport OS 10.3's Active Frames grid & cohesive reflow:
  *
- * Base cell grid is ALWAYS `3 columns × 2 rows` (`colW = (W - 2*gap)/3`, `rowH = (H - gap)/2`):
- * - 1..6 tasks: placed sequentially left-to-right, top-to-bottom in the fixed 3×2 grid.
+ * Base cell grid is ALWAYS `3 columns × 2 rows`, with `rowH` proportioned so each standard card's
+ * preview viewport above the `30dp` title strip matches the display's true aspect ratio (`1:1`
+ * square on Zinwa P26's `1440×1440` panel, clamped cleanly within `(H - gap)/2`):
+ * - 1..6 tasks: placed sequentially left-to-right, top-to-bottom in the 3×2 grid.
  * - 7 tasks: Slots 0..4 occupy full `colW × rowH` cells; `(Row 1, Col 2)` splits vertically into 2.
  * - 8 tasks: Slots 0..3 occupy full `colW × rowH` cells; `(Row 1, Col 1)` & `(Row 1, Col 2)` split
- *   into 4 half-height cards ordered row-by-row (Slots 4,5 top half; Slots 6,7 bottom half).
- * - >8 tasks: First 8 in the Passport 8-card screen; tasks 9..N in scrollable 3-column rows below.
+ *   into 4 compact cards ordered row-by-row (Slots 4,5 top half; Slots 6,7 bottom half).
+ * - >8 tasks: First 8 in the Passport 8-card screen; tasks 9..N in scrollable `colW × rowH` 3-col rows.
+ *
+ * During reflow, same-sized cards translate via subpixel GPU `translationX`/`translationY` with
+ * zero per-frame `measure()` churn or ±1px width jitter, while resizing cards (`smallH <-> rowH`)
+ * interpolate width & height directly along the unified BB10 curve.
  */
 class PassportFramesLayout @JvmOverloads constructor(
     context: Context,
@@ -39,10 +46,13 @@ class PassportFramesLayout @JvmOverloads constructor(
     }
 
     private val d = resources.displayMetrics.density
-    private val padH = (7 * d).toInt()
-    private val padTop = (6 * d).toInt()
-    private val padBottom = (10 * d).toInt()
-    private val gap = (6.5f * d).toInt()
+    private val padH = (7f * d).roundToInt()
+    private val minPadTop = (6f * d).roundToInt()
+    private val minPadBottom = (10f * d).roundToInt()
+    private val gap = (6.5f * d).roundToInt()
+
+    private val reflowInterpolator = PathInterpolator(0.20f, 0f, 0.10f, 1f)
+    private val dismissInterpolator = PathInterpolator(0.25f, 0f, 0.20f, 1f)
 
     private var viewportHeightPx: Int = 0
     private var lastTotalW: Int = 0
@@ -54,10 +64,16 @@ class PassportFramesLayout @JvmOverloads constructor(
     private val animStartSlotByTaskId = HashMap<Int, Rect>()
     private val viewByTaskId = LinkedHashMap<Int, ActiveFrameCardView>()
     private val dyingViews = HashMap<ActiveFrameCardView, Rect>()
+    private val dyingAnimators = HashMap<ActiveFrameCardView, ValueAnimator>()
 
     private var reflowAnimator: ValueAnimator? = null
     private var pendingAnimatedReflow: Boolean = false
     private var shouldStartReflowInLayout: Boolean = false
+
+    private var minimizeHiddenPkg: String? = null
+    private var minimizeHiddenUserId: Int = -1
+    private var minimizePreviewVisible: Boolean = true
+    private var minimizeFooterProgress: Float = 1f
 
     var cardListener: CardListener? = null
     var onEmptyAreaClick: (() -> Unit)? = null
@@ -80,12 +96,13 @@ class PassportFramesLayout @JvmOverloads constructor(
 
     fun submitTasks(newTasks: List<ActiveFrameTask>) {
         val hadExistingCards = viewByTaskId.isNotEmpty()
-        val prevIds = viewByTaskId.keys.toList()
+        val prevIds = tasks.map { it.taskId }
         val newIds = newTasks.map { it.taskId }
         val structureChanged = hadExistingCards && prevIds != newIds
 
         tasks = newTasks
         val activeSet = newIds.toHashSet()
+        val canAnimate = isAttachedToWindow && isShown && ValueAnimator.areAnimatorsEnabled()
 
         // Transition removed cards into non-interactive fade-out views underneath surviving cards
         val iter = viewByTaskId.entries.iterator()
@@ -95,58 +112,177 @@ class PassportFramesLayout @JvmOverloads constructor(
                 iter.remove()
                 targetSlotByTaskId.remove(taskId)
                 animStartSlotByTaskId.remove(taskId)
-                val lastRect = displayedSlotByTaskId.remove(taskId)
+                val tx = card.translationX.roundToInt()
+                val ty = card.translationY.roundToInt()
+                val baseRect = displayedSlotByTaskId.remove(taskId)
                     ?: Rect(card.left, card.top, card.right, card.bottom)
+                val lastRect = Rect(
+                    baseRect.left + tx,
+                    baseRect.top + ty,
+                    baseRect.right + tx,
+                    baseRect.bottom + ty,
+                )
+                card.translationX = 0f
+                card.translationY = 0f
 
-                if (isAttachedToWindow && lastRect.width() > 0 && lastRect.height() > 0) {
+                dyingAnimators.remove(card)?.cancel()
+                if (canAnimate && lastRect.width() > 0 && lastRect.height() > 0) {
                     card.markDying()
                     dyingViews[card] = Rect(lastRect)
-                    card.animate().cancel()
-                    card.animate()
-                        .alpha(0f)
-                        .scaleX(0.92f)
-                        .scaleY(0.92f)
-                        .setDuration(130L)
-                        .withEndAction {
-                            dyingViews.remove(card)
-                            removeView(card)
+                    card.pivotX = lastRect.width() * 0.5f
+                    card.pivotY = lastRect.height() * 0.5f
+                    val startAlpha = card.alpha.coerceIn(0f, 1f)
+                    val startScaleX = card.scaleX
+                    val startScaleY = card.scaleY
+                    val dismissAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = DISMISS_DURATION_MS
+                        interpolator = dismissInterpolator
+                        addUpdateListener { va ->
+                            val t = (va.animatedValue as Float).coerceIn(0f, 1f)
+                            card.alpha = startAlpha * (1f - t)
+                            card.scaleX = startScaleX + (0.90f - startScaleX) * t
+                            card.scaleY = startScaleY + (0.90f - startScaleY) * t
                         }
-                        .start()
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) {
+                                val removed = dyingAnimators.remove(card)
+                                if (removed !== null && removed !== animation) {
+                                    dyingAnimators[card] = removed
+                                    return
+                                }
+                                dyingViews.remove(card)
+                                if (card.parent === this@PassportFramesLayout) {
+                                    removeView(card)
+                                }
+                                invalidate()
+                                (parent as? android.view.View)?.invalidate()
+                            }
+                        })
+                    }
+                    dyingAnimators[card] = dismissAnim
+                    dismissAnim.start()
                 } else {
-                    removeView(card)
+                    dyingViews.remove(card)
+                    if (card.parent === this) {
+                        removeView(card)
+                    }
                 }
             }
         }
 
-        if (structureChanged && isAttachedToWindow) {
+        if (structureChanged && canAnimate && minimizeHiddenPkg == null) {
             reflowAnimator?.cancel()
             animStartSlotByTaskId.clear()
             for ((taskId, card) in viewByTaskId) {
                 if (card.width > 0 && card.height > 0) {
-                    val liveRect = Rect(card.left, card.top, card.right, card.bottom)
+                    val tx = card.translationX.roundToInt()
+                    val ty = card.translationY.roundToInt()
+                    val baseRect = displayedSlotByTaskId[taskId]
+                        ?: Rect(card.left, card.top, card.right, card.bottom)
+                    val liveRect = Rect(
+                        baseRect.left + tx,
+                        baseRect.top + ty,
+                        baseRect.right + tx,
+                        baseRect.bottom + ty,
+                    )
+                    card.translationX = 0f
+                    card.translationY = 0f
                     displayedSlotByTaskId[taskId] = liveRect
                     animStartSlotByTaskId[taskId] = Rect(liveRect)
                 }
             }
             pendingAnimatedReflow = viewByTaskId.isNotEmpty()
+        } else if (structureChanged) {
+            reflowAnimator?.cancel()
+            reflowAnimator = null
+            pendingAnimatedReflow = false
+            shouldStartReflowInLayout = false
+            animStartSlotByTaskId.clear()
+            displayedSlotByTaskId.clear()
+            resetAllCardTranslations()
         }
 
         for (task in newTasks) {
-            val card = viewByTaskId.getOrPut(task.taskId) {
-                ActiveFrameCardView(context).apply {
+            val card = viewByTaskId.remove(task.taskId)
+                ?: ActiveFrameCardView(context).apply {
                     onCardClick = { t, v -> cardListener?.onCardClicked(t, v) }
                     onCardLongClick = { t, v -> cardListener?.onCardLongClicked(t, v) }
                     onCloseClick = { t -> cardListener?.onCardCloseClicked(t) }
                 }.also { addView(it) }
-            }
+            viewByTaskId[task.taskId] = card
             card.bind(task)
+            val isMinimizeTarget = minimizeHiddenPkg != null &&
+                task.packageName == minimizeHiddenPkg &&
+                task.userId == minimizeHiddenUserId
+            card.setSuppressFallbackIcon(isMinimizeTarget)
+            if (isMinimizeTarget) {
+                card.setMinimizeStaging(
+                    previewVisible = minimizePreviewVisible,
+                    footerProgress = minimizeFooterProgress,
+                )
+            }
         }
 
         requestLayout()
     }
 
+    fun setMinimizeTargetStaging(
+        packageName: String?,
+        userId: Int,
+        previewVisible: Boolean,
+        footerProgress: Float,
+    ) {
+        val clampedProgress = footerProgress.coerceIn(0f, 1f)
+        val prevPkg = minimizeHiddenPkg
+        val prevUserId = minimizeHiddenUserId
+        val isFullyRestored = packageName == null || (previewVisible && clampedProgress >= 0.999f)
+        if (isFullyRestored) {
+            minimizeHiddenPkg = null
+            minimizeHiddenUserId = -1
+            minimizePreviewVisible = true
+            minimizeFooterProgress = 1f
+            if (prevPkg != null) {
+                findCardView(prevPkg, prevUserId)?.let { card ->
+                    card.setSuppressFallbackIcon(false)
+                    card.setMinimizeStaging(previewVisible = true, footerProgress = 1f)
+                }
+            }
+            if (packageName != null) {
+                findCardView(packageName, userId)?.let { card ->
+                    card.setSuppressFallbackIcon(false)
+                    card.setMinimizeStaging(previewVisible = true, footerProgress = 1f)
+                }
+            }
+            return
+        }
+        if (prevPkg != null && (prevPkg != packageName || prevUserId != userId)) {
+            findCardView(prevPkg, prevUserId)?.let { card ->
+                card.setSuppressFallbackIcon(false)
+                card.setMinimizeStaging(previewVisible = true, footerProgress = 1f)
+            }
+        }
+        minimizeHiddenPkg = packageName
+        minimizeHiddenUserId = userId
+        minimizePreviewVisible = previewVisible
+        minimizeFooterProgress = clampedProgress
+        findCardView(packageName, userId)?.let { card ->
+            card.setSuppressFallbackIcon(true)
+            card.setMinimizeStaging(
+                previewVisible = previewVisible,
+                footerProgress = clampedProgress,
+            )
+        }
+    }
+
     fun hasTask(packageName: String, userId: Int): Boolean {
         return tasks.any { it.packageName == packageName && it.userId == userId }
+    }
+
+    fun findCardView(packageName: String, userId: Int): ActiveFrameCardView? {
+        return viewByTaskId.values.firstOrNull { card ->
+            val t = card.boundTask
+            t != null && t.packageName == packageName && t.userId == userId
+        }
     }
 
     fun computePredictableSlotRect(slotIndex: Int, totalCount: Int): Rect? {
@@ -162,8 +298,6 @@ class PassportFramesLayout @JvmOverloads constructor(
         val specH = MeasureSpec.getSize(heightMeasureSpec)
         val vh = viewportHeightPx.takeIf { it > 0 } ?: specH
 
-        // If container dimensions changed (rotation / multi-window / inset update), discard any
-        // stale previous-orientation animation rects and snap cleanly to the new viewport.
         val sizeChanged = (lastTotalW > 0 && totalW != lastTotalW) ||
             (lastViewportH > 0 && vh != lastViewportH)
         lastTotalW = totalW
@@ -174,7 +308,9 @@ class PassportFramesLayout @JvmOverloads constructor(
             pendingAnimatedReflow = false
             shouldStartReflowInLayout = false
             animStartSlotByTaskId.clear()
-            clearDyingViewsImmediate()
+            displayedSlotByTaskId.clear()
+            resetAllCardTranslations()
+            clearDyingViewsImmediate(inLayout = true)
         }
 
         for ((dyingCard, dyingRect) in dyingViews) {
@@ -203,23 +339,26 @@ class PassportFramesLayout @JvmOverloads constructor(
             targetSlotByTaskId[task.taskId] = targetRect
 
             val startRect = animStartSlotByTaskId[task.taskId]
-            val activeRect = if (pendingAnimatedReflow && startRect != null && startRect != targetRect) {
+            val isResizing = startRect != null &&
+                (startRect.width() != targetRect.width() || startRect.height() != targetRect.height())
+
+            val measureRect = if (pendingAnimatedReflow && startRect != null && startRect != targetRect) {
                 anyMoving = true
-                startRect
+                if (isResizing) startRect else targetRect
             } else {
                 if (sizeChanged || reflowAnimator?.isRunning != true || startRect == null) {
                     displayedSlotByTaskId[task.taskId] = Rect(targetRect)
                 }
-                displayedSlotByTaskId[task.taskId] ?: targetRect
+                if (isResizing) (displayedSlotByTaskId[task.taskId] ?: targetRect) else targetRect
             }
 
             val card = viewByTaskId[task.taskId] ?: continue
             card.measure(
-                MeasureSpec.makeMeasureSpec(activeRect.width().coerceAtLeast(1), MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(activeRect.height().coerceAtLeast(1), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(measureRect.width().coerceAtLeast(1), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(measureRect.height().coerceAtLeast(1), MeasureSpec.EXACTLY),
             )
-            if (targetRect.bottom + padBottom > maxBottom) {
-                maxBottom = targetRect.bottom + padBottom
+            if (targetRect.bottom + minPadBottom > maxBottom) {
+                maxBottom = targetRect.bottom + minPadBottom
             }
         }
 
@@ -232,8 +371,30 @@ class PassportFramesLayout @JvmOverloads constructor(
             dyingCard.layout(rect.left, rect.top, rect.right, rect.bottom)
         }
         for ((taskId, card) in viewByTaskId) {
-            val rect = displayedSlotByTaskId[taskId] ?: targetSlotByTaskId[taskId] ?: continue
-            card.layout(rect.left, rect.top, rect.right, rect.bottom)
+            val target = targetSlotByTaskId[taskId] ?: continue
+            val start = animStartSlotByTaskId[taskId]
+            val isResizing = start != null &&
+                (start.width() != target.width() || start.height() != target.height())
+            if ((pendingAnimatedReflow && shouldStartReflowInLayout) || reflowAnimator?.isRunning == true) {
+                if (isResizing) {
+                    val rect = if (pendingAnimatedReflow) start!! else (displayedSlotByTaskId[taskId] ?: target)
+                    card.translationX = 0f
+                    card.translationY = 0f
+                    card.layout(rect.left, rect.top, rect.right, rect.bottom)
+                } else {
+                    card.layout(target.left, target.top, target.right, target.bottom)
+                    if (pendingAnimatedReflow && start != null) {
+                        displayedSlotByTaskId[taskId] = Rect(target)
+                        card.translationX = (start.left - target.left).toFloat()
+                        card.translationY = (start.top - target.top).toFloat()
+                    }
+                }
+            } else {
+                card.translationX = 0f
+                card.translationY = 0f
+                displayedSlotByTaskId[taskId] = Rect(target)
+                card.layout(target.left, target.top, target.right, target.bottom)
+            }
         }
 
         if (pendingAnimatedReflow) {
@@ -243,6 +404,7 @@ class PassportFramesLayout @JvmOverloads constructor(
                 startReflowAnimation()
             } else {
                 animStartSlotByTaskId.clear()
+                resetAllCardTranslations()
             }
         }
     }
@@ -251,31 +413,50 @@ class PassportFramesLayout @JvmOverloads constructor(
         reflowAnimator?.cancel()
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = REFLOW_DURATION_MS
-            interpolator = DecelerateInterpolator(1.75f)
+            interpolator = reflowInterpolator
             addUpdateListener { va ->
-                val f = va.animatedFraction
-                if (f <= 0f) return@addUpdateListener
+                val e = (va.animatedValue as Float).coerceIn(0f, 1f)
                 for ((taskId, card) in viewByTaskId) {
                     val target = targetSlotByTaskId[taskId] ?: continue
                     val start = animStartSlotByTaskId[taskId] ?: target
-                    val cur = displayedSlotByTaskId.getOrPut(taskId) { Rect(target) }
-                    cur.set(
-                        lerpInt(start.left, target.left, f),
-                        lerpInt(start.top, target.top, f),
-                        lerpInt(start.right, target.right, f),
-                        lerpInt(start.bottom, target.bottom, f),
-                    )
-                    card.measure(
-                        MeasureSpec.makeMeasureSpec(cur.width().coerceAtLeast(1), MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(cur.height().coerceAtLeast(1), MeasureSpec.EXACTLY),
-                    )
-                    card.layout(cur.left, cur.top, cur.right, cur.bottom)
+                    val isResizing = start.width() != target.width() || start.height() != target.height()
+                    if (!isResizing) {
+                        card.translationX = (start.left - target.left) * (1f - e)
+                        card.translationY = (start.top - target.top) * (1f - e)
+                    } else {
+                        val curL = lerpInt(start.left, target.left, e)
+                        val curT = lerpInt(start.top, target.top, e)
+                        val curW = lerpInt(start.width(), target.width(), e).coerceAtLeast(1)
+                        val curH = lerpInt(start.height(), target.height(), e).coerceAtLeast(1)
+                        val cur = displayedSlotByTaskId.getOrPut(taskId) { Rect(target) }
+                        cur.set(curL, curT, curL + curW, curT + curH)
+                        card.translationX = 0f
+                        card.translationY = 0f
+                        card.measure(
+                            MeasureSpec.makeMeasureSpec(curW, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(curH, MeasureSpec.EXACTLY),
+                        )
+                        card.layout(cur.left, cur.top, cur.right, cur.bottom)
+                    }
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
+                private var wasCancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    wasCancelled = true
+                }
                 override fun onAnimationEnd(animation: Animator) {
                     if (reflowAnimator === animation) {
-                        animStartSlotByTaskId.clear()
+                        reflowAnimator = null
+                        if (!wasCancelled) {
+                            animStartSlotByTaskId.clear()
+                            for ((taskId, card) in viewByTaskId) {
+                                val target = targetSlotByTaskId[taskId] ?: continue
+                                displayedSlotByTaskId[taskId] = Rect(target)
+                                card.translationX = 0f
+                                card.translationY = 0f
+                            }
+                        }
                     }
                 }
             })
@@ -284,37 +465,83 @@ class PassportFramesLayout @JvmOverloads constructor(
         animator.start()
     }
 
+    private fun resetAllCardTranslations() {
+        for (card in viewByTaskId.values) {
+            card.translationX = 0f
+            card.translationY = 0f
+        }
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        val hadActiveReflow = reflowAnimator != null || pendingAnimatedReflow || shouldStartReflowInLayout
         reflowAnimator?.cancel()
         reflowAnimator = null
         pendingAnimatedReflow = false
         shouldStartReflowInLayout = false
         animStartSlotByTaskId.clear()
-        clearDyingViewsImmediate()
+        displayedSlotByTaskId.clear()
+        for ((taskId, target) in targetSlotByTaskId) {
+            displayedSlotByTaskId[taskId] = Rect(target)
+        }
+        resetAllCardTranslations()
+        clearDyingViewsImmediate(inLayout = false)
+        if (hadActiveReflow) {
+            requestLayout()
+        }
     }
 
-    private fun clearDyingViewsImmediate() {
-        if (dyingViews.isNotEmpty()) {
-            val copy = dyingViews.keys.toList()
-            dyingViews.clear()
+    private fun clearDyingViewsImmediate(inLayout: Boolean = false) {
+        val copy = dyingViews.keys.toList()
+        dyingViews.clear()
+        if (dyingAnimators.isNotEmpty()) {
+            val anims = dyingAnimators.values.toList()
+            dyingAnimators.clear()
+            for (anim in anims) {
+                anim.removeAllListeners()
+                anim.cancel()
+            }
+        }
+        if (copy.isNotEmpty()) {
             for (v in copy) {
                 v.animate().cancel()
-                removeView(v)
+                if (v.parent === this) {
+                    if (inLayout) {
+                        removeViewInLayout(v)
+                    } else {
+                        removeView(v)
+                    }
+                }
             }
+            invalidate()
         }
     }
 
     private fun computeSlots(count: Int, totalW: Int, viewportH: Int): List<Rect> {
         val w = (totalW - padH * 2).coerceAtLeast(16)
-        val h = (viewportH - padTop - padBottom).coerceAtLeast(16)
+        val availGridH = (viewportH - minPadTop - minPadBottom).coerceAtLeast(16)
         val x0 = padH
-        val y0 = padTop
 
         val cw = ((w - gap * 2) / 3).coerceAtLeast(1)
-        val rowH = ((h - gap) / 2).coerceAtLeast(1)
-        val smallH = ((rowH - gap) / 2).coerceAtLeast(1)
+        val maxRowH = ((availGridH - gap) / 2).coerceAtLeast(1)
 
+        val dm = resources.displayMetrics
+        val displayAspectHOverW = if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+            (dm.heightPixels.toFloat() / dm.widthPixels.toFloat()).coerceIn(0.6f, 2.2f)
+        } else {
+            1f
+        }
+        val baseFooterH = ActiveFrameCardView.baseFooterHeightPx(resources)
+        val idealRowH = ((cw * displayAspectHOverW).roundToInt() + baseFooterH).coerceAtLeast(1)
+        val rowH = min(maxRowH, idealRowH)
+
+        // Vertically balance the 2-row Passport grid inside available height so Row 0 stays at an
+        // invariant Y coordinate across 1..N tasks while standard cards hold an exact 1:1 preview.
+        val twoRowUsedH = rowH * 2 + gap
+        val verticalSlack = (availGridH - twoRowUsedH).coerceAtLeast(0)
+        val y0 = minPadTop + (verticalSlack * 0.44f).roundToInt()
+
+        val smallH = ((rowH - gap) / 2).coerceAtLeast(1)
         val x1 = x0 + cw + gap
         val x2 = x0 + 2 * (cw + gap)
         val y1 = y0 + rowH + gap
@@ -352,7 +579,9 @@ class PassportFramesLayout @JvmOverloads constructor(
                 out += Rect(x1, y1Bottom, x1 + cw, row1BottomEdge)
                 out += Rect(x2, y1Bottom, x2 + cw, row1BottomEdge)
 
-                val extraRowH = (h * 0.34f).toInt().coerceAtLeast((110 * d).toInt())
+                // Scrollable overflow rows use full aspect-matched `rowH` so tasks 9..N also render
+                // 100% uncropped edge-to-edge screenshots.
+                val extraRowH = rowH
                 val startExtraY = row1BottomEdge + gap
                 for (i in 8 until count) {
                     val extraIdx = i - 8
@@ -370,6 +599,7 @@ class PassportFramesLayout @JvmOverloads constructor(
     private fun lerpInt(a: Int, b: Int, t: Float): Int = (a + (b - a) * t).roundToInt()
 
     companion object {
-        private const val REFLOW_DURATION_MS = 210L
+        private const val REFLOW_DURATION_MS = 245L
+        private const val DISMISS_DURATION_MS = 165L
     }
 }

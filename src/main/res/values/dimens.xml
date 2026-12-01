@@ -7,7 +7,7 @@
     <dimen name="bb10_grid_bottom_padding">6dp</dimen>
     <dimen name="bb10_icon_size">52dp</dimen>
     <dimen name="bb10_icon_corner_radius">10dp</dimen>
-    <dimen name="bb10_splat_badge_size">18dp</dimen>
+    <dimen name="bb10_splat_badge_size">21dp</dimen>
     <dimen name="bb10_edit_badge_size">20dp</dimen>
     <dimen name="bb10_folder_overlay_radius">10dp</dimen>
     <dimen name="bb10_card_radius">1.5dp</dimen>

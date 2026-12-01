@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BB10 桌面</string>
-    <string name="launcher_settings_app_name">桌面设置</string>
+    <string name="launcher_settings_app_name">BB10 设置</string>
 
     <!-- Bottom bar & pages -->
     <string name="cd_phone_shortcut">电话</string>
@@ -9,14 +9,47 @@
     <string name="cd_page_indicator">页面指示器</string>
     <string name="page_hub_title">BlackBerry Hub</string>
     <string name="hub_listener_label">BlackBerry Hub 通知服务</string>
-    <string name="hub_filter_all">全部</string>
+    <string name="hub_filter_all">Hub</string>
+    <string name="hub_filter_priority">Priority Hub</string>
     <string name="hub_filter_unread">未读</string>
     <string name="hub_filter_notifications">通知</string>
-    <string name="hub_filter_sms">短信</string>
+    <string name="hub_filter_sms">信息</string>
     <string name="hub_filter_calls">通话</string>
+    <string name="hub_filter_calls_sub">全部</string>
+    <string name="hub_filter_bluetooth">蓝牙</string>
     <string name="hub_drawer_views">视图</string>
     <string name="hub_drawer_apps">账户与应用</string>
-    <string name="hub_drawer_settings">Hub 设置</string>
+    <string name="hub_drawer_settings">设置</string>
+    <string name="hub_bar_priority">重要</string>
+    <string name="hub_bar_compose">编写</string>
+    <string name="hub_bar_search">搜索</string>
+    <string name="hub_search_hint">搜索 BlackBerry Hub…</string>
+    <string name="hub_menu_go_top">转至顶部</string>
+    <string name="hub_menu_go_bottom">转至底部</string>
+    <string name="hub_menu_mark_prior_read">标记此前为已读</string>
+    <string name="hub_menu_refresh">刷新</string>
+    <string name="hub_menu_select_more">选择更多</string>
+    <string name="hub_multiselect_selected">已选择 %1$d 项</string>
+    <string name="hub_compose_title">编写</string>
+    <string name="hub_compose_sms">新建信息</string>
+    <string name="hub_compose_call">拨打电话</string>
+    <string name="hub_instant_reply_placeholder">写入消息</string>
+    <string name="hub_instant_reply_send">发送</string>
+    <string name="hub_context_add_contact">添加至联系人</string>
+    <string name="hub_context_view_contact">查看联系人</string>
+    <string name="hub_context_copy_otp">复制验证码 %1$s</string>
+    <string name="hub_context_copy_pickup">复制取件码 %1$s</string>
+    <string name="hub_detail_title_notif">通知详情</string>
+    <string name="hub_detail_title_msg">信息详情</string>
+    <string name="hub_detail_copy_text">复制正文</string>
+    <string name="hub_detail_open_app">在「%1$s」中打开</string>
+    <string name="hub_detail_open_chat">进入会话</string>
+    <string name="hub_detail_open_bt_files">查看蓝牙已接收文件</string>
+    <string name="hub_detail_open_downloads">打开下载管理</string>
+    <string name="hub_toast_copied">已复制到剪贴板</string>
+    <string name="hub_toast_prior_read">已将此前日期消息标为已读</string>
+    <string name="hub_toast_pinch_unread">已过滤为未读消息（双指外张恢复全部）</string>
+    <string name="cd_hub_triage">切换行内快捷操作</string>
     <string name="hub_empty_title">暂无新消息</string>
     <string name="hub_empty_subtitle">新的通知、短信和通话记录将实时汇总到这里。</string>
     <string name="hub_empty_filtered">当前筛选条件下没有消息。</string>
@@ -25,7 +58,7 @@
     <string name="hub_banner_action_enable">去开启</string>
     <string name="hub_banner_action_grant">去授权</string>
     <string name="hub_calendar_title">近期日程</string>
-    <string name="hub_calendar_empty">未来 7 天暂无日程安排</string>
+    <string name="hub_calendar_empty">今天或明天无其他事件</string>
     <string name="hub_calendar_all_day">全天</string>
     <string name="hub_calendar_untitled">（无标题日程）</string>
     <string name="hub_reply_button">回复</string>
@@ -35,15 +68,15 @@
     <string name="hub_swipe_mark_read">标为已读</string>
     <string name="hub_swipe_mark_unread">标为未读</string>
     <string name="hub_swipe_delete">删除</string>
-    <string name="hub_deleted_toast">已从 Hub 移除</string>
+    <string name="hub_deleted_toast">信息已删除</string>
     <string name="hub_action_undo">撤销</string>
     <string name="hub_action_open">打开</string>
-    <string name="hub_action_mark_read">标为已读</string>
-    <string name="hub_action_mark_unread">标为未读</string>
+    <string name="hub_action_mark_read">标记为已读</string>
+    <string name="hub_action_mark_unread">标记为未读</string>
     <string name="hub_action_mark_all_read">全部标为已读</string>
-    <string name="hub_action_delete">从 Hub 删除</string>
-    <string name="hub_action_call_back">回拨 %1$s</string>
-    <string name="hub_action_send_sms">发送短信</string>
+    <string name="hub_action_delete">删除</string>
+    <string name="hub_action_call_back">呼叫</string>
+    <string name="hub_action_send_sms">发送信息</string>
     <string name="hub_action_filter_app">仅看「%1$s」</string>
     <string name="hub_action_mute_app">在 Hub 中屏蔽「%1$s」</string>
     <string name="hub_action_sync_now">立即同步</string>
@@ -116,15 +149,19 @@
     <string name="app_action_arrange">整理图标</string>
 
     <!-- Settings -->
-    <string name="settings_title">BB10 桌面设置</string>
+    <string name="settings_title">BB10 设置</string>
+    <string name="settings_section_bb10_ui">BB10 UI</string>
+    <string name="settings_bb10_ui_mode">BB10 UI 模式</string>
+    <string name="settings_bb10_ui_mode_summary">整体切换 BB10 桌面、状态栏、下拉快捷设置与 Flow 手势；关闭则恢复原生 LineageOS 界面</string>
     <string name="settings_section_home">Home 与活动框架</string>
     <string name="settings_wallpaper_when_empty">所有应用关闭时显示壁纸</string>
     <string name="settings_wallpaper_when_empty_summary">关闭全部卡片后在 Home 页显示纯净壁纸，而非自动跳转到应用第一页</string>
-    <string name="settings_flow_peek_hub">BB10 Flow 偷看与 Hub 手势（Peek）</string>
-    <string name="settings_flow_peek_hub_summary">底部边缘上滑预览未读通知，向右抽屉式拉出 BlackBerry Hub，左滑或下滑随时取消</string>
     <string name="settings_change_wallpaper_summary">选择主屏幕或锁屏壁纸</string>
 
     <string name="settings_section_grid">应用网格</string>
+    <string name="settings_icon_pack">图标包</string>
+    <string name="settings_icon_pack_default">系统默认</string>
+    <string name="settings_icon_pack_empty_hint">暂未安装第三方图标包。安装任意兼容 ADW/Nova 标准的图标包应用后即可在此切换。</string>
     <string name="settings_grid_size">网格排列</string>
     <string name="settings_grid_5x4">5 × 4（Passport 经典）</string>
     <string name="settings_grid_4x4">4 × 4（大图标）</string>
@@ -154,4 +191,12 @@
     <string name="toast_cannot_launch">无法启动该应用</string>
     <string name="toast_app_hidden">已隐藏「%1$s」（可在桌面设置中恢复）</string>
     <string name="toast_layout_reset">桌面图标布局已重置</string>
+
+    <!-- Universal Search (Phase 5 + Rust Core) -->
+    <string name="universal_search_hint">搜索应用、联系人、Hub 消息、设置…</string>
+    <string name="universal_search_section_apps">应用</string>
+    <string name="universal_search_section_contacts">联系人</string>
+    <string name="universal_search_section_hub">BlackBerry Hub</string>
+    <string name="universal_search_section_settings">设置</string>
+    <string name="universal_search_empty">未找到与「%1$s」相关的结果</string>
 </resources>

@@ -21,6 +21,7 @@ import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import org.p26.bb10launcher.hub.HubPeekContentView
+import org.p26.bb10launcher.quickstep.BB10SystemUiBridge
 import org.p26.bb10launcher.ui.pager.BB10PageIndicatorView
 import kotlin.math.abs
 import kotlin.math.max
@@ -52,12 +53,14 @@ class BB10HomeFlowController(
     interface Host {
         fun isFlowGestureAllowed(): Boolean
         fun isIndicatorScrubbing(): Boolean
+        fun isSystemUiHandlingPeekDate(): Boolean
         fun getCurrentPage(): Int
         fun getViewportWidth(): Int
         fun getViewportHeight(): Int
         fun getBottomEdgeZoneHeightPx(): Int
         fun getFlowPagerView(): View
         fun getCurrentContentPageView(): View?
+        fun getTopScrimView(): View
         fun getBottomBarView(): View
         fun getBottomScrimView(): View
         fun getHubUnderlayView(): HubPeekContentView
@@ -67,6 +70,8 @@ class BB10HomeFlowController(
         fun onPrepareHubUnderlay()
         fun onCommitActiveFrames()
         fun onCommitHub()
+        fun onSyncBottomChrome() {}
+        fun ensureHomeInteractiveOnTouchDown() {}
     }
 
     private enum class Mode {
@@ -102,6 +107,8 @@ class BB10HomeFlowController(
     private var hubDrawerEngaged: Boolean = false
     private var hubDrawerPopped: Boolean = false
     private var everPoppedHub: Boolean = false
+    private var plateauAnchorSet: Boolean = false
+    private var plateauAnchorX: Float = 0f
     private var horizontalAnchorX: Float = 0f
     private var popAnchorX: Float = 0f
     private var popPeakX: Float = 0f
@@ -109,6 +116,8 @@ class BB10HomeFlowController(
     private var drawerEngageVp: Float = 0f
     private var hadReachedPeek: Boolean = false
     private var peekZoneEnteredMs: Long = 0L
+    private var hasShownSystemUiBlackDate: Boolean = false
+    private var peekDwellScheduled: Boolean = false
     private var lastAppliedBellAlpha: Float = 0f
     private var lastAppliedDateAlpha: Float = 0f
     private var hubExitProgress: Float = 0f      // 0..1 (when starting inside Hub)
@@ -127,39 +136,146 @@ class BB10HomeFlowController(
     private val clipRect = Rect()
     private val pagerClipRect = Rect()
 
+    private fun updatePeekStatusBar(
+        showBatteryPercent: Boolean,
+        showBlackDateHeader: Boolean,
+        lingerOnCancel: Boolean = false,
+        immediateClear: Boolean = false,
+    ) {
+        if (!immediateClear && !host.isSystemUiHandlingPeekDate()) {
+            return
+        }
+        BB10SystemUiBridge.updatePeekStatusBar(
+            showBatteryPercent = showBatteryPercent,
+            showBlackDateHeader = showBlackDateHeader,
+            lingerOnCancel = lingerOnCancel,
+            immediateClear = immediateClear,
+        )
+    }
+
+    private fun isHubHeaderRevealed(cX: Float): Boolean {
+        val w = host.getViewportWidth().toFloat().coerceAtLeast(1f)
+        return hubDrawerPopped || cX > w * HUB_HEADER_REVEAL_FRAC
+    }
+
+    private val peekDwellRunnable = Runnable {
+        peekDwellScheduled = false
+        if (mode == Mode.HOME_PEEK_FLOW &&
+            !isHubHeaderRevealed(curtainX) &&
+            verticalProgress >= PEEK_DWELL_VP_THRESHOLD
+        ) {
+            hasShownSystemUiBlackDate = true
+            updatePeekStatusBar(
+                showBatteryPercent = true,
+                showBlackDateHeader = true,
+            )
+            if (!host.isSystemUiHandlingPeekDate()) {
+                applyHomePeekVisuals(verticalProgress, curtainX)
+            }
+        } else if (mode == Mode.HUB_EXIT_UP && hubExitProgress >= PEEK_DWELL_VP_THRESHOLD) {
+            hasShownSystemUiBlackDate = true
+            updatePeekStatusBar(
+                showBatteryPercent = true,
+                showBlackDateHeader = true,
+            )
+        }
+    }
+
     private val fadePostCancelDateRunnable = Runnable {
         postCancelDateAnimator?.cancel()
-        postCancelDateAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+        val anim = ValueAnimator.ofFloat(1f, 0f).apply {
             duration = 320L
             interpolator = decelerate
-            addUpdateListener { anim ->
+            addUpdateListener { va ->
                 if (mode == Mode.IDLE) {
-                    val a = anim.animatedValue as Float
+                    val a = va.animatedValue as Float
                     host.getPeekOverlayView().updateVisuals(1f, 0f, 0f, 0f, a, 0f)
                 }
             }
-            start()
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (postCancelDateAnimator === animation) {
+                        postCancelDateAnimator = null
+                    }
+                }
+            })
+        }
+        postCancelDateAnimator = anim
+        anim.start()
+    }
+
+    private val settleWatchdogRunnable = Runnable {
+        if (mode == Mode.SETTLING) {
+            fastFinishSettling()
         }
     }
 
     val isHandlingGesture: Boolean
         get() = mode == Mode.HUB_EXIT_UP || mode == Mode.HOME_PEEK_FLOW || mode == Mode.SETTLING
 
+    val isSettling: Boolean
+        get() = mode == Mode.SETTLING
+
     val isTrackingEdge: Boolean
         get() = mode == Mode.TRACKING_EDGE
 
     val isManagingDock: Boolean
-        get() = dockHidden || dockAnimator != null
+        get() = ((mode == Mode.HOME_PEEK_FLOW || mode == Mode.SETTLING) && dockHidden) ||
+            dockAnimator != null
 
     fun isIndicatorScrubbingNow(): Boolean = host.isIndicatorScrubbing()
 
-    fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (mode == Mode.SETTLING) {
-            return true
+    fun fastFinishSettling() {
+        mainHandler.removeCallbacks(settleWatchdogRunnable)
+        val anim = settleAnimator
+        if (anim != null) {
+            try {
+                anim.end()
+            } catch (_: Exception) {
+            }
+            if (settleAnimator === anim) {
+                settleAnimator = null
+            }
         }
-        when (ev.actionMasked) {
+        val hubCleanup = pendingHubCommitCleanup
+        if (hubCleanup != null) {
+            mainHandler.removeCallbacks(hubCleanup)
+            pendingHubCommitCleanup = null
+            hubCleanup.run()
+        }
+        if (mode == Mode.SETTLING) {
+            mode = Mode.IDLE
+            restoreVisualsImmediately(keepDate = false)
+            host.setPagerUserInputEnabled(true)
+        }
+    }
+
+    private fun scheduleSettleWatchdog() {
+        mainHandler.removeCallbacks(settleWatchdogRunnable)
+        mainHandler.postDelayed(settleWatchdogRunnable, SETTLE_WATCHDOG_MS)
+    }
+
+    fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if (mode == Mode.SETTLING) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                // Snap any in-flight 145-190ms settle animation cleanly to its end state on a
+                // new touch-down so Home responds in 0ms instead of swallowing the user's tap/swipe.
+                fastFinishSettling()
+            } else if (settleAnimator == null && pendingHubCommitCleanup == null) {
+                cancelImmediately()
+            } else {
+                return true
+            }
+        }
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
-                resetTrackingOnly()
+                if (mode == Mode.HOME_PEEK_FLOW || mode == Mode.HUB_EXIT_UP) {
+                    cancelImmediately()
+                } else {
+                    resetTrackingOnly()
+                }
+                host.ensureHomeInteractiveOnTouchDown()
                 if (!host.isFlowGestureAllowed()) return false
                 val h = host.getViewportHeight()
                 if (h <= 0) return false
@@ -196,14 +312,14 @@ class BB10HomeFlowController(
                 val upDist = downY - y
 
                 // Only hand off to horizontal indicator scrub when motion is deliberately horizontal
-                if (abs(dx) > touchSlop * 1.25f && abs(dx) > abs(upDist) * 1.45f) {
+                if (abs(dx) > touchSlop * 1.25f && abs(dx) > abs(upDist) * 1.65f) {
                     resetTrackingOnly()
                     return false
                 }
 
                 // Natural upward drag (including gentle thumb diagonals from center indicator)
                 // cleanly engages BB10 Flow
-                if (upDist > touchSlop * 0.80f && upDist >= abs(dx) * 0.85f) {
+                if (upDist > touchSlop * 0.75f && upDist >= abs(dx) * 0.65f) {
                     beginActiveFlow(x, y)
                     return true
                 }
@@ -228,15 +344,38 @@ class BB10HomeFlowController(
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 val idx = ev.findPointerIndex(activePointerId)
-                if (idx < 0) return true
+                if (idx < 0) {
+                    if (ev.pointerCount > 0) {
+                        val fallbackX = ev.getX(0)
+                        val fallbackY = ev.getY(0)
+                        downX += (fallbackX - lastX)
+                        downY += (fallbackY - lastY)
+                        if (plateauAnchorSet) {
+                            plateauAnchorX += (fallbackX - lastX)
+                        }
+                        if (hubDrawerEngaged) {
+                            horizontalAnchorX += (fallbackX - lastX)
+                            popAnchorX += (fallbackX - lastX)
+                            popPeakX += (fallbackX - lastX)
+                        }
+                        lastX = fallbackX
+                        lastY = fallbackY
+                        activePointerId = ev.getPointerId(0)
+                    } else {
+                        finishGesture(cancelled = true, vx = 0f, vy = 0f)
+                    }
+                    return true
+                }
                 val x = ev.getX(idx)
                 val y = ev.getY(idx)
+                val stepDx = x - lastX
+                val stepDyUp = lastY - y
                 lastX = x
                 lastY = y
                 if (mode == Mode.HUB_EXIT_UP) {
                     updateHubExitDrag(downY - y)
                 } else {
-                    updateHomePeekDrag(x, downY - y)
+                    updateHomePeekDrag(x, downY - y, stepDx, stepDyUp)
                 }
                 return true
             }
@@ -249,6 +388,9 @@ class BB10HomeFlowController(
                         val newY = ev.getY(newIndex)
                         downX += (newX - lastX)
                         downY += (newY - lastY)
+                        if (plateauAnchorSet) {
+                            plateauAnchorX += (newX - lastX)
+                        }
                         if (hubDrawerEngaged) {
                             horizontalAnchorX += (newX - lastX)
                             popAnchorX += (newX - lastX)
@@ -262,6 +404,15 @@ class BB10HomeFlowController(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val idx = ev.findPointerIndex(activePointerId)
+                if (idx >= 0) {
+                    lastX = ev.getX(idx)
+                    lastY = ev.getY(idx)
+                    val upDist = (downY - lastY).coerceAtLeast(0f)
+                    if (upDist > peakUpDist) {
+                        peakUpDist = upDist
+                    }
+                }
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vx = velocityTracker?.getXVelocity(activePointerId) ?: 0f
                 val vy = velocityTracker?.getYVelocity(activePointerId) ?: 0f
@@ -277,7 +428,11 @@ class BB10HomeFlowController(
     }
 
     fun cancelImmediately() {
+        val ownsPeekState =
+            isHandlingGesture || hasShownSystemUiBlackDate || peekDwellScheduled
         mainHandler.removeCallbacks(fadePostCancelDateRunnable)
+        mainHandler.removeCallbacks(settleWatchdogRunnable)
+        cancelPeekDwellTimer()
         clearPendingHubCommitCleanup()
         popAnimator?.cancel()
         popAnimator = null
@@ -287,33 +442,51 @@ class BB10HomeFlowController(
         settleAnimator = null
         postCancelDateAnimator?.cancel()
         postCancelDateAnimator = null
-        if (mode != Mode.IDLE) {
-            restoreVisualsImmediately(keepDate = false)
-            host.setPagerUserInputEnabled(true)
-            mode = Mode.IDLE
-        } else {
-            host.getPeekOverlayView().updateVisuals(1f, 0f, 0f, 0f, 0f, 0f)
+        hasShownSystemUiBlackDate = false
+        if (ownsPeekState) {
+            updatePeekStatusBar(
+                showBatteryPercent = false,
+                showBlackDateHeader = false,
+                lingerOnCancel = false,
+                immediateClear = true,
+            )
         }
+        mode = Mode.IDLE
+        restoreVisualsImmediately(keepDate = false)
+        host.setPagerUserInputEnabled(true)
         recycleVelocityTracker()
         activePointerId = MotionEvent.INVALID_POINTER_ID
     }
 
+    private fun cancelPeekDwellTimer() {
+        if (peekDwellScheduled) {
+            mainHandler.removeCallbacks(peekDwellRunnable)
+            peekDwellScheduled = false
+        }
+    }
+
     private fun clearPendingHubCommitCleanup() {
         pendingHubCommitCleanup?.let {
-            host.getFlowPagerView().removeCallbacks(it)
+            mainHandler.removeCallbacks(it)
         }
         pendingHubCommitCleanup = null
     }
 
     private fun beginActiveFlow(x: Float, y: Float) {
         mainHandler.removeCallbacks(fadePostCancelDateRunnable)
+        mainHandler.removeCallbacks(settleWatchdogRunnable)
+        cancelPeekDwellTimer()
         clearPendingHubCommitCleanup()
         postCancelDateAnimator?.cancel()
+        postCancelDateAnimator = null
         popAnimator?.cancel()
         popAnimator = null
         settleAnimator?.cancel()
+        settleAnimator = null
 
         host.onFlowGestureStarted()
+        // Re-read current page after onFlowGestureStarted() snaps any in-flight fake-drag scrub
+        startPage = host.getCurrentPage()
         host.setPagerUserInputEnabled(false)
         lastX = x
         lastY = y
@@ -323,14 +496,22 @@ class BB10HomeFlowController(
         hubDrawerEngaged = false
         hubDrawerPopped = false
         everPoppedHub = false
+        plateauAnchorSet = false
+        plateauAnchorX = x
         popOffsetPx = 0f
         hadReachedPeek = false
         peekZoneEnteredMs = 0L
+        hasShownSystemUiBlackDate = false
         lastAppliedBellAlpha = 0f
         lastAppliedDateAlpha = 0f
         hubExitProgress = 0f
         peakUpDist = max(0f, downY - y)
 
+        // Stage 1: flip StatusBar battery icon to percentage on the first Home Peek frame
+        updatePeekStatusBar(
+            showBatteryPercent = true,
+            showBlackDateHeader = false,
+        )
         if (startPage == BB10PageIndicatorView.PAGE_HUB) {
             mode = Mode.HUB_EXIT_UP
             updateHubExitDrag(peakUpDist)
@@ -340,7 +521,7 @@ class BB10HomeFlowController(
             host.onPrepareHubUnderlay()
             // Autonomous triggered downward slide-out animation for bottom dock (NOT finger-Y scrubbed)
             setDockHidden(hidden = true, animate = true)
-            updateHomePeekDrag(x, peakUpDist)
+            updateHomePeekDrag(x, peakUpDist, 0f, peakUpDist)
         }
     }
 
@@ -359,21 +540,33 @@ class BB10HomeFlowController(
         // Sync current frame immediately so any prior visibility/alpha change (e.g. page switch)
         // never flashes 1 frame at alpha=1 before the first ValueAnimator tick.
         applyDockAnimProgress(start)
-        dockAnimator = ValueAnimator.ofFloat(start, target).apply {
+        val anim = ValueAnimator.ofFloat(start, target).apply {
             duration = if (hidden) DOCK_HIDE_ANIM_MS else DOCK_SHOW_ANIM_MS
             interpolator = decelerate
-            addUpdateListener { anim ->
-                applyDockAnimProgress(anim.animatedValue as Float)
+            addUpdateListener { va ->
+                applyDockAnimProgress(va.animatedValue as Float)
             }
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: Animator) {
                     if (dockAnimator === animation) {
                         dockAnimator = null
                     }
+                    if (!cancelled) {
+                        applyDockAnimProgress(target)
+                        if (!dockHidden && mode == Mode.IDLE) {
+                            host.onSyncBottomChrome()
+                        }
+                    }
                 }
             })
-            start()
         }
+        dockAnimator = anim
+        anim.start()
     }
 
     private fun applyDockAnimProgress(progress: Float) {
@@ -396,15 +589,34 @@ class BB10HomeFlowController(
 
     private fun updateHubExitDrag(upDist: Float) {
         val h = host.getViewportHeight().toFloat().coerceAtLeast(1f)
-        hubExitProgress = (upDist / (h * 0.34f)).coerceIn(0f, 1f)
-        val pager = host.getFlowPagerView()
-        pager.pivotX = pager.width * 0.5f
-        pager.pivotY = pager.height * 0.5f
-        val scale = lerp(1f, 0.93f, hubExitProgress)
-        pager.scaleX = scale
-        pager.scaleY = scale
-        pager.translationY = -hubExitProgress * 22f * d
-        pager.alpha = lerp(1f, 0.84f, hubExitProgress)
+        val clampedUp = upDist.coerceAtLeast(0f)
+        if (clampedUp > peakUpDist) {
+            peakUpDist = clampedUp
+        }
+        hubExitProgress = (clampedUp / (h * 0.34f)).coerceIn(0f, 1f)
+        val nowMs = SystemClock.uptimeMillis()
+        if (hubExitProgress >= PEEK_DWELL_VP_THRESHOLD) {
+            if (peekZoneEnteredMs == 0L) {
+                peekZoneEnteredMs = nowMs
+            }
+            val elapsedMs = nowMs - peekZoneEnteredMs
+            if (elapsedMs >= PEEK_DATE_DWELL_MS) {
+                cancelPeekDwellTimer()
+                hasShownSystemUiBlackDate = true
+                updatePeekStatusBar(
+                    showBatteryPercent = true,
+                    showBlackDateHeader = true,
+                )
+            } else if (!hasShownSystemUiBlackDate && !peekDwellScheduled) {
+                peekDwellScheduled = true
+                mainHandler.postDelayed(peekDwellRunnable, PEEK_DATE_DWELL_MS - elapsedMs)
+            }
+        } else {
+            peekZoneEnteredMs = 0L
+            cancelPeekDwellTimer()
+        }
+        // Native BB10 OS 10.3: BlackBerry Hub is the stationary base layer and has NO scale,
+        // vertical lift, or alpha shrink effect on bottom-bezel swipe-up.
     }
 
     private fun computeStickyCurtainX(x: Float, w: Float): Float {
@@ -427,13 +639,13 @@ class BB10HomeFlowController(
     private fun animatePopOffset(fromOffset: Float, durationMs: Long, useOvershoot: Boolean) {
         popAnimator?.cancel()
         popOffsetPx = fromOffset
-        popAnimator = ValueAnimator.ofFloat(fromOffset, 0f).apply {
+        val anim = ValueAnimator.ofFloat(fromOffset, 0f).apply {
             duration = durationMs
             interpolator = if (useOvershoot) popOvershoot else decelerate
-            addUpdateListener { anim ->
+            addUpdateListener { va ->
                 if (mode != Mode.HOME_PEEK_FLOW) return@addUpdateListener
                 val w = host.getViewportWidth().toFloat().coerceAtLeast(1f)
-                popOffsetPx = anim.animatedValue as Float
+                popOffsetPx = va.animatedValue as Float
                 val target = computeCurrentDrawerTargetX(lastX, w)
                 curtainX = (target + popOffsetPx).coerceIn(0f, w * 0.94f)
                 maxCurtainFraction = max(maxCurtainFraction, curtainX / w)
@@ -447,11 +659,17 @@ class BB10HomeFlowController(
                     }
                 }
             })
-            start()
         }
+        popAnimator = anim
+        anim.start()
     }
 
-    private fun updateHomePeekDrag(x: Float, rawUpDist: Float) {
+    private fun updateHomePeekDrag(
+        x: Float,
+        rawUpDist: Float,
+        stepDx: Float = 0f,
+        stepDyUp: Float = 0f,
+    ) {
         val w = host.getViewportWidth().toFloat().coerceAtLeast(1f)
         val h = host.getViewportHeight().toFloat().coerceAtLeast(1f)
         val upDist = rawUpDist.coerceAtLeast(0f)
@@ -466,11 +684,25 @@ class BB10HomeFlowController(
                 host.getFlowPagerView().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             }
 
+            // Track a plateau X anchor that advances while still sweeping strongly upward, so
+            // natural diagonal thumb drift during a bottom swipe-up to Active Frames never trips
+            // the horizontal Hub Drawer; deliberate rightward motion after leveling off still opens Hub.
+            if (verticalProgress >= 0.45f) {
+                if (!plateauAnchorSet ||
+                    x < plateauAnchorX ||
+                    (stepDyUp > 0f && stepDyUp > abs(stepDx) * 1.15f)
+                ) {
+                    plateauAnchorSet = true
+                    plateauAnchorX = x
+                }
+            } else {
+                plateauAnchorSet = false
+            }
+
             // Engage Stage 2 sticky Hub Drawer once lifted enough and dragging deliberately right
-            // (guard against natural slight rightward thumb wobble while holding vertical Peek)
-            val dxFromDown = x - downX
-            val rightEngageThreshold = max(touchSlop * 2.4f, 24f * d)
-            if (verticalProgress >= 0.45f && dxFromDown > rightEngageThreshold) {
+            val dxFromPlateau = if (plateauAnchorSet) x - plateauAnchorX else 0f
+            val rightEngageThreshold = max(touchSlop * 2.5f, 26f * d)
+            if (verticalProgress >= 0.45f && plateauAnchorSet && dxFromPlateau > rightEngageThreshold) {
                 hubDrawerEngaged = true
                 hubDrawerPopped = false
                 horizontalAnchorX = x
@@ -501,6 +733,8 @@ class BB10HomeFlowController(
                 } else if (x < horizontalAnchorX - touchSlop && curtainX <= 4f * d) {
                     // Pulled back cleanly out of sticky peek into pure vertical Peek
                     hubDrawerEngaged = false
+                    plateauAnchorSet = true
+                    plateauAnchorX = x
                     popAnimator?.cancel()
                     popAnimator = null
                     popOffsetPx = 0f
@@ -580,6 +814,7 @@ class BB10HomeFlowController(
         //    (Active Frames at local x < 0) NEVER bleed on top of the revealed Hub underlay!
         val pager = host.getFlowPagerView()
         pager.translationX = cX
+        host.getTopScrimView().translationX = cX
         if (cX > 0.5f) {
             pagerClipRect.set(0, 0, w.roundToInt(), h)
             pager.clipBounds = pagerClipRect
@@ -616,22 +851,56 @@ class BB10HomeFlowController(
         } else {
             0f
         }
-        val solidDateBarAlpha = if (forceDateAlpha != null) {
-            0f
-        } else {
-            (revealFrac / 0.10f).coerceIn(0f, 1f)
-        }
+        val hubLaterallyRevealed = isHubHeaderRevealed(cX)
         val nowMs = SystemClock.uptimeMillis()
-        if (vProgress >= 0.58f) {
+        if (hubLaterallyRevealed) {
+            // Lateral Hub Peek exposes BlackBerry Hub's own #F0F0F0 title bar inside [0..cX];
+            // keep SystemUI's 2-row black date header retracted so it never covers the Hub header!
+            peekZoneEnteredMs = 0L
+            cancelPeekDwellTimer()
+            if (hasShownSystemUiBlackDate) {
+                hasShownSystemUiBlackDate = false
+            }
+            if (mode == Mode.HOME_PEEK_FLOW) {
+                updatePeekStatusBar(
+                    showBatteryPercent = true,
+                    showBlackDateHeader = false,
+                )
+            }
+        } else if (mode == Mode.HOME_PEEK_FLOW) {
+            if (vProgress >= PEEK_DWELL_VP_THRESHOLD) {
+                if (peekZoneEnteredMs == 0L) {
+                    peekZoneEnteredMs = nowMs
+                }
+                val elapsedMs = nowMs - peekZoneEnteredMs
+                if (elapsedMs < PEEK_DATE_DWELL_MS && !hasShownSystemUiBlackDate && !peekDwellScheduled) {
+                    peekDwellScheduled = true
+                    mainHandler.postDelayed(peekDwellRunnable, PEEK_DATE_DWELL_MS - elapsedMs)
+                }
+            } else {
+                peekZoneEnteredMs = 0L
+                cancelPeekDwellTimer()
+            }
+        } else if (vProgress >= PEEK_DWELL_VP_THRESHOLD) {
             if (peekZoneEnteredMs == 0L) {
                 peekZoneEnteredMs = nowMs
             }
-        } else if (cX <= 1f) {
+        } else {
             peekZoneEnteredMs = 0L
         }
-        val dwellReady = peekZoneEnteredMs > 0L && (nowMs - peekZoneEnteredMs) >= PEEK_DATE_DWELL_MS
+        val dwellReady = !hubLaterallyRevealed &&
+            peekZoneEnteredMs > 0L &&
+            (nowMs - peekZoneEnteredMs) >= PEEK_DATE_DWELL_MS
+        if (mode == Mode.HOME_PEEK_FLOW && dwellReady) {
+            cancelPeekDwellTimer()
+            hasShownSystemUiBlackDate = true
+            updatePeekStatusBar(
+                showBatteryPercent = true,
+                showBlackDateHeader = true,
+            )
+        }
         val verticalDateAlpha = if (dwellReady) ((vProgress - 0.55f) / 0.35f).coerceIn(0f, 1f) else 0f
-        val dateAlpha = forceDateAlpha ?: max(verticalDateAlpha, solidDateBarAlpha)
+        val dateAlpha = if (hubLaterallyRevealed) 0f else (forceDateAlpha ?: verticalDateAlpha)
         lastAppliedBellAlpha = bellAlpha
         lastAppliedDateAlpha = dateAlpha
         host.getPeekOverlayView().updateVisuals(
@@ -640,7 +909,7 @@ class BB10HomeFlowController(
             curtainX = cX,
             rightScrimAlpha = rightScrimAlpha,
             dateAlpha = dateAlpha,
-            solidDateBarAlpha = solidDateBarAlpha,
+            solidDateBarAlpha = 0f,
             shadowStrengthScale = 1f,
         )
     }
@@ -656,7 +925,7 @@ class BB10HomeFlowController(
             val h = host.getViewportHeight().toFloat().coerceAtLeast(1f)
             val upDist = (downY - lastY).coerceAtLeast(0f)
             val commitExit = !cancelled && (vy < -upwardCommitFlingVelocity || upDist >= h * 0.16f)
-            settleHubExit(commitExit)
+            settleHubExit(commitExit, cancelled)
             return
         }
 
@@ -671,7 +940,7 @@ class BB10HomeFlowController(
         }
 
         if (cancelled) {
-            animateHomeCancel(showPostCancelDate = false)
+            animateHomeCancel(showPostCancelDate = false, immediateClearStatusBar = true)
             return
         }
 
@@ -684,77 +953,89 @@ class BB10HomeFlowController(
             return
         }
 
+        val pulledDownSignificantly = (peakUpDist - upDist) > 36f * d || vy > 480f * d
+        val isUpwardFling = vy < -upwardCommitFlingVelocity &&
+            upDist >= h * 0.08f &&
+            !pulledDownSignificantly
+        val isStationaryPeekHold = hasShownSystemUiBlackDate && !isUpwardFling && upDist < h * 0.46f
+        val crossedCommitHeight =
+            upDist >= h * 0.24f && !pulledDownSignificantly && !isStationaryPeekHold
+
         // Branch 2: Deep Hub peek pulled back left OR light sticky Hub peek released -> cancel back
-        if (everPoppedHub || hubDrawerEngaged) {
+        // (allow a clear upward fling from App Grid that barely grazed sticky reveal < 4% W to enter HOME)
+        val allowUpwardGrazedCommit = !everPoppedHub &&
+            maxCurtainFraction < 0.04f &&
+            isUpwardFling &&
+            startPage >= BB10PageIndicatorView.PAGE_FIRST_GRID
+        if (everPoppedHub || (hubDrawerEngaged && !allowUpwardGrazedCommit)) {
             animateHomeCancel(showPostCancelDate = true)
             return
         }
 
-        // Branch 3: Pulled back down (cancel Peek) -> stay on originating page & briefly show date
-        val pulledDownSignificantly = (peakUpDist - upDist) > 28f * d || vy > 220f * d
-        val isUpwardFling = vy < -upwardCommitFlingVelocity &&
-            upDist >= h * 0.12f &&
-            !pulledDownSignificantly
-        val crossedCommitHeight = upDist >= h * 0.36f && !pulledDownSignificantly
-
+        // Branch 3 / 4: Straight upward flick / lift from App Grid -> Active Frames; otherwise cancel
         if (startPage >= BB10PageIndicatorView.PAGE_FIRST_GRID && (isUpwardFling || crossedCommitHeight)) {
             // Branch 4: Fast upward flick / high lift from App Grid -> directly to Active Frames
             animateCommitActiveFrames()
         } else {
-            animateHomeCancel(showPostCancelDate = hadReachedPeek && lastAppliedDateAlpha > 0.15f)
+            animateHomeCancel(
+                showPostCancelDate = hadReachedPeek &&
+                    (lastAppliedDateAlpha > 0.15f || hasShownSystemUiBlackDate),
+            )
         }
     }
 
-    private fun settleHubExit(commit: Boolean) {
-        mode = Mode.SETTLING
-        val startProgress = hubExitProgress
-        val pager = host.getFlowPagerView()
+    private fun settleHubExit(
+        commit: Boolean,
+        gestureCancelled: Boolean = false,
+    ) {
+        cancelPeekDwellTimer()
+        val hadBlackDate = hasShownSystemUiBlackDate
+        hasShownSystemUiBlackDate = false
+        peekZoneEnteredMs = 0L
+        updatePeekStatusBar(
+            showBatteryPercent = false,
+            showBlackDateHeader = false,
+            lingerOnCancel = if (gestureCancelled) false else hadBlackDate,
+            immediateClear = gestureCancelled,
+        )
         settleAnimator?.cancel()
-        settleAnimator = ValueAnimator.ofFloat(startProgress, 0f).apply {
-            duration = if (commit) 120L else 170L
-            interpolator = decelerate
-            addUpdateListener { anim ->
-                val p = anim.animatedValue as Float
-                val scale = lerp(1f, 0.93f, p)
-                pager.scaleX = scale
-                pager.scaleY = scale
-                pager.translationY = -p * 22f * d
-                pager.alpha = lerp(1f, 0.84f, p)
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
-                }
-                override fun onAnimationEnd(animation: Animator) {
-                    settleAnimator = null
-                    if (cancelled) return
-                    pager.scaleX = 1f
-                    pager.scaleY = 1f
-                    pager.translationY = 0f
-                    pager.alpha = 1f
-                    host.setPagerUserInputEnabled(true)
-                    mode = Mode.IDLE
-                    if (commit) {
-                        host.onCommitActiveFrames()
-                    }
-                }
-            })
-            start()
+        settleAnimator = null
+        dockAnimator?.cancel()
+        dockAnimator = null
+        dockHidden = false
+        dockAnimProgress = 0f
+        hubExitProgress = 0f
+        host.getBottomBarView().translationY = 0f
+        host.getBottomScrimView().translationY = 0f
+        host.setPagerUserInputEnabled(true)
+        mode = Mode.IDLE
+        host.onSyncBottomChrome()
+        if (commit) {
+            host.onCommitActiveFrames()
         }
     }
 
     private fun animateCommitHub() {
+        cancelPeekDwellTimer()
+        hasShownSystemUiBlackDate = false
         mode = Mode.SETTLING
+        scheduleSettleWatchdog()
+        updatePeekStatusBar(
+            showBatteryPercent = false,
+            showBlackDateHeader = false,
+            lingerOnCancel = false,
+            immediateClear = false,
+        )
         val w = host.getViewportWidth().toFloat().coerceAtLeast(1f)
         val startCx = curtainX
         val startVp = verticalProgress
         settleAnimator?.cancel()
-        settleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        settleAnimator = null
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 190L
             interpolator = decelerate
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
+            addUpdateListener { va ->
+                val t = va.animatedValue as Float
                 applyHomePeekVisuals(startVp, lerp(startCx, w, t))
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -763,23 +1044,35 @@ class BB10HomeFlowController(
                     cancelled = true
                 }
                 override fun onAnimationEnd(animation: Animator) {
-                    settleAnimator = null
-                    if (cancelled) return
+                    if (settleAnimator === animation) {
+                        settleAnimator = null
+                    }
+                    if (cancelled) {
+                        if (mode == Mode.SETTLING && settleAnimator == null && pendingHubCommitCleanup == null) {
+                            mainHandler.removeCallbacks(settleWatchdogRunnable)
+                            mode = Mode.IDLE
+                            restoreVisualsImmediately(keepDate = false)
+                            host.setPagerUserInputEnabled(true)
+                        }
+                        return
+                    }
                     // Switch real ViewPager2 to Hub first, then clear underlay on next frame
                     host.onCommitHub()
                     clearPendingHubCommitCleanup()
                     val cleanup = Runnable {
                         pendingHubCommitCleanup = null
+                        mainHandler.removeCallbacks(settleWatchdogRunnable)
+                        mode = Mode.IDLE
                         restoreVisualsImmediately(keepDate = false)
                         host.setPagerUserInputEnabled(true)
-                        mode = Mode.IDLE
                     }
                     pendingHubCommitCleanup = cleanup
-                    host.getFlowPagerView().post(cleanup)
+                    mainHandler.post(cleanup)
                 }
             })
-            start()
         }
+        settleAnimator = anim
+        anim.start()
     }
 
     /**
@@ -790,7 +1083,17 @@ class BB10HomeFlowController(
      * back off the left edge, and smoothly sliding the bottom dock back up (`180ms`).
      */
     private fun animateCommitActiveFrames() {
+        cancelPeekDwellTimer()
+        val hadBlackDate = hasShownSystemUiBlackDate
+        hasShownSystemUiBlackDate = false
         mode = Mode.SETTLING
+        scheduleSettleWatchdog()
+        updatePeekStatusBar(
+            showBatteryPercent = false,
+            showBlackDateHeader = false,
+            lingerOnCancel = hadBlackDate,
+            immediateClear = false,
+        )
         val pager = host.getFlowPagerView()
         val contentView = peekTargetPageView ?: host.getCurrentContentPageView()
         val startScale = contentView?.scaleX ?: lerp(1f, 0.68f, verticalProgress)
@@ -809,11 +1112,12 @@ class BB10HomeFlowController(
         setDockHidden(hidden = false, animate = true)
 
         settleAnimator?.cancel()
-        settleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        settleAnimator = null
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = COMMIT_AF_SCALE_MS
             interpolator = decelerate
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
+            addUpdateListener { va ->
+                val t = va.animatedValue as Float
                 val curScale = lerp(startScale, 1f, t)
                 pager.scaleX = curScale
                 pager.scaleY = curScale
@@ -833,8 +1137,18 @@ class BB10HomeFlowController(
                     cancelled = true
                 }
                 override fun onAnimationEnd(animation: Animator) {
-                    settleAnimator = null
-                    if (cancelled) return
+                    if (settleAnimator === animation) {
+                        settleAnimator = null
+                    }
+                    mainHandler.removeCallbacks(settleWatchdogRunnable)
+                    if (cancelled) {
+                        if (mode == Mode.SETTLING && settleAnimator == null && pendingHubCommitCleanup == null) {
+                            mode = Mode.IDLE
+                            restoreVisualsImmediately(keepDate = false)
+                            host.setPagerUserInputEnabled(true)
+                        }
+                        return
+                    }
                     pager.scaleX = 1f
                     pager.scaleY = 1f
                     host.getPeekOverlayView().updateVisuals(
@@ -848,13 +1162,18 @@ class BB10HomeFlowController(
                     )
                     host.setPagerUserInputEnabled(true)
                     mode = Mode.IDLE
+                    if (dockAnimator == null) {
+                        host.onSyncBottomChrome()
+                    }
                 }
             })
-            start()
         }
+        settleAnimator = anim
+        anim.start()
     }
 
     private fun clearFlowLayersForCommit() {
+        cancelPeekDwellTimer()
         popAnimator?.cancel()
         popAnimator = null
         popOffsetPx = 0f
@@ -866,6 +1185,7 @@ class BB10HomeFlowController(
         pager.scaleX = 1f
         pager.scaleY = 1f
         pager.alpha = 1f
+        host.getTopScrimView().translationX = 0f
 
         peekTargetPageView?.let { v ->
             v.scaleX = 1f
@@ -898,29 +1218,45 @@ class BB10HomeFlowController(
         everPoppedHub = false
         hadReachedPeek = false
         peekZoneEnteredMs = 0L
+        hasShownSystemUiBlackDate = false
         lastAppliedBellAlpha = 0f
         lastAppliedDateAlpha = 0f
         hubExitProgress = 0f
     }
 
-    private fun animateHomeCancel(showPostCancelDate: Boolean) {
+    private fun animateHomeCancel(
+        showPostCancelDate: Boolean,
+        immediateClearStatusBar: Boolean = false,
+    ) {
+        cancelPeekDwellTimer()
+        val hadBlackDate = hasShownSystemUiBlackDate
+        hasShownSystemUiBlackDate = false
         mode = Mode.SETTLING
+        scheduleSettleWatchdog()
+        updatePeekStatusBar(
+            showBatteryPercent = false,
+            showBlackDateHeader = false,
+            lingerOnCancel = if (immediateClearStatusBar) false else hadBlackDate,
+            immediateClear = immediateClearStatusBar,
+        )
+        val useLegacyOverlayDate = showPostCancelDate && !host.isSystemUiHandlingPeekDate()
         val startVp = verticalProgress
         val startCx = curtainX
         settleAnimator?.cancel()
+        settleAnimator = null
         // Trigger smooth autonomous slide-up recovery animation for bottom dock on finger release
         setDockHidden(hidden = false, animate = true)
-        settleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 180L
             interpolator = decelerate
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
+            addUpdateListener { va ->
+                val t = va.animatedValue as Float
                 val curVp = lerp(startVp, 0f, t)
                 val curCx = lerp(startCx, 0f, t)
                 applyHomePeekVisuals(
                     vProgress = curVp,
                     cX = curCx,
-                    forceDateAlpha = if (showPostCancelDate) 1f else null,
+                    forceDateAlpha = if (useLegacyOverlayDate) 1f else null,
                 )
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -929,27 +1265,41 @@ class BB10HomeFlowController(
                     cancelled = true
                 }
                 override fun onAnimationEnd(animation: Animator) {
-                    settleAnimator = null
-                    if (cancelled) return
-                    restoreVisualsImmediately(keepDate = showPostCancelDate)
-                    host.setPagerUserInputEnabled(true)
+                    if (settleAnimator === animation) {
+                        settleAnimator = null
+                    }
+                    mainHandler.removeCallbacks(settleWatchdogRunnable)
+                    if (cancelled) {
+                        if (mode == Mode.SETTLING && settleAnimator == null && pendingHubCommitCleanup == null) {
+                            mode = Mode.IDLE
+                            restoreVisualsImmediately(keepDate = false)
+                            host.setPagerUserInputEnabled(true)
+                        }
+                        return
+                    }
                     mode = Mode.IDLE
-                    if (showPostCancelDate) {
+                    restoreVisualsImmediately(keepDate = useLegacyOverlayDate)
+                    host.setPagerUserInputEnabled(true)
+                    if (useLegacyOverlayDate) {
                         mainHandler.removeCallbacks(fadePostCancelDateRunnable)
                         mainHandler.postDelayed(fadePostCancelDateRunnable, POST_CANCEL_DATE_HOLD_MS)
                     }
                 }
             })
-            start()
         }
+        settleAnimator = anim
+        anim.start()
     }
 
     private fun restoreVisualsImmediately(keepDate: Boolean) {
+        cancelPeekDwellTimer()
         popAnimator?.cancel()
         popAnimator = null
         popOffsetPx = 0f
         dockAnimator?.cancel()
         dockAnimator = null
+        dockHidden = false
+        dockAnimProgress = 0f
 
         val pager = host.getFlowPagerView()
         pager.clipBounds = null
@@ -968,18 +1318,23 @@ class BB10HomeFlowController(
         peekTargetPageView = null
 
         val isOnHub = host.getCurrentPage() == BB10PageIndicatorView.PAGE_HUB
+        val topScrim = host.getTopScrimView()
+        topScrim.translationX = if (isOnHub) host.getViewportWidth().toFloat() else 0f
+        topScrim.visibility = if (isOnHub) View.INVISIBLE else View.VISIBLE
         val bottomBar = host.getBottomBarView()
         val bottomScrim = host.getBottomScrimView()
-        dockHidden = isOnHub
-        dockAnimProgress = if (isOnHub) 1f else 0f
         bottomBar.translationY = 0f
+        bottomBar.scaleX = 1f
+        bottomBar.scaleY = 1f
+        // Keep alpha = 1f even on Hub (visibility = INVISIBLE handles hiding on Hub) so that
+        // leaving Hub via horizontal swipe, Home intent, or Hub exit immediately peels the
+        // bottom bar back in at full opacity with dockHidden = false!
+        bottomBar.alpha = 1f
+        bottomBar.visibility = if (isOnHub) View.INVISIBLE else View.VISIBLE
+
         bottomScrim.translationY = 0f
-        if (!isOnHub) {
-            bottomBar.alpha = 1f
-            bottomBar.visibility = View.VISIBLE
-            bottomScrim.alpha = 1f
-            bottomScrim.visibility = View.VISIBLE
-        }
+        bottomScrim.alpha = 1f
+        bottomScrim.visibility = if (isOnHub) View.INVISIBLE else View.VISIBLE
 
         val hubUnderlay = host.getHubUnderlayView()
         hubUnderlay.clipBounds = null
@@ -993,6 +1348,7 @@ class BB10HomeFlowController(
             rightScrimAlpha = 0f,
             dateAlpha = if (keepDate) 1f else 0f,
             solidDateBarAlpha = 0f,
+            shadowStrengthScale = 0f,
         )
 
         verticalProgress = 0f
@@ -1002,7 +1358,13 @@ class BB10HomeFlowController(
         hubDrawerPopped = false
         everPoppedHub = false
         hadReachedPeek = false
+        peekZoneEnteredMs = 0L
+        hasShownSystemUiBlackDate = false
+        lastAppliedBellAlpha = 0f
+        lastAppliedDateAlpha = if (keepDate) 1f else 0f
         hubExitProgress = 0f
+
+        host.onSyncBottomChrome()
     }
 
     private fun resetTrackingOnly() {
@@ -1024,9 +1386,12 @@ class BB10HomeFlowController(
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     companion object {
-        private const val POST_CANCEL_DATE_HOLD_MS = 1400L
-        private const val PEEK_DATE_DWELL_MS = 130L
+        private const val POST_CANCEL_DATE_HOLD_MS = 600L
+        private const val PEEK_DATE_DWELL_MS = 240L
+        private const val PEEK_DWELL_VP_THRESHOLD = 0.45f
+        private const val HUB_HEADER_REVEAL_FRAC = 0.08f
         private const val COMMIT_AF_SCALE_MS = 145L
+        private const val SETTLE_WATCHDOG_MS = 350L
         private const val DOCK_HIDE_ANIM_MS = 185L
         private const val DOCK_SHOW_ANIM_MS = 180L
         private const val POP_THRESHOLD_FRAC = 0.24f

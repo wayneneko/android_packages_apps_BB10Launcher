@@ -19,7 +19,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
-import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
 import kotlin.math.abs
 import kotlin.math.min
@@ -38,7 +37,7 @@ import kotlin.math.roundToInt
  * - **Indicator Glyphs (Idle & Scrubbing)**:
  *   - Inactive App Grid pages: compact solid crisp white dots (`~2.8dp`).
  *   - Active App Grid page: larger hollow white ring (`~4.8dp` stroke) in BOTH idle and scrubbing.
- *   - Slot 0 (Hub): crisp white envelope (+ red unread dot if unread); Slot 1 (Active Frames):
+ *   - Slot 0 (Hub): crisp white envelope (no notification badge); Slot 1 (Active Frames):
  *     crisp white pentagonal BB10 house.
  * - **Press-and-Hold (~260ms) or Horizontal Drag Inside Cluster (Scrub Mode)**:
  *   - Notifies [onScrubStateChanged] so [BottomBarView] fades out Phone/Camera and reveals the
@@ -61,7 +60,6 @@ class BB10PageIndicatorView @JvmOverloads constructor(
     private var totalPages: Int = 3
     private var currentPage: Int = PAGE_ACTIVE_FRAMES
     private var scrollPosition: Float = PAGE_ACTIVE_FRAMES.toFloat()
-    private var hubHasUnread: Boolean = false
 
     private val d = resources.displayMetrics.density
     private val stripHeightPx = resources.getDimensionPixelSize(R.dimen.bb10_bottom_bar_height).toFloat()
@@ -99,6 +97,13 @@ class BB10PageIndicatorView @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
 
+    // Crisp anti-aliased downward drop shadow without SkMaskFilter::MakeBlur so continuous
+    // per-frame indicator morphing during horizontal swipes allocates zero GPU scratch FBOs.
+    private val glyphDropShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x58000000
+        style = Paint.Style.FILL
+    }
+
     private val activeDotNumberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xD816181D.toInt()
         textSize = 9.6f * d
@@ -124,11 +129,6 @@ class BB10PageIndicatorView @JvmOverloads constructor(
 
     private val cutoutFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xCC16181D.toInt()
-        style = Paint.Style.FILL
-    }
-
-    private val unreadSplatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.bb10_splat_red)
         style = Paint.Style.FILL
     }
 
@@ -158,9 +158,7 @@ class BB10PageIndicatorView @JvmOverloads constructor(
     private val tempRect = RectF()
     private val tempPath = Path()
 
-    init {
-        whiteFillPaint.setShadowLayer(1.4f * d, 0f, 0.7f * d, 0x80000000.toInt())
-    }
+    override fun hasOverlappingRendering(): Boolean = false
 
     fun setPageState(total: Int, current: Int) {
         val safeTotal = total.coerceAtLeast(3)
@@ -177,13 +175,6 @@ class BB10PageIndicatorView @JvmOverloads constructor(
         val pos = (position + positionOffset).coerceIn(0f, (totalPages - 1).coerceAtLeast(0).toFloat())
         if (abs(pos - scrollPosition) > 0.001f) {
             scrollPosition = pos
-            invalidate()
-        }
-    }
-
-    fun setHubUnread(hasUnread: Boolean) {
-        if (hubHasUnread != hasUnread) {
-            hubHasUnread = hasUnread
             invalidate()
         }
     }
@@ -270,6 +261,10 @@ class BB10PageIndicatorView @JvmOverloads constructor(
         val halfW = lerp(4.6f * d, 6.2f * d, focus)
         val halfH = lerp(3.4f * d, 4.6f * d, focus)
         val corner = 0.9f * d
+        val shadowDy = 0.75f * d
+
+        tempRect.set(cx - halfW, cy - halfH + shadowDy, cx + halfW, cy + halfH + shadowDy)
+        canvas.drawRoundRect(tempRect, corner, corner, glyphDropShadowPaint)
 
         tempRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         canvas.drawRoundRect(tempRect, corner, corner, whiteFillPaint)
@@ -281,17 +276,22 @@ class BB10PageIndicatorView @JvmOverloads constructor(
         tempPath.lineTo(cx, cy + halfH * 0.14f)
         tempPath.lineTo(cx + halfW - 0.7f * d, cy - halfH + 0.6f * d)
         canvas.drawPath(tempPath, cutoutStrokePaint)
-
-        if (hubHasUnread) {
-            val r = 2.6f * d
-            canvas.drawCircle(cx + halfW + 0.4f * d, cy - halfH - 0.4f * d, r, unreadSplatPaint)
-        }
     }
 
     private fun drawBB10House(canvas: Canvas, cx: Float, cy: Float, focus: Float) {
         val halfW = lerp(4.4f * d, 6.0f * d, focus)
         val halfH = lerp(4.6f * d, 6.2f * d, focus)
         val roofSideY = cy - halfH * 0.16f
+        val shadowDy = 0.75f * d
+
+        tempPath.reset()
+        tempPath.moveTo(cx, cy - halfH + shadowDy)
+        tempPath.lineTo(cx + halfW, roofSideY + shadowDy)
+        tempPath.lineTo(cx + halfW, cy + halfH + shadowDy)
+        tempPath.lineTo(cx - halfW, cy + halfH + shadowDy)
+        tempPath.lineTo(cx - halfW, roofSideY + shadowDy)
+        tempPath.close()
+        canvas.drawPath(tempPath, glyphDropShadowPaint)
 
         tempPath.reset()
         tempPath.moveTo(cx, cy - halfH)
@@ -327,6 +327,7 @@ class BB10PageIndicatorView @JvmOverloads constructor(
         val activeR = 6.8f * d
         val r = lerp(inactiveR, activeR, focus)
 
+        canvas.drawCircle(cx, cy + 0.75f * d, r, glyphDropShadowPaint)
         canvas.drawCircle(cx, cy, r, whiteFillPaint)
         canvas.drawCircle(cx, cy, r, contourStrokePaint)
 
@@ -416,19 +417,19 @@ class BB10PageIndicatorView @JvmOverloads constructor(
                 if (!isScrubbing) {
                     // Cancel hold timer immediately on ANY upward movement so a slow vertical lift
                     // from the center indicator never accidentally triggers horizontal Scrub
-                    if (-dy > touchSlop * 0.50f && -dy >= abs(dx) * 0.80f) {
+                    if (-dy > touchSlop * 0.45f && -dy >= abs(dx) * 0.60f) {
                         removeCallbacks(holdActivateRunnable)
                     }
-                    // Natural upward swipe (including gentle thumb diagonals up to ~50° off vertical)
+                    // Natural upward swipe (including gentle thumb diagonals up to ~57° off vertical)
                     // yields cleanly to BB10HomeFlowController (Video 2)
-                    if (-dy > touchSlop * 0.80f && -dy >= abs(dx) * 0.85f) {
+                    if (-dy > touchSlop * 0.75f && -dy >= abs(dx) * 0.65f) {
                         removeCallbacks(holdActivateRunnable)
                         touchTracking = false
                         return false
                     }
                     // Require deliberate predominantly horizontal drag inside indicator cluster to
                     // engage Scrub immediately (never hijacking diagonal upward lifts)
-                    if (abs(dx) > touchSlop * 1.10f && abs(dx) > abs(dy) * 1.45f) {
+                    if (abs(dx) > touchSlop * 1.10f && abs(dx) > abs(dy) * 1.65f) {
                         removeCallbacks(holdActivateRunnable)
                         enterScrubMode(event.x)
                     }

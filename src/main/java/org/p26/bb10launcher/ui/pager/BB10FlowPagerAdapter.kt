@@ -56,6 +56,20 @@ class BB10FlowPagerAdapter(
         setHasStableIds(true)
     }
 
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        // Eliminate DefaultItemAnimator transient alpha/translation mutations on full-screen pages
+        // and enforce strict viewport clipping on both RecyclerView and its ViewPager2 host so
+        // Mali-G57 partial tile damage never leaks across page boundaries.
+        recyclerView.itemAnimator = null
+        recyclerView.clipChildren = true
+        recyclerView.clipToPadding = true
+        (recyclerView.parent as? ViewGroup)?.apply {
+            clipChildren = true
+            clipToPadding = true
+        }
+    }
+
     fun setSystemInsets(topInset: Int, bottomInset: Int, bottomBarHeight: Int, imeBottom: Int = imeBottomInsetPx) {
         topInsetPx = topInset
         bottomInsetPx = bottomInset
@@ -213,6 +227,9 @@ class BB10FlowPagerAdapter(
         view.scaleX = 1f
         view.scaleY = 1f
         view.alpha = 1f
+        view.clipBounds = null
+        view.translationX = 0f
+        view.translationZ = 0f
         if (view === hubView) {
             hubView = null
         } else if (view === activeFramesView) {

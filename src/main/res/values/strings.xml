@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BB10 Launcher</string>
-    <string name="launcher_settings_app_name">Launcher Settings</string>
+    <string name="launcher_settings_app_name">BB10 Settings</string>
 
     <!-- Bottom bar & pages -->
     <string name="cd_phone_shortcut">Phone</string>
@@ -9,14 +9,47 @@
     <string name="cd_page_indicator">Page indicator</string>
     <string name="page_hub_title">BlackBerry Hub</string>
     <string name="hub_listener_label">BlackBerry Hub Service</string>
-    <string name="hub_filter_all">All</string>
+    <string name="hub_filter_all">Hub</string>
+    <string name="hub_filter_priority">Priority Hub</string>
     <string name="hub_filter_unread">Unread</string>
     <string name="hub_filter_notifications">Notifications</string>
-    <string name="hub_filter_sms">SMS</string>
+    <string name="hub_filter_sms">Text Messages</string>
     <string name="hub_filter_calls">Calls</string>
+    <string name="hub_filter_calls_sub">All</string>
+    <string name="hub_filter_bluetooth">Bluetooth</string>
     <string name="hub_drawer_views">Views</string>
     <string name="hub_drawer_apps">Accounts &amp; Apps</string>
-    <string name="hub_drawer_settings">Hub settings</string>
+    <string name="hub_drawer_settings">Settings</string>
+    <string name="hub_bar_priority">Priority</string>
+    <string name="hub_bar_compose">Compose</string>
+    <string name="hub_bar_search">Search</string>
+    <string name="hub_search_hint">Search BlackBerry Hub…</string>
+    <string name="hub_menu_go_top">Go to Top</string>
+    <string name="hub_menu_go_bottom">Go to Bottom</string>
+    <string name="hub_menu_mark_prior_read">Mark Prior Read</string>
+    <string name="hub_menu_refresh">Refresh</string>
+    <string name="hub_menu_select_more">Select More</string>
+    <string name="hub_multiselect_selected">%1$d selected</string>
+    <string name="hub_compose_title">Compose</string>
+    <string name="hub_compose_sms">Text Message</string>
+    <string name="hub_compose_call">Phone Call</string>
+    <string name="hub_instant_reply_placeholder">Write a message</string>
+    <string name="hub_instant_reply_send">Send</string>
+    <string name="hub_context_add_contact">Add to Contacts</string>
+    <string name="hub_context_view_contact">View Contact</string>
+    <string name="hub_context_copy_otp">Copy Code %1$s</string>
+    <string name="hub_context_copy_pickup">Copy Pickup Code %1$s</string>
+    <string name="hub_detail_title_notif">Notification</string>
+    <string name="hub_detail_title_msg">Message</string>
+    <string name="hub_detail_copy_text">Copy Text</string>
+    <string name="hub_detail_open_app">Open %1$s</string>
+    <string name="hub_detail_open_chat">Open Conversation</string>
+    <string name="hub_detail_open_bt_files">Received Bluetooth Files</string>
+    <string name="hub_detail_open_downloads">Open Downloads</string>
+    <string name="hub_toast_copied">Copied to clipboard</string>
+    <string name="hub_toast_prior_read">Marked prior items as read</string>
+    <string name="hub_toast_pinch_unread">Showing unread items (pinch out for all)</string>
+    <string name="cd_hub_triage">Toggle Instant Actions</string>
     <string name="hub_empty_title">All caught up</string>
     <string name="hub_empty_subtitle">New notifications, SMS messages, and calls will appear here.</string>
     <string name="hub_empty_filtered">No items match this filter.</string>
@@ -25,7 +58,7 @@
     <string name="hub_banner_action_enable">Enable</string>
     <string name="hub_banner_action_grant">Grant</string>
     <string name="hub_calendar_title">Upcoming Schedule</string>
-    <string name="hub_calendar_empty">No upcoming events in the next 7 days</string>
+    <string name="hub_calendar_empty">No more events today or tomorrow</string>
     <string name="hub_calendar_all_day">All day</string>
     <string name="hub_calendar_untitled">(Untitled event)</string>
     <string name="hub_reply_button">Reply</string>
@@ -35,15 +68,15 @@
     <string name="hub_swipe_mark_read">Mark read</string>
     <string name="hub_swipe_mark_unread">Mark unread</string>
     <string name="hub_swipe_delete">Delete</string>
-    <string name="hub_deleted_toast">Item removed from Hub</string>
+    <string name="hub_deleted_toast">Message deleted</string>
     <string name="hub_action_undo">Undo</string>
     <string name="hub_action_open">Open</string>
-    <string name="hub_action_mark_read">Mark as read</string>
-    <string name="hub_action_mark_unread">Mark as unread</string>
-    <string name="hub_action_mark_all_read">Mark all as read</string>
-    <string name="hub_action_delete">Delete from Hub</string>
-    <string name="hub_action_call_back">Call %1$s</string>
-    <string name="hub_action_send_sms">Send SMS</string>
+    <string name="hub_action_mark_read">Mark as Read</string>
+    <string name="hub_action_mark_unread">Mark as Unread</string>
+    <string name="hub_action_mark_all_read">Mark All Read</string>
+    <string name="hub_action_delete">Delete</string>
+    <string name="hub_action_call_back">Call</string>
+    <string name="hub_action_send_sms">Send Message</string>
     <string name="hub_action_filter_app">Show only %1$s</string>
     <string name="hub_action_mute_app">Mute %1$s in Hub</string>
     <string name="hub_action_sync_now">Sync now</string>
@@ -116,15 +149,19 @@
     <string name="app_action_arrange">Arrange icons</string>
 
     <!-- Settings -->
-    <string name="settings_title">BB10 Launcher Settings</string>
+    <string name="settings_title">BB10 Settings</string>
+    <string name="settings_section_bb10_ui">BB10 UI</string>
+    <string name="settings_bb10_ui_mode">BB10 UI Mode</string>
+    <string name="settings_bb10_ui_mode_summary">Switch launcher, status bar, quick settings, and Flow gestures between BB10 UI and stock LineageOS</string>
     <string name="settings_section_home">Home &amp; Active Frames</string>
     <string name="settings_wallpaper_when_empty">Show wallpaper when all apps are closed</string>
     <string name="settings_wallpaper_when_empty_summary">Keep Home on clean wallpaper instead of jumping to App Grid page 1</string>
-    <string name="settings_flow_peek_hub">BB10 Flow Peek &amp; Hub</string>
-    <string name="settings_flow_peek_hub_summary">Swipe up from bottom edge to peek unread counts, drag right to pull open BlackBerry Hub, drag left or down to cancel</string>
     <string name="settings_change_wallpaper_summary">Choose a wallpaper for Home screen and lock screen</string>
 
     <string name="settings_section_grid">App Grid</string>
+    <string name="settings_icon_pack">Icon pack</string>
+    <string name="settings_icon_pack_default">System default</string>
+    <string name="settings_icon_pack_empty_hint">No third-party icon packs installed. Install any standard ADW/Nova-compatible icon pack to customize app icons.</string>
     <string name="settings_grid_size">Grid layout</string>
     <string name="settings_grid_5x4">5 × 4 (Passport classic)</string>
     <string name="settings_grid_4x4">4 × 4 (Large icons)</string>
@@ -154,4 +191,12 @@
     <string name="toast_cannot_launch">Unable to launch app</string>
     <string name="toast_app_hidden">Hidden \"%1$s\" (restore in Settings)</string>
     <string name="toast_layout_reset">App layout reset</string>
+
+    <!-- Universal Search (Phase 5 + Rust Core) -->
+    <string name="universal_search_hint">Search apps, contacts, Hub, settings…</string>
+    <string name="universal_search_section_apps">Applications</string>
+    <string name="universal_search_section_contacts">Contacts</string>
+    <string name="universal_search_section_hub">BlackBerry Hub</string>
+    <string name="universal_search_section_settings">Settings</string>
+    <string name="universal_search_empty">No results for \"%1$s\"</string>
 </resources>

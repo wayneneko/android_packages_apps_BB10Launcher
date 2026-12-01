@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Vivid BB10 OS 10.3 Spark red matching SystemUI Lockscreen drawSparkBadge (#FF3333) -->
+    <color name="bb10_grid_splat_red">#FFFF3333</color>
+    <color name="bb10_grid_uninstall_bg">#EB1F232A</color>
+    <color name="bb10_grid_uninstall_stroke">#D9FFFFFF</color>
+
+    <!-- Top-right badge sizing & outward corner protrusion (kept 100% inside AppIconView bounds) -->
+    <dimen name="bb10_grid_splat_badge_size">20dp</dimen>
+    <dimen name="bb10_grid_edit_badge_size">20dp</dimen>
+    <dimen name="bb10_grid_badge_outward_offset_x">6dp</dimen>
+    <dimen name="bb10_grid_badge_outward_offset_y">5.5dp</dimen>
+    <dimen name="bb10_grid_icon_inset_horizontal">8dp</dimen>
+    <dimen name="bb10_grid_icon_inset_top">7dp</dimen>
+    <dimen name="bb10_grid_icon_inset_bottom">4dp</dimen>
+    <dimen name="bb10_grid_edit_badge_hit_slop">10dp</dimen>
+</resources>

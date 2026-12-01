@@ -5,21 +5,41 @@
 
 package org.p26.bb10launcher.ui.activeframes
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.text.format.DateFormat
 import android.util.AttributeSet
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import org.p26.bb10launcher.model.ActiveFrameTask
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Page 1 (Center Home): BlackBerry 10 Active Frames container.
  *
  * Hosts [PassportFramesLayout] inside a direction-locked vertical [ScrollView] so:
- * - 0 tasks -> pure unobstructed BB10 10.3 wallpaper
+ * - 0 tasks -> unobstructed BB10 10.3 wallpaper with centered translucent floating date (`11月23日周一`)
  * - 1..8 tasks -> zero vertical scroll, pure Passport adaptive layout on 1 screen
  * - >8 tasks -> smooth vertical scroll with strict slope lock so horizontal swipes to
  *   BlackBerry Hub (right) or App Grid (left) never misfire.
@@ -30,14 +50,62 @@ class ActiveFramesPageView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
+    private val d = resources.displayMetrics.density
+    private val emptyDateView: TextView
     private val scrollView: DirectionLockedScrollView
     val framesLayout: PassportFramesLayout
 
     private var taskCount: Int = 0
+    private var hasSubmittedOnce: Boolean = false
+    private var dateReceiverRegistered: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val footerUnfoldInterpolator = PathInterpolator(0.16f, 1f, 0.30f, 1f)
+    private var minimizeFooterAnimator: ValueAnimator? = null
+    private var minimizePreviewRevealRunnable: Runnable? = null
+    private var minimizeSafetyRunnable: Runnable? = null
+    private var activeMinimizePkg: String? = null
+    private var activeMinimizeUserId: Int = -1
+    private var minimizePreviewRevealed: Boolean = true
+    private var minimizeFooterProgress: Float = 1f
+
+    private val dateChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshEmptyDateText()
+        }
+    }
 
     init {
-        clipChildren = false
+        clipChildren = true
         clipToPadding = false
+
+        // BB10.3 Passport empty-HOME floating date: uniform weight-300 Light sans-serif across
+        // both Latin digits and NotoSansCJK (`Typeface.create(SANS_SERIF, 300, false)`),
+        // muted frosted white (~52% alpha) with tight crisp downward drop shadow, centered at
+        // y ≈ 194..292px (~13.5%–20.3% H) on 1440x1440 @ 416dpi.
+        emptyDateView = TextView(context).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            typeface = Typeface.create(Typeface.SANS_SERIF, 300, false)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 43.0f)
+            setTextColor(0x84FFFFFF.toInt())
+            letterSpacing = 0.032f
+            includeFontPadding = false
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(0.9f * d, 0f, 1.1f * d, 0x72000000)
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            val padH = (24f * d).roundToInt()
+            val padBottomShadow = (3f * d).roundToInt()
+            setPadding(padH, 0, padH, padBottomShadow)
+        }
+        val dateLp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            topMargin = (31.5f * d).roundToInt()
+        }
+        addView(emptyDateView, dateLp)
+        refreshEmptyDateText()
 
         framesLayout = PassportFramesLayout(context)
 
@@ -59,23 +127,124 @@ class ActiveFramesPageView @JvmOverloads constructor(
         )
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refreshEmptyDateText()
+        if (hasSubmittedOnce) {
+            updateEmptyDateVisibility(isEmpty = taskCount == 0, animate = false)
+        }
+        if (!dateReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_DATE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_LOCALE_CHANGED)
+            }
+            context.registerReceiver(dateChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            dateReceiverRegistered = true
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        if (dateReceiverRegistered) {
+            try {
+                context.unregisterReceiver(dateChangeReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            dateReceiverRegistered = false
+        }
+        updateEmptyDateVisibility(isEmpty = taskCount == 0, animate = false)
+        finishMinimizeLanding()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == View.VISIBLE) {
+            refreshEmptyDateText()
+        }
+    }
+
     fun submitTasks(
         tasks: List<ActiveFrameTask>,
         listener: PassportFramesLayout.CardListener,
     ) {
+        val wasEmpty = taskCount == 0
         taskCount = tasks.size
         framesLayout.cardListener = listener
         framesLayout.submitTasks(tasks)
         if (tasks.size <= 8 && scrollView.scrollY != 0) {
             scrollView.scrollTo(0, 0)
         }
+        updateEmptyDateVisibility(isEmpty = tasks.isEmpty(), animate = hasSubmittedOnce && (wasEmpty != tasks.isEmpty()))
+        hasSubmittedOnce = true
+    }
+
+    private fun updateEmptyDateVisibility(isEmpty: Boolean, animate: Boolean) {
+        emptyDateView.animate().cancel()
+        if (isEmpty) {
+            refreshEmptyDateText()
+            if (animate) {
+                if (emptyDateView.visibility != View.VISIBLE) {
+                    emptyDateView.alpha = 0f
+                    emptyDateView.visibility = View.VISIBLE
+                }
+                emptyDateView.animate()
+                    .alpha(1f)
+                    .setDuration(160L)
+                    .start()
+            } else {
+                emptyDateView.alpha = 1f
+                emptyDateView.visibility = View.VISIBLE
+            }
+        } else {
+            if (animate && emptyDateView.visibility == View.VISIBLE) {
+                emptyDateView.animate()
+                    .alpha(0f)
+                    .setDuration(100L)
+                    .withEndAction {
+                        if (taskCount > 0) {
+                            emptyDateView.visibility = View.GONE
+                        }
+                    }
+                    .start()
+            } else {
+                emptyDateView.alpha = 0f
+                emptyDateView.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun refreshEmptyDateText() {
+        val locale = Locale.getDefault()
+        var pattern = DateFormat.getBestDateTimePattern(locale, "MMMdE")
+        if (locale.language.equals("zh", ignoreCase = true)) {
+            pattern = pattern.replace(" ", "")
+        }
+        val formatted = SimpleDateFormat(pattern, locale).format(Date())
+        if (emptyDateView.text?.toString() != formatted) {
+            emptyDateView.text = formatted
+        }
     }
 
     fun getActiveFrameCount(): Int = taskCount
 
+    fun findCardView(packageName: String, userId: Int): ActiveFrameCardView? {
+        if (scrollView.scrollY != 0) {
+            scrollView.scrollTo(0, 0)
+        }
+        return framesLayout.findCardView(packageName, userId)
+    }
+
     /**
-     * Computes the exact screen-space [RectF] of Slot 0 where the closing app will settle in
-     * Active Frames, resetting scroll to top so QuickStep shrinks the window cleanly into Slot 0.
+     * Computes the exact settled screen-space [RectF] of Slot 0's **preview area** (excluding the
+     * bottom `30dp` BB10 title strip) where QuickStep's symmetric minimize animation lands the
+     * closing app window 1:1 over `TopCropSnapshotView`.
+     *
+     * Uses settled full-bleed page origin `(paddingLeft, paddingTop)` instead of
+     * `getLocationOnScreen()` so switching from App Grid / Hub via `setCurrentItem(..., false)`
+     * before layout or mid-scale HOME leash animation can NEVER report an off-screen `±displayW`
+     * X coordinate!
      */
     fun resolveGestureTargetScreenRect(packageName: String, userId: Int): RectF? {
         if (width <= 0 || height <= 0) return null
@@ -87,14 +256,144 @@ class ActiveFramesPageView @JvmOverloads constructor(
         val predictedCount = if (alreadyInRecents) taskCount.coerceAtLeast(1) else (taskCount + 1).coerceAtLeast(1)
         val localRect = framesLayout.computePredictableSlotRect(0, predictedCount) ?: return null
 
-        val loc = IntArray(2)
-        framesLayout.getLocationOnScreen(loc)
+        val originX = paddingLeft
+        val originY = paddingTop
+        val footerHeightPx = ActiveFrameCardView.computeFooterHeightPx(localRect.height(), resources)
+        val top = originY + localRect.top
+        val previewBottom = (originY + localRect.bottom - footerHeightPx).coerceAtLeast(top + 1)
         return RectF(
-            (loc[0] + localRect.left).toFloat(),
-            (loc[1] + localRect.top).toFloat(),
-            (loc[0] + localRect.right).toFloat(),
-            (loc[1] + localRect.bottom).toFloat(),
+            (originX + localRect.left).toFloat(),
+            top.toFloat(),
+            (originX + localRect.right).toFloat(),
+            previewBottom.toFloat(),
         )
+    }
+
+    /**
+     * Cohesive two-stage landing staging for QuickStep's App -> HOME minimize:
+     * 1. While the live app window leash is still flying across the screen toward Slot 0, keeps
+     *    BOTH Slot 0's preview AND its bottom footer tucked/hidden (`footerProgress = 0f`) so a
+     *    disembodied white title strip never floats in empty wallpaper space ahead of the app.
+     * 2. Right as the flying leash aligns onto Slot 0 ([onMinimizeLeashLanding], or fallback at
+     *    [MINIMIZE_PREVIEW_REVEAL_DELAY_MS]), snaps Slot 0's opaque preview visible underneath the
+     *    leash and physically unfolds `[Icon] [App Name] [×]` downward directly out from beneath
+     *    the settled preview's bottom edge along a unified spring-deceleration curve.
+     */
+    fun prepareMinimizeLanding(packageName: String, userId: Int) {
+        finishMinimizeLanding()
+        activeMinimizePkg = packageName
+        activeMinimizeUserId = userId
+        minimizePreviewRevealed = false
+        minimizeFooterProgress = 0f
+
+        framesLayout.setMinimizeTargetStaging(
+            packageName = packageName,
+            userId = userId,
+            previewVisible = false,
+            footerProgress = 0f,
+        )
+
+        val previewReveal = Runnable {
+            minimizePreviewRevealRunnable = null
+            revealMinimizePreviewAndUnfoldFooter()
+        }
+        minimizePreviewRevealRunnable = previewReveal
+        mainHandler.postDelayed(previewReveal, MINIMIZE_PREVIEW_REVEAL_DELAY_MS)
+
+        val safety = Runnable {
+            minimizeSafetyRunnable = null
+            finishMinimizeLanding()
+        }
+        minimizeSafetyRunnable = safety
+        mainHandler.postDelayed(safety, MINIMIZE_CARD_SAFETY_TIMEOUT_MS)
+    }
+
+    /**
+     * Called by QuickStep right as the opaque flying leash reaches >=92% alignment over Slot 0
+     * (~20ms before leash teardown): immediately flips Slot 0's opaque preview visible underneath
+     * the leash and unfolds the attached bottom `[Icon] [Title] [×]` footer smoothly out from
+     * beneath the preview's bottom edge.
+     */
+    fun onMinimizeLeashLanding() {
+        minimizePreviewRevealRunnable?.let { mainHandler.removeCallbacks(it) }
+        minimizePreviewRevealRunnable = null
+        revealMinimizePreviewAndUnfoldFooter()
+    }
+
+    private fun revealMinimizePreviewAndUnfoldFooter() {
+        val pkg = activeMinimizePkg ?: return
+        minimizePreviewRevealed = true
+        if (minimizeFooterAnimator != null) {
+            framesLayout.setMinimizeTargetStaging(
+                packageName = pkg,
+                userId = activeMinimizeUserId,
+                previewVisible = true,
+                footerProgress = minimizeFooterProgress,
+            )
+            return
+        }
+
+        framesLayout.setMinimizeTargetStaging(
+            packageName = pkg,
+            userId = activeMinimizeUserId,
+            previewVisible = true,
+            footerProgress = minimizeFooterProgress,
+        )
+
+        val footerAnim = ValueAnimator.ofFloat(minimizeFooterProgress, 1f).apply {
+            duration = MINIMIZE_FOOTER_UNFOLD_DURATION_MS
+            interpolator = footerUnfoldInterpolator
+            addUpdateListener { anim ->
+                val curPkg = activeMinimizePkg ?: return@addUpdateListener
+                val p = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                minimizeFooterProgress = p
+                framesLayout.setMinimizeTargetStaging(
+                    packageName = curPkg,
+                    userId = activeMinimizeUserId,
+                    previewVisible = true,
+                    footerProgress = p,
+                )
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (minimizeFooterAnimator === animation) {
+                        minimizeFooterAnimator = null
+                        if (activeMinimizePkg != null) {
+                            finishMinimizeLanding()
+                        }
+                    }
+                }
+            })
+            start()
+        }
+        minimizeFooterAnimator = footerAnim
+    }
+
+    fun finishMinimizeLanding() {
+        minimizeFooterAnimator?.cancel()
+        minimizeFooterAnimator = null
+        minimizePreviewRevealRunnable?.let { mainHandler.removeCallbacks(it) }
+        minimizePreviewRevealRunnable = null
+        minimizeSafetyRunnable?.let { mainHandler.removeCallbacks(it) }
+        minimizeSafetyRunnable = null
+        val prevPkg = activeMinimizePkg
+        val prevUserId = activeMinimizeUserId
+        activeMinimizePkg = null
+        activeMinimizeUserId = -1
+        minimizePreviewRevealed = true
+        minimizeFooterProgress = 1f
+        framesLayout.setMinimizeTargetStaging(
+            packageName = prevPkg,
+            userId = prevUserId,
+            previewVisible = true,
+            footerProgress = 1f,
+        )
+    }
+
+    companion object {
+        private const val MINIMIZE_FOOTER_UNFOLD_DURATION_MS = 170L
+        private const val MINIMIZE_PREVIEW_REVEAL_DELAY_MS = 225L
+        private const val MINIMIZE_CARD_SAFETY_TIMEOUT_MS = 560L
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
