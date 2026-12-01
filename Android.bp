@@ -83,10 +83,13 @@ android_app {
     manifest: "src/main/AndroidManifest.xml",
 
     platform_apis: true,
+    min_sdk_version: "current",
+    target_sdk_version: "current",
     privileged: true,
     privapp_allowlist: "org.p26.bb10launcher.xml",
     certificate: "platform",
     system_ext_specific: true,
+    kotlincflags: ["-Xjvm-default=all"],
 
     jni_libs: [
         "libbb10_core_jni",
@@ -97,6 +100,9 @@ android_app {
     ],
 
     static_libs: [
+        "SystemUISharedLib",
+        "WindowManager-Shell-aidls",
+        "WindowManager-Shell-shared",
         "androidx.activity_activity-ktx",
         "androidx.appcompat_appcompat",
         "androidx.core_core-ktx",
@@ -106,7 +112,8 @@ android_app {
         "androidx.viewpager2_viewpager2",
         "com.google.android.material_material",
         "kotlin-stdlib",
-        "kotlinx-coroutines-android",
+        "kotlinx_coroutines",
+        "kotlinx_coroutines_android",
     ],
 
     optimize: {
