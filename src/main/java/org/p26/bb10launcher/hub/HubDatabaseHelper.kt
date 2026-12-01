@@ -13,15 +13,14 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
 
 /**
- * WAL-backed SQLite persistence store for BlackBerry Hub history (notifications, SMS/MMS, calls).
+ * WAL-backed SQLite persistence store for BlackBerry Hub history (v3).
  *
- * Uses soft-delete tombstones (`deleted = 1`), `provider_read` change tracking, and content hashing so:
- * - Swiping away a notification in the Android shade does NOT erase its Hub record.
- * - Re-syncing active notifications, SMS, or CallLog NEVER resurrects items deleted in Hub.
- * - Re-connecting the NotificationListener NEVER resets read state on unchanged notifications.
- * - Self-sent direct replies never resurface as unread.
- * - Reading an SMS/missed call in the external system app (`provider_read` 0 -> 1) always syncs
- *   Hub to read even if the user had previously toggled unread or undone a delete.
+ * Supports:
+ * - Multi-line `full_body` storage for the BB10 In-Hub Detail Viewer (`HubItemDetailView`).
+ * - Persisted Android Conversation `shortcut_id` for post-dismissal `LauncherApps.startShortcut()`.
+ * - Four-tier `persistence_tier` (`EPHEMERAL_AUTO_REMOVE` items self-clean upon click/dismissal).
+ * - Separate `is_unseen` (drives `☰` & Left Drawer Red Splat `*`) vs `user_marked_unread`
+ *   (drives explicit row-level Red Splat `*` as seen in Video `00:44` & `00:52`).
  */
 class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
@@ -34,6 +33,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val id: String,
         val isRead: Boolean,
         val userReadOverride: Boolean,
+        val userMarkedUnread: Boolean,
+        val isUnseen: Boolean,
     )
 
     init {
@@ -52,10 +53,16 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_USER_ID INTEGER NOT NULL DEFAULT 0,
                 $COL_TITLE TEXT NOT NULL,
                 $COL_BODY TEXT NOT NULL,
+                $COL_FULL_BODY TEXT NOT NULL DEFAULT '',
                 $COL_SUB_TEXT TEXT NOT NULL DEFAULT '',
                 $COL_TIMESTAMP_MS INTEGER NOT NULL,
                 $COL_IS_READ INTEGER NOT NULL DEFAULT 0,
                 $COL_USER_READ_OVERRIDE INTEGER NOT NULL DEFAULT 0,
+                $COL_USER_MARKED_UNREAD INTEGER NOT NULL DEFAULT 0,
+                $COL_IS_UNSEEN INTEGER NOT NULL DEFAULT 0,
+                $COL_IS_PRIORITY INTEGER NOT NULL DEFAULT 0,
+                $COL_PERSISTENCE_TIER TEXT NOT NULL DEFAULT 'PERSIST_CONTENT',
+                $COL_SHORTCUT_ID TEXT,
                 $COL_PROVIDER_READ INTEGER NOT NULL DEFAULT 0,
                 $COL_IS_INCOMING INTEGER NOT NULL DEFAULT 1,
                 $COL_IS_ACTIVE INTEGER NOT NULL DEFAULT 0,
@@ -86,13 +93,25 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_PROVIDER_READ INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_IS_INCOMING INTEGER NOT NULL DEFAULT 1")
         }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_FULL_BODY TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_USER_MARKED_UNREAD INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_IS_UNSEEN INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_IS_PRIORITY INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_PERSISTENCE_TIER TEXT NOT NULL DEFAULT 'PERSIST_CONTENT'")
+            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_SHORTCUT_ID TEXT")
+        }
     }
 
-    fun upsertNotification(snapshot: NotificationRecordSnapshot, nowMs: Long = System.currentTimeMillis()) {
+    fun upsertNotification(
+        snapshot: NotificationRecordSnapshot,
+        markNewAsUnseen: Boolean = true,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            upsertNotificationLocked(db, snapshot, nowMs)
+            upsertNotificationLocked(db, snapshot, markNewAsUnseen, nowMs)
             db.setTransactionSuccessful()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to upsert notification ${snapshot.sbnKey}", e)
@@ -112,7 +131,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
             db.query(
                 TABLE_ITEMS,
-                arrayOf(COL_ID, COL_SBN_KEY),
+                arrayOf(COL_ID, COL_SBN_KEY, COL_PERSISTENCE_TIER),
                 "$COL_SOURCE = ? AND $COL_IS_ACTIVE = 1",
                 arrayOf(HubSource.NOTIFICATION.name),
                 null,
@@ -120,12 +139,21 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 null,
             ).use { cursor ->
                 val toDeactivate = mutableListOf<String>()
+                val toDeleteEphemeral = mutableListOf<String>()
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0)
                     val key = cursor.getString(1)
+                    val tier = cursor.getString(2)
                     if (key == null || key !in activeKeys) {
-                        toDeactivate.add(id)
+                        if (tier == HubPersistenceTier.EPHEMERAL_AUTO_REMOVE.name) {
+                            toDeleteEphemeral.add(id)
+                        } else {
+                            toDeactivate.add(id)
+                        }
                     }
+                }
+                for (id in toDeleteEphemeral) {
+                    db.delete(TABLE_ITEMS, "$COL_ID = ?", arrayOf(id))
                 }
                 if (toDeactivate.isNotEmpty()) {
                     val cv = ContentValues().apply {
@@ -139,7 +167,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             }
 
             for (snap in snapshots) {
-                upsertNotificationLocked(db, snap, nowMs)
+                upsertNotificationLocked(db, snap, markNewAsUnseen = false, nowMs = nowMs)
             }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
@@ -152,18 +180,31 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
     private fun upsertNotificationLocked(
         db: SQLiteDatabase,
         snapshot: NotificationRecordSnapshot,
+        markNewAsUnseen: Boolean,
         nowMs: Long,
     ) {
         val id = notificationId(snapshot.sbnKey)
         var existingHash: String? = null
         var existingRead = 0
         var existingOverride = 0
+        var existingUserMarkedUnread = 0
+        var existingUnseen = 0
         var existingDeleted = 0
         var existingTimestamp = 0L
+        var existingShortcut: String? = null
 
         db.query(
             TABLE_ITEMS,
-            arrayOf(COL_CONTENT_HASH, COL_IS_READ, COL_USER_READ_OVERRIDE, COL_DELETED, COL_TIMESTAMP_MS),
+            arrayOf(
+                COL_CONTENT_HASH,
+                COL_IS_READ,
+                COL_USER_READ_OVERRIDE,
+                COL_USER_MARKED_UNREAD,
+                COL_IS_UNSEEN,
+                COL_DELETED,
+                COL_TIMESTAMP_MS,
+                COL_SHORTCUT_ID,
+            ),
             "$COL_ID = ?",
             arrayOf(id),
             null,
@@ -174,8 +215,11 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 existingHash = cursor.getString(0)
                 existingRead = cursor.getInt(1)
                 existingOverride = cursor.getInt(2)
-                existingDeleted = cursor.getInt(3)
-                existingTimestamp = cursor.getLong(4)
+                existingUserMarkedUnread = cursor.getInt(3)
+                existingUnseen = cursor.getInt(4)
+                existingDeleted = cursor.getInt(5)
+                existingTimestamp = cursor.getLong(6)
+                existingShortcut = cursor.getString(7)
             }
         }
 
@@ -190,6 +234,16 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             contentChanged -> 0
             else -> existingOverride
         }
+        val userMarkedUnread = when {
+            snapshot.isSelfSent -> existingUserMarkedUnread
+            contentChanged -> 0
+            else -> existingUserMarkedUnread
+        }
+        val isUnseen = when {
+            snapshot.isSelfSent || isRead == 1 -> 0
+            contentChanged -> if (markNewAsUnseen) 1 else existingUnseen
+            else -> existingUnseen
+        }
         val deleted = when {
             snapshot.isSelfSent -> existingDeleted
             contentChanged -> 0
@@ -200,6 +254,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         } else {
             maxOf(existingTimestamp, snapshot.timestampMs)
         }
+        val effectiveShortcut = snapshot.conversationShortcutId ?: existingShortcut
 
         val cv = ContentValues().apply {
             put(COL_ID, id)
@@ -210,10 +265,16 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put(COL_USER_ID, snapshot.userId)
             put(COL_TITLE, snapshot.title)
             put(COL_BODY, snapshot.body)
+            put(COL_FULL_BODY, snapshot.fullBody)
             put(COL_SUB_TEXT, snapshot.subText)
             put(COL_TIMESTAMP_MS, effectiveTimestamp)
             put(COL_IS_READ, isRead)
             put(COL_USER_READ_OVERRIDE, userOverride)
+            put(COL_USER_MARKED_UNREAD, userMarkedUnread)
+            put(COL_IS_UNSEEN, isUnseen)
+            put(COL_IS_PRIORITY, if (snapshot.isPriority) 1 else 0)
+            put(COL_PERSISTENCE_TIER, snapshot.persistenceTier.name)
+            put(COL_SHORTCUT_ID, effectiveShortcut)
             put(COL_PROVIDER_READ, 0)
             put(COL_IS_INCOMING, if (snapshot.isSelfSent) 0 else 1)
             put(COL_IS_ACTIVE, 1)
@@ -225,24 +286,53 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.insertWithOnConflict(TABLE_ITEMS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun markNotificationInactive(
+    /**
+     * Handles notification removal:
+     * - Tier-1 `EPHEMERAL_AUTO_REMOVE` notifications are deleted immediately so dead system prompts
+     *   never linger in Hub.
+     * - Tier-2/3 persisted notifications are marked `is_active = 0` (and read if clicked/handled).
+     */
+    fun onNotificationRemoved(
         sbnKey: String,
         alsoMarkRead: Boolean,
         nowMs: Long = System.currentTimeMillis(),
     ) {
         val db = writableDatabase
-        val cv = ContentValues().apply {
-            put(COL_IS_ACTIVE, 0)
-            put(COL_UPDATED_AT_MS, nowMs)
-            if (alsoMarkRead) {
-                put(COL_IS_READ, 1)
-                put(COL_USER_READ_OVERRIDE, 1)
-            }
-        }
+        db.beginTransaction()
         try {
-            db.update(TABLE_ITEMS, cv, "$COL_SBN_KEY = ?", arrayOf(sbnKey))
+            var tier: String? = null
+            db.query(
+                TABLE_ITEMS,
+                arrayOf(COL_PERSISTENCE_TIER),
+                "$COL_SBN_KEY = ?",
+                arrayOf(sbnKey),
+                null,
+                null,
+                null,
+            ).use { c ->
+                if (c.moveToFirst()) tier = c.getString(0)
+            }
+
+            if (tier == HubPersistenceTier.EPHEMERAL_AUTO_REMOVE.name) {
+                db.delete(TABLE_ITEMS, "$COL_SBN_KEY = ?", arrayOf(sbnKey))
+            } else {
+                val cv = ContentValues().apply {
+                    put(COL_IS_ACTIVE, 0)
+                    put(COL_UPDATED_AT_MS, nowMs)
+                    if (alsoMarkRead) {
+                        put(COL_IS_READ, 1)
+                        put(COL_IS_UNSEEN, 0)
+                        put(COL_USER_MARKED_UNREAD, 0)
+                        put(COL_USER_READ_OVERRIDE, 1)
+                    }
+                }
+                db.update(TABLE_ITEMS, cv, "$COL_SBN_KEY = ?", arrayOf(sbnKey))
+            }
+            db.setTransactionSuccessful()
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to mark notification inactive: $sbnKey", e)
+            Log.e(TAG, "Failed to update removed notification: $sbnKey", e)
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -264,27 +354,32 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    /**
-     * Merges freshly queried SMS/MMS or CallLog items into SQLite while preserving soft-delete
-     * tombstones and respecting BOTH Hub-local read toggles AND external provider 0 -> 1 reads.
-     */
     fun upsertProviderItems(
         sourceFilter: Set<HubSource>,
         items: List<HubItem>,
         autoTombstoneIds: Set<String> = emptySet(),
+        markNewUnreadAsUnseen: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
     ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            // id -> (isRead, userOverride, deleted, prevProviderRead)
+            // id -> (isRead, userOverride, deleted, prevProviderRead, userMarkedUnread, isUnseen)
             val existingState = HashMap<String, IntArray>()
             if (sourceFilter.isNotEmpty()) {
                 val placeholders = sourceFilter.joinToString(",") { "?" }
                 val args = sourceFilter.map { it.name }.toTypedArray()
                 db.query(
                     TABLE_ITEMS,
-                    arrayOf(COL_ID, COL_IS_READ, COL_USER_READ_OVERRIDE, COL_DELETED, COL_PROVIDER_READ),
+                    arrayOf(
+                        COL_ID,
+                        COL_IS_READ,
+                        COL_USER_READ_OVERRIDE,
+                        COL_DELETED,
+                        COL_PROVIDER_READ,
+                        COL_USER_MARKED_UNREAD,
+                        COL_IS_UNSEEN,
+                    ),
                     "$COL_SOURCE IN ($placeholders)",
                     args,
                     null,
@@ -297,6 +392,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                             cursor.getInt(2),
                             cursor.getInt(3),
                             cursor.getInt(4),
+                            cursor.getInt(5),
+                            cursor.getInt(6),
                         )
                     }
                 }
@@ -312,34 +409,51 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 val prevRead = prev?.get(0) ?: providerReadNow
                 val prevOverride = prev?.get(1) ?: 0
                 val prevProviderRead = prev?.get(3) ?: 0
+                val prevUserMarkedUnread = prev?.get(4) ?: 0
+                val prevUnseen = prev?.get(5) ?: if (markNewUnreadAsUnseen && providerReadNow == 0) 1 else 0
 
                 val providerTransitionedToRead = (prev != null && prevProviderRead == 0 && providerReadNow == 1)
 
                 val effectiveRead: Int
                 val effectiveOverride: Int
+                val effectiveMarkedUnread: Int
+                val effectiveUnseen: Int
                 when {
                     deleted == 1 -> {
                         effectiveRead = 1
                         effectiveOverride = 1
+                        effectiveMarkedUnread = 0
+                        effectiveUnseen = 0
                     }
                     providerTransitionedToRead -> {
-                        // External Messages/Dialer app marked this item read -> sync Hub cleanly
                         effectiveRead = 1
                         effectiveOverride = 0
+                        effectiveMarkedUnread = 0
+                        effectiveUnseen = 0
                     }
                     prevOverride == 1 -> {
                         effectiveRead = prevRead
                         effectiveOverride = 1
+                        effectiveMarkedUnread = if (prevRead == 0) prevUserMarkedUnread else 0
+                        effectiveUnseen = if (prevRead == 0) prevUnseen else 0
                     }
                     providerReadNow == 1 -> {
                         effectiveRead = 1
                         effectiveOverride = 0
+                        effectiveMarkedUnread = 0
+                        effectiveUnseen = 0
                     }
                     else -> {
                         effectiveRead = prevRead
                         effectiveOverride = 0
+                        effectiveMarkedUnread = prevUserMarkedUnread
+                        effectiveUnseen = prevUnseen
                     }
                 }
+
+                val isPrio = item.source == HubSource.SMS ||
+                    item.source == HubSource.MMS ||
+                    item.category == HubCategory.MISSED_CALL
 
                 val cv = ContentValues().apply {
                     put(COL_ID, item.id)
@@ -350,10 +464,15 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     put(COL_USER_ID, item.userId)
                     put(COL_TITLE, item.title)
                     put(COL_BODY, item.body)
+                    put(COL_FULL_BODY, item.fullBody.ifBlank { item.body })
                     put(COL_SUB_TEXT, item.subText)
                     put(COL_TIMESTAMP_MS, item.timestampMs)
                     put(COL_IS_READ, effectiveRead)
                     put(COL_USER_READ_OVERRIDE, effectiveOverride)
+                    put(COL_USER_MARKED_UNREAD, effectiveMarkedUnread)
+                    put(COL_IS_UNSEEN, effectiveUnseen)
+                    put(COL_IS_PRIORITY, if (isPrio) 1 else 0)
+                    put(COL_PERSISTENCE_TIER, HubPersistenceTier.PERSIST_CONVERSATION.name)
                     put(COL_PROVIDER_READ, providerReadNow)
                     put(COL_IS_INCOMING, if (item.isIncoming) 1 else 0)
                     put(COL_IS_ACTIVE, 0)
@@ -369,8 +488,6 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 db.insertWithOnConflict(TABLE_ITEMS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
 
-            // Remove non-tombstoned rows deleted externally in system provider; preserve tombstones
-            // until retention prune() expires them so expanding retention never resurrects deleted items.
             for ((staleId, state) in existingState) {
                 if (staleId !in seenIds && state[2] == 0) {
                     db.delete(TABLE_ITEMS, "$COL_ID = ?", arrayOf(staleId))
@@ -394,7 +511,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         try {
             db.query(
                 TABLE_ITEMS,
-                arrayOf(COL_ID, COL_IS_READ, COL_USER_READ_OVERRIDE),
+                arrayOf(COL_ID, COL_IS_READ, COL_USER_READ_OVERRIDE, COL_USER_MARKED_UNREAD, COL_IS_UNSEEN),
                 "$COL_ID IN ($placeholders)",
                 args,
                 null,
@@ -407,6 +524,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                             id = cursor.getString(0),
                             isRead = cursor.getInt(1) != 0,
                             userReadOverride = cursor.getInt(2) != 0,
+                            userMarkedUnread = cursor.getInt(3) != 0,
+                            isUnseen = cursor.getInt(4) != 0,
                         ),
                     )
                 }
@@ -417,7 +536,12 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return result
     }
 
-    fun setReadState(ids: Collection<String>, read: Boolean, nowMs: Long = System.currentTimeMillis()) {
+    fun setReadState(
+        ids: Collection<String>,
+        read: Boolean,
+        explicitUserMarkUnread: Boolean = !read,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
         if (ids.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
@@ -425,6 +549,10 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             val cv = ContentValues().apply {
                 put(COL_IS_READ, if (read) 1 else 0)
                 put(COL_USER_READ_OVERRIDE, 1)
+                put(COL_USER_MARKED_UNREAD, if (!read && explicitUserMarkUnread) 1 else 0)
+                if (read) {
+                    put(COL_IS_UNSEEN, 0)
+                }
                 put(COL_UPDATED_AT_MS, nowMs)
             }
             for (id in ids) {
@@ -439,8 +567,70 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
     }
 
     /**
-     * Marks EVERY visible unread row in SQLite as read (including rows beyond UI display cap).
+     * Clears the unseen Red Splat (`*`) flag when the user opens the Left Drawer (`☰`) or views Hub.
      */
+    fun markAllSeen(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val db = writableDatabase
+        return try {
+            val cv = ContentValues().apply {
+                put(COL_IS_UNSEEN, 0)
+                put(COL_UPDATED_AT_MS, nowMs)
+            }
+            db.update(TABLE_ITEMS, cv, "$COL_IS_UNSEEN = 1", null) > 0
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to mark items seen", e)
+            false
+        }
+    }
+
+    /**
+     * Authentic BB10 "Mark Prior Read": marks all unread items at or before [cutoffTimestampMs]
+     * as read and returns their active status-bar `sbnKey`s.
+     */
+    fun markPriorRead(
+        cutoffTimestampMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Set<String> {
+        val db = writableDatabase
+        val activeKeys = LinkedHashSet<String>()
+        db.beginTransaction()
+        try {
+            db.query(
+                TABLE_ITEMS,
+                arrayOf(COL_SBN_KEY),
+                "$COL_DELETED = 0 AND $COL_IS_READ = 0 AND $COL_TIMESTAMP_MS <= ? AND $COL_SBN_KEY IS NOT NULL",
+                arrayOf(cutoffTimestampMs.toString()),
+                null,
+                null,
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    c.getString(0)?.let { activeKeys.add(it) }
+                }
+            }
+
+            val cv = ContentValues().apply {
+                put(COL_IS_READ, 1)
+                put(COL_IS_UNSEEN, 0)
+                put(COL_USER_MARKED_UNREAD, 0)
+                put(COL_USER_READ_OVERRIDE, 1)
+                put(COL_UPDATED_AT_MS, nowMs)
+            }
+            db.update(
+                TABLE_ITEMS,
+                cv,
+                "$COL_DELETED = 0 AND $COL_IS_READ = 0 AND $COL_TIMESTAMP_MS <= ?",
+                arrayOf(cutoffTimestampMs.toString()),
+            )
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to mark prior items read", e)
+        } finally {
+            db.endTransaction()
+        }
+        return activeKeys
+    }
+
     fun markAllVisibleRead(nowMs: Long = System.currentTimeMillis()): Set<String> {
         val db = writableDatabase
         val activeKeys = LinkedHashSet<String>()
@@ -462,6 +652,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
             val cv = ContentValues().apply {
                 put(COL_IS_READ, 1)
+                put(COL_IS_UNSEEN, 0)
+                put(COL_USER_MARKED_UNREAD, 0)
                 put(COL_USER_READ_OVERRIDE, 1)
                 put(COL_UPDATED_AT_MS, nowMs)
             }
@@ -483,6 +675,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             val cv = ContentValues().apply {
                 put(COL_DELETED, 1)
                 put(COL_IS_READ, 1)
+                put(COL_IS_UNSEEN, 0)
+                put(COL_USER_MARKED_UNREAD, 0)
                 put(COL_USER_READ_OVERRIDE, 1)
                 put(COL_UPDATED_AT_MS, nowMs)
             }
@@ -510,6 +704,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     put(COL_DELETED, 0)
                     put(COL_IS_READ, if (meta.isRead) 1 else 0)
                     put(COL_USER_READ_OVERRIDE, if (meta.userReadOverride) 1 else 0)
+                    put(COL_USER_MARKED_UNREAD, if (meta.userMarkedUnread) 1 else 0)
+                    put(COL_IS_UNSEEN, if (meta.isUnseen) 1 else 0)
                     put(COL_UPDATED_AT_MS, nowMs)
                 }
                 db.update(TABLE_ITEMS, cv, "$COL_ID = ?", arrayOf(meta.id))
@@ -587,6 +783,11 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
     private fun Cursor.toHubItem(): HubItem {
         val source = runCatching { HubSource.valueOf(getString(1)) }.getOrDefault(HubSource.NOTIFICATION)
         val category = runCatching { HubCategory.valueOf(getString(2)) }.getOrDefault(HubCategory.SYSTEM)
+        val body = getString(7) ?: ""
+        val fullBody = getString(8)?.takeIf { it.isNotEmpty() } ?: body
+        val tier = runCatching { HubPersistenceTier.valueOf(getString(15)) }
+            .getOrDefault(HubPersistenceTier.PERSIST_CONTENT)
+
         return HubItem(
             id = getString(0),
             source = source,
@@ -595,25 +796,31 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             appName = getString(4),
             userId = getInt(5),
             title = getString(6),
-            body = getString(7),
-            subText = getString(8) ?: "",
-            timestampMs = getLong(9),
-            isRead = getInt(10) != 0,
-            isActiveNotification = getInt(11) != 0,
-            isIncoming = getInt(12) != 0,
-            sbnKey = getString(13),
-            contactAddress = getString(14),
-            threadId = getLong(15),
-            callType = getInt(16),
-            callDurationSec = getLong(17),
-            contentHash = getString(18) ?: "",
+            body = body,
+            fullBody = fullBody,
+            subText = getString(9) ?: "",
+            timestampMs = getLong(10),
+            isRead = getInt(11) != 0,
+            isUnseen = getInt(12) != 0,
+            userMarkedUnread = getInt(13) != 0,
+            isPriority = getInt(14) != 0,
+            persistenceTier = tier,
+            conversationShortcutId = getString(16)?.takeIf { it.isNotBlank() },
+            isActiveNotification = getInt(17) != 0,
+            isIncoming = getInt(18) != 0,
+            sbnKey = getString(19),
+            contactAddress = getString(20),
+            threadId = getLong(21),
+            callType = getInt(22),
+            callDurationSec = getLong(23),
+            contentHash = getString(24) ?: "",
         )
     }
 
     companion object {
         private const val TAG = "HubDatabaseHelper"
         private const val DB_NAME = "bb10_hub_v1.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_ITEMS = "hub_items"
 
         private const val COL_ID = "id"
@@ -624,10 +831,16 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         private const val COL_USER_ID = "user_id"
         private const val COL_TITLE = "title"
         private const val COL_BODY = "body"
+        private const val COL_FULL_BODY = "full_body"
         private const val COL_SUB_TEXT = "sub_text"
         private const val COL_TIMESTAMP_MS = "timestamp_ms"
         private const val COL_IS_READ = "is_read"
         private const val COL_USER_READ_OVERRIDE = "user_read_override"
+        private const val COL_USER_MARKED_UNREAD = "user_marked_unread"
+        private const val COL_IS_UNSEEN = "is_unseen"
+        private const val COL_IS_PRIORITY = "is_priority"
+        private const val COL_PERSISTENCE_TIER = "persistence_tier"
+        private const val COL_SHORTCUT_ID = "shortcut_id"
         private const val COL_PROVIDER_READ = "provider_read"
         private const val COL_IS_INCOMING = "is_incoming"
         private const val COL_IS_ACTIVE = "is_active"
@@ -652,9 +865,15 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             COL_USER_ID,
             COL_TITLE,
             COL_BODY,
+            COL_FULL_BODY,
             COL_SUB_TEXT,
             COL_TIMESTAMP_MS,
             COL_IS_READ,
+            COL_IS_UNSEEN,
+            COL_USER_MARKED_UNREAD,
+            COL_IS_PRIORITY,
+            COL_PERSISTENCE_TIER,
+            COL_SHORTCUT_ID,
             COL_IS_ACTIVE,
             COL_IS_INCOMING,
             COL_SBN_KEY,

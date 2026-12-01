@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+  SPDX-License-Identifier: Apache-2.0
+-->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="bb10_instant_preview_reply_hint">Reply to <xliff:g id="sender" example="Alice">%1$s</xliff:g>…</string>
+    <string name="bb10_instant_preview_cd_reply">Reply</string>
+    <string name="bb10_instant_preview_cd_dismiss">Dismiss preview</string>
+    <string name="bb10_instant_preview_cd_send">Send reply</string>
+    <string name="bb10_instant_preview_cd_answer">Answer call</string>
+    <string name="bb10_instant_preview_cd_decline">Decline call</string>
+    <string name="bb10_instant_preview_copy_code">Copy <xliff:g id="code" example="482910">%1$s</xliff:g></string>
+    <string name="bb10_toast_code_copied">Verification code copied</string>
+    <string name="bb10_dialog_cd_close">Close dialog</string>
+    <string name="bb10_progress_toast_complete">Transfer complete</string>
+    <string name="bb10_progress_toast_cd_minimize">Minimize progress toast</string>
+    <string name="bb10_progress_toast_cd_expand">Expand progress toast</string>
+</resources>

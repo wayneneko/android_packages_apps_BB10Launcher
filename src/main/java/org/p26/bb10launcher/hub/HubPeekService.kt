@@ -7,8 +7,6 @@ package org.p26.bb10launcher.hub
 
 import android.app.Service
 import android.content.Intent
-import android.content.res.Configuration
-import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -17,10 +15,8 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.util.Log
-import android.view.ContextThemeWrapper
-import android.view.Display
-import android.view.SurfaceControlViewHost
-import android.view.View
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,18 +24,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.BB10LauncherApplication
-import org.p26.bb10launcher.R
-import java.lang.ref.WeakReference
 
 /**
- * Privileged bound service supplying QuickStep (`Launcher3QuickStep`) with:
- * 1. An off-screen [SurfaceControlViewHost.SurfacePackage] rendering [HubPeekContentView] for
- *    zero-blur, stationary left-edge drawer Hub Peek inside any foreground app (Video 3).
- * 2. Live unread summary counts (notifications / SMS / missed calls) for the left Peek column.
- * 3. Instant [MSG_FULL_HUB_VISIBLE] notification once [org.p26.bb10launcher.LauncherActivity]
- *    renders its interactive `HubPageView`, enabling zero-flash commit handoff.
+ * Lightweight privileged bound service supplying `SystemUI`'s `BB10LockscreenNotificationRepository`
+ * with:
+ * 1. Live 5-category unread summary counts plus unread provider / persisted Hub items (`SMS`, `MMS`,
+ *    `CALL`, and dismissed persisted unread notifications) for BB10 Lockscreen fusion.
+ * 2. Instant [MSG_FULL_HUB_VISIBLE] notification once [org.p26.bb10launcher.LauncherActivity]
+ *    renders its interactive `HubPageView`, advancing lockscreen Red Spark (`*`) seen timestamps.
  *
- * Protected by `android.permission.CONTROL_REMOTE_APP_TRANSITION_ANIMATIONS` in AndroidManifest.
+ * All off-screen `SurfaceControlViewHost` rendering has been retired now that in-app Peek runs
+ * in-process inside `LauncherActivity`. When `!app.prefs.isBB10UiEnabled()`, Hub state collection
+ * stops and client registrations are ignored/cleared.
  */
 class HubPeekService : Service() {
 
@@ -49,43 +45,30 @@ class HubPeekService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateCollectJob: Job? = null
 
-    private var clientMessenger: Messenger? = null
-    private var surfaceHost: SurfaceControlViewHost? = null
-    private var hubContentView: HubPeekContentView? = null
-
-    // Last requested surface parameters so dark-mode / config changes can rebuild cleanly
-    private var lastHostToken: IBinder? = null
-    private var lastDisplayId: Int = Display.DEFAULT_DISPLAY
-    private var lastWidth: Int = 0
-    private var lastHeight: Int = 0
-    private var lastTopInset: Int = 0
-    private var lastBottomInset: Int = 0
-    private var lastNightModeMask: Int = 0
+    private val clients = ConcurrentHashMap<IBinder, Messenger>()
+    private val deathRecipients = ConcurrentHashMap<IBinder, IBinder.DeathRecipient>()
 
     private val incomingHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
+            if (!app.prefs.isBB10UiEnabled()) {
+                stopObservingHubState()
+                clearAllClients()
+                return
+            }
             when (msg.what) {
                 MSG_REGISTER_CLIENT -> {
-                    clientMessenger = msg.replyTo
-                    startObservingHubState()
-                    pushUnreadCounts(app.hubRepository.uiState.value)
-                }
-                MSG_REQUEST_HUB_SURFACE -> {
-                    if (msg.replyTo != null) {
-                        clientMessenger = msg.replyTo
+                    val replyTo = msg.replyTo
+                    if (replyTo != null) {
+                        registerClient(replyTo)
+                        startObservingHubState()
+                        sendUnreadCountsTo(replyTo, app.hubRepository.uiState.value)
                     }
-                    startObservingHubState()
-                    val data = msg.data
-                    val hostToken = data?.getBinder(KEY_HOST_TOKEN)
-                    val displayId = data?.getInt(KEY_DISPLAY_ID, Display.DEFAULT_DISPLAY)
-                        ?: Display.DEFAULT_DISPLAY
-                    val topInset = data?.getInt(KEY_TOP_INSET, 0) ?: 0
-                    val bottomInset = data?.getInt(KEY_BOTTOM_INSET, 0) ?: 0
-                    buildAndSendSurface(hostToken, displayId, msg.arg1, msg.arg2, topInset, bottomInset)
                 }
-                MSG_RELEASE_HUB_SURFACE -> {
-                    releaseSurfaceHost()
-                    lastHostToken = null
+                MSG_UNREGISTER_CLIENT -> {
+                    val binder = msg.replyTo?.binder
+                    if (binder != null) {
+                        unregisterClient(binder)
+                    }
                 }
                 else -> super.handleMessage(msg)
             }
@@ -96,28 +79,28 @@ class HubPeekService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        lastNightModeMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         activeService = WeakReference(this)
     }
 
-    override fun onBind(intent: Intent?): IBinder {
+    override fun onBind(intent: Intent?): IBinder? {
         activeService = WeakReference(this)
+        if (!app.prefs.isBB10UiEnabled()) {
+            stopObservingHubState()
+            clearAllClients()
+            return null
+        }
         return serviceMessenger.binder
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopObservingHubState()
-        releaseSurfaceHost()
-        clientMessenger = null
-        lastHostToken = null
+        clearAllClients()
         return false
     }
 
     override fun onDestroy() {
         stopObservingHubState()
-        releaseSurfaceHost()
-        clientMessenger = null
-        lastHostToken = null
+        clearAllClients()
         scope.cancel()
         if (activeService.get() === this) {
             activeService = WeakReference(null)
@@ -125,31 +108,55 @@ class HubPeekService : Service() {
         super.onDestroy()
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        val newNightMask = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        if (newNightMask != lastNightModeMask) {
-            lastNightModeMask = newNightMask
-            val token = lastHostToken
-            if (token != null && lastWidth > 0 && lastHeight > 0 && clientMessenger != null) {
-                buildAndSendSurface(
-                    hostToken = token,
-                    displayId = lastDisplayId,
-                    width = lastWidth,
-                    height = lastHeight,
-                    topInset = lastTopInset,
-                    bottomInset = lastBottomInset,
-                )
+    private fun registerClient(replyTo: Messenger) {
+        val binder = replyTo.binder ?: return
+        clients[binder] = replyTo
+        if (!deathRecipients.containsKey(binder)) {
+            val recipient = IBinder.DeathRecipient {
+                incomingHandler.post { unregisterClient(binder) }
+            }
+            try {
+                binder.linkToDeath(recipient, 0)
+                deathRecipients[binder] = recipient
+            } catch (e: RemoteException) {
+                Log.w(TAG, "Client binder already dead on register", e)
+                clients.remove(binder)
             }
         }
     }
 
+    private fun unregisterClient(binder: IBinder) {
+        clients.remove(binder)
+        deathRecipients.remove(binder)?.let { recipient ->
+            runCatching { binder.unlinkToDeath(recipient, 0) }
+        }
+        if (clients.isEmpty()) {
+            stopObservingHubState()
+        }
+    }
+
+    private fun clearAllClients() {
+        for ((binder, recipient) in deathRecipients) {
+            runCatching { binder.unlinkToDeath(recipient, 0) }
+        }
+        deathRecipients.clear()
+        clients.clear()
+    }
+
     private fun startObservingHubState() {
+        if (!app.prefs.isBB10UiEnabled()) {
+            stopObservingHubState()
+            return
+        }
         if (stateCollectJob?.isActive == true) return
         stateCollectJob = scope.launch {
             app.hubRepository.uiState.collect { state ->
-                hubContentView?.bindState(state)
-                pushUnreadCounts(state)
+                if (!app.prefs.isBB10UiEnabled()) {
+                    stopObservingHubState()
+                    clearAllClients()
+                    return@collect
+                }
+                broadcastUnreadCounts(state)
             }
         }
     }
@@ -159,140 +166,172 @@ class HubPeekService : Service() {
         stateCollectJob = null
     }
 
-    private fun buildAndSendSurface(
-        hostToken: IBinder?,
-        displayId: Int,
-        width: Int,
-        height: Int,
-        topInset: Int,
-        bottomInset: Int,
-    ) {
-        if (hostToken == null || width <= 0 || height <= 0) {
-            Log.w(TAG, "Ignoring invalid Hub surface request: w=$width h=$height token=$hostToken")
-            return
+    private fun buildUnreadCountsBundle(state: HubUiState): Bundle {
+        val peek = state.peekCounts
+
+        val seenIds = HashSet<String>()
+        val unreadCandidates = ArrayList<HubItem>(MAX_LOCKSCREEN_PROV_ITEMS)
+        for (item in state.peekItems) {
+            if (!item.isRead && seenIds.add(item.id)) {
+                unreadCandidates.add(item)
+            }
+        }
+        for (item in state.items) {
+            if (!item.isRead && seenIds.add(item.id)) {
+                unreadCandidates.add(item)
+            }
         }
 
-        lastHostToken = hostToken
-        lastDisplayId = displayId
-        lastWidth = width
-        lastHeight = height
-        lastTopInset = topInset
-        lastBottomInset = bottomInset
+        val providerUnread = unreadCandidates
+            .filter {
+                it.source == HubSource.SMS ||
+                    it.source == HubSource.MMS ||
+                    it.source == HubSource.CALL
+            }
+            .sortedByDescending { it.timestampMs }
 
-        val displayManager = getSystemService(DisplayManager::class.java)
-        val display = displayManager?.getDisplay(displayId)
-            ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
-        if (display == null) {
-            Log.w(TAG, "No display found for id=$displayId")
-            return
+        val dismissedPersistedNotifs = unreadCandidates
+            .filter { it.source == HubSource.NOTIFICATION && !it.isActiveNotification }
+            .sortedByDescending { it.timestampMs }
+
+        val selected = ArrayList<HubItem>(MAX_LOCKSCREEN_PROV_ITEMS)
+        for (item in providerUnread) {
+            if (selected.size >= MAX_LOCKSCREEN_PROV_ITEMS) break
+            selected.add(item)
+        }
+        for (item in dismissedPersistedNotifs) {
+            if (selected.size >= MAX_LOCKSCREEN_PROV_ITEMS) break
+            selected.add(item)
         }
 
-        releaseSurfaceHost()
+        val count = selected.size
+        val ids = ArrayList<String>(count)
+        val cats = IntArray(count)
+        val titles = ArrayList<String>(count)
+        val bodies = ArrayList<String>(count)
+        val times = LongArray(count)
+        val sbnKeys = ArrayList<String>(count)
+        val appNames = ArrayList<String>(count)
 
-        try {
-            val displayContext = createDisplayContext(display)
-                .createConfigurationContext(Configuration(resources.configuration))
-            val themedContext = ContextThemeWrapper(displayContext, R.style.Theme_BB10Launcher)
-            val contentView = HubPeekContentView(themedContext).apply {
-                configure(app.iconLoader)
-                applySystemInsets(topInset, bottomInset)
-                bindState(app.hubRepository.uiState.value)
-                // Force immediate initial measure/layout before sending package
-                measure(
-                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-                )
-                layout(0, 0, width, height)
-            }
+        for (i in 0 until count) {
+            val item = selected[i]
+            ids.add(item.id)
+            cats[i] = mapLockscreenCategoryCode(item)
+            titles.add(item.title.ifBlank { item.appName })
+            bodies.add(item.body.ifBlank { item.subText })
+            times[i] = item.timestampMs
+            sbnKeys.add(item.allSbnKeys().joinToString("\n"))
+            appNames.add(item.appName)
+        }
 
-            val host = SurfaceControlViewHost(themedContext, display, hostToken)
-            host.setView(contentView, width, height)
-
-            surfaceHost = host
-            hubContentView = contentView
-
-            val pkg = host.surfacePackage
-            if (pkg != null) {
-                try {
-                    sendMessageToClient(
-                        Message.obtain(null, MSG_HUB_SURFACE_PACKAGE, width, height).apply {
-                            data = Bundle().apply {
-                                putParcelable(KEY_SURFACE_PACKAGE, pkg)
-                            }
-                        },
-                    )
-                } finally {
-                    // Parceling via Messenger does not auto-release the sender's SurfaceControl copy
-                    pkg.release()
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to create SurfaceControlViewHost for Hub Peek", e)
-            releaseSurfaceHost()
+        return Bundle().apply {
+            putInt(KEY_UNREAD_EMAIL, peek.emailCount)
+            putInt(KEY_UNREAD_MESSAGES, peek.messageCount)
+            putInt(KEY_UNREAD_CALLS, peek.missedCallCount)
+            putInt(KEY_UNREAD_TOTAL, state.totalUnreadCount)
+            putStringArrayList(KEY_LS_PROV_IDS, ids)
+            putIntArray(KEY_LS_PROV_CATS, cats)
+            putStringArrayList(KEY_LS_PROV_TITLES, titles)
+            putStringArrayList(KEY_LS_PROV_BODIES, bodies)
+            putLongArray(KEY_LS_PROV_TIMES, times)
+            putStringArrayList(KEY_LS_PROV_SBN_KEYS, sbnKeys)
+            putStringArrayList(KEY_LS_PROV_APP_NAMES, appNames)
         }
     }
 
-    private fun pushUnreadCounts(state: HubUiState) {
+    private fun mapLockscreenCategoryCode(item: HubItem): Int {
+        return when {
+            item.source == HubSource.CALL || item.category == HubCategory.MISSED_CALL -> CAT_CODE_CALL
+            item.source == HubSource.SMS ||
+                item.source == HubSource.MMS ||
+                item.category == HubCategory.SMS -> CAT_CODE_SMS
+            item.category == HubCategory.EMAIL -> CAT_CODE_EMAIL
+            item.category == HubCategory.MESSAGE -> CAT_CODE_CHAT
+            else -> CAT_CODE_BELL
+        }
+    }
+
+    private fun sendUnreadCountsTo(target: Messenger, state: HubUiState) {
+        val peek = state.peekCounts
         val msg = Message.obtain(
             null,
             MSG_UNREAD_COUNTS,
-            state.unreadNotificationCount,
-            state.unreadSmsCount,
+            peek.generalCount,
+            peek.smsCount,
         ).apply {
-            data = Bundle().apply {
-                putInt(KEY_UNREAD_CALLS, state.unreadCallCount)
-                putInt(KEY_UNREAD_TOTAL, state.totalUnreadCount)
-            }
+            data = buildUnreadCountsBundle(state)
         }
-        sendMessageToClient(msg)
+        sendToClientSafely(target.binder, target, msg)
+    }
+
+    private fun broadcastUnreadCounts(state: HubUiState) {
+        if (clients.isEmpty()) return
+        val peek = state.peekCounts
+        val sharedPayload = buildUnreadCountsBundle(state)
+        for ((binder, client) in clients) {
+            val msg = Message.obtain(
+                null,
+                MSG_UNREAD_COUNTS,
+                peek.generalCount,
+                peek.smsCount,
+            ).apply {
+                data = Bundle(sharedPayload)
+            }
+            sendToClientSafely(binder, client, msg)
+        }
     }
 
     private fun sendFullHubVisibleInternal() {
-        sendMessageToClient(Message.obtain(null, MSG_FULL_HUB_VISIBLE))
+        if (!app.prefs.isBB10UiEnabled() || clients.isEmpty()) return
+        for ((binder, client) in clients) {
+            sendToClientSafely(binder, client, Message.obtain(null, MSG_FULL_HUB_VISIBLE))
+        }
     }
 
-    private fun sendMessageToClient(msg: Message) {
-        val client = clientMessenger ?: return
+    private fun sendToClientSafely(binder: IBinder?, client: Messenger, msg: Message) {
         try {
             client.send(msg)
         } catch (e: RemoteException) {
-            Log.w(TAG, "Client messenger dead, clearing reference", e)
-            clientMessenger = null
+            Log.w(TAG, "Client messenger dead, removing registration", e)
+            if (binder != null) {
+                unregisterClient(binder)
+            }
         }
-    }
-
-    private fun releaseSurfaceHost() {
-        try {
-            surfaceHost?.release()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing SurfaceControlViewHost", e)
-        }
-        surfaceHost = null
-        hubContentView = null
     }
 
     companion object {
         private const val TAG = "HubPeekService"
+        private const val MAX_LOCKSCREEN_PROV_ITEMS = 25
+
+        private const val CAT_CODE_BELL = 1
+        private const val CAT_CODE_EMAIL = 2
+        private const val CAT_CODE_SMS = 3
+        private const val CAT_CODE_CHAT = 4
+        private const val CAT_CODE_CALL = 5
 
         const val ACTION_HUB_PEEK = "org.p26.bb10launcher.action.HUB_PEEK"
 
         // Client -> Service
         const val MSG_REGISTER_CLIENT = 1
-        const val MSG_REQUEST_HUB_SURFACE = 2
-        const val MSG_RELEASE_HUB_SURFACE = 3
+        const val MSG_UNREGISTER_CLIENT = 4
 
         // Service -> Client
-        const val MSG_HUB_SURFACE_PACKAGE = 101
         const val MSG_UNREAD_COUNTS = 102
         const val MSG_FULL_HUB_VISIBLE = 103
 
-        const val KEY_HOST_TOKEN = "host_token"
-        const val KEY_DISPLAY_ID = "display_id"
-        const val KEY_TOP_INSET = "top_inset"
-        const val KEY_BOTTOM_INSET = "bottom_inset"
-        const val KEY_SURFACE_PACKAGE = "surface_package"
+        const val KEY_UNREAD_EMAIL = "unread_email"
+        const val KEY_UNREAD_MESSAGES = "unread_messages"
         const val KEY_UNREAD_CALLS = "unread_calls"
         const val KEY_UNREAD_TOTAL = "unread_total"
+
+        // Lockscreen secondary provider/Hub sync payload keys
+        const val KEY_LS_PROV_IDS = "ls_prov_ids"
+        const val KEY_LS_PROV_CATS = "ls_prov_cats"
+        const val KEY_LS_PROV_TITLES = "ls_prov_titles"
+        const val KEY_LS_PROV_BODIES = "ls_prov_bodies"
+        const val KEY_LS_PROV_TIMES = "ls_prov_times"
+        const val KEY_LS_PROV_SBN_KEYS = "ls_prov_sbn_keys"
+        const val KEY_LS_PROV_APP_NAMES = "ls_prov_app_names"
 
         @Volatile
         private var activeService: WeakReference<HubPeekService?> = WeakReference(null)
@@ -300,6 +339,15 @@ class HubPeekService : Service() {
         fun notifyFullHubVisible() {
             activeService.get()?.let { service ->
                 service.incomingHandler.post { service.sendFullHubVisibleInternal() }
+            }
+        }
+
+        internal fun onModeDisabled() {
+            activeService.get()?.let { service ->
+                service.incomingHandler.post {
+                    service.stopObservingHubState()
+                    service.clearAllClients()
+                }
             }
         }
     }

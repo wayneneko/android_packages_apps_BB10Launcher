@@ -10,7 +10,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -21,12 +23,18 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.ui.hub.HubBottomActionBarView
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons
+import org.p26.bb10launcher.ui.hub.HubStickyDateHeaderDecoration
 import org.p26.bb10launcher.ui.hub.HubTimelineAdapter
 import org.p26.bb10launcher.util.IconLoader
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Lightweight, read-only BlackBerry Hub view pixel-aligned with [org.p26.bb10launcher.ui.hub.HubPageView].
+ * Lightweight, read-only BlackBerry Hub view pixel-aligned 1:1 with [org.p26.bb10launcher.ui.hub.HubPageView]
+ * (including the `#000000` status bar spacer, `#F0F0F0` `BlackBerry Hub` top title bar, `4dp`
+ * `#0092CC` cyan rule, sticky date headers, and 5-slot bottom action bar).
  *
  * Shared between:
  * 1. In-launcher bottom-bezel Flow Peek/Drawer (stationary underlay beneath `ViewPager2`), and
@@ -41,9 +49,15 @@ class HubPeekContentView @JvmOverloads constructor(
     private val d = resources.displayMetrics.density
 
     private val contentColumn: LinearLayout
-    private val topBarSpacer: View
+    private val statusBarSpacer: View
+    private val header: LinearLayout
+    private val titleText: TextView
+    private val calendarIcon: ImageView
+    private val headerActionDivider: View
+    private val triageIcon: ImageView
     private val recyclerView: RecyclerView
     private val emptyStateView: LinearLayout
+    private val bottomActionBar: HubBottomActionBarView
 
     private var adapter: HubTimelineAdapter? = null
     private var topInsetPx: Int = 0
@@ -57,34 +71,102 @@ class HubPeekContentView @JvmOverloads constructor(
 
     init {
         setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_bg))
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
 
         contentColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
         addView(contentColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        // 1. Exact top spacer matching the Peek solid charcoal Date bar (`topInsetPx + 26dp`).
-        //    Matches real BB10 OS 10.3 (Video 2 `00:08` & Video 3 `00:23`): during Peek/Drawer the
-        //    dark Date bar cleanly replaces the Hub title bar, followed directly by the cerulean
-        //    hairline and live timeline with zero half-clipped header glyphs.
-        topBarSpacer = View(context).apply {
-            setBackgroundColor(0xFF1E2024.toInt())
+        // 0. Pure #000000 single-row status bar band matching HubPageView 1:1
+        statusBarSpacer = View(context).apply {
+            setBackgroundColor(Color.BLACK)
         }
         contentColumn.addView(
-            topBarSpacer,
+            statusBarSpacer,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (PEEK_DATE_ROW_DP * d).toInt(),
+                dp(DEFAULT_STATUS_BAR_DP),
             ),
         )
 
-        // 2. Signature 2dp BB10 cerulean hairline directly beneath the Peek Date bar
+        // 1. Authentic BB10 #F0F0F0 Top Header Bar ("BlackBerry Hub" + Calendar chevron + Triage icon)
+        header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_bg))
+            minimumHeight = dp(48f)
+            setPadding(dp(14f), dp(8f), dp(6f), dp(8f))
+        }
+
+        titleText = TextView(context).apply {
+            text = context.getString(R.string.page_hub_title)
+            setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_header_text))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f,
+            ).apply {
+                marginEnd = dp(8f)
+            }
+        }
+
+        val headerIconColor = ContextCompat.getColor(context, R.color.bb10_hub_header_icon)
+        val iconPad = dp(9f)
+
+        calendarIcon = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(iconPad, iconPad, iconPad, iconPad)
+            setImageDrawable(
+                HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.CHEVRON_DOWN, headerIconColor),
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(40f), dp(40f))
+        }
+
+        headerActionDivider = View(context).apply {
+            setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_divider))
+            layoutParams = LinearLayout.LayoutParams(max(1, dp(1f)), dp(22f)).apply {
+                marginStart = dp(2f)
+                marginEnd = dp(2f)
+            }
+        }
+
+        triageIcon = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(iconPad, iconPad, iconPad, iconPad)
+            setImageDrawable(
+                HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.TRIAGE_TOGGLE, headerIconColor),
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(42f), dp(40f))
+        }
+
+        header.addView(titleText)
+        header.addView(calendarIcon)
+        header.addView(headerActionDivider)
+        header.addView(triageIcon)
+        contentColumn.addView(
+            header,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        // 2. Signature 4dp BB10 cerulean bottom rule matching HubPageView 1:1
         val accentLine = View(context).apply {
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_accent))
         }
         contentColumn.addView(
             accentLine,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (2 * d).toInt()),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                max(4, dp(4f)),
+            ),
         )
 
         // 3. Timeline container
@@ -104,29 +186,29 @@ class HubPeekContentView @JvmOverloads constructor(
         emptyStateView = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding((28 * d).toInt(), (24 * d).toInt(), (28 * d).toInt(), (24 * d).toInt())
+            setPadding(dp(32f), dp(32f), dp(32f), dp(72f))
             visibility = GONE
         }
         val emptyIcon = ImageView(context).apply {
             setImageResource(R.drawable.ic_bb10_hub_large)
-            alpha = 0.35f
-            layoutParams = LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt()).apply {
-                bottomMargin = (10 * d).toInt()
+            alpha = 0.55f
+            layoutParams = LinearLayout.LayoutParams(dp(44f), dp(44f)).apply {
+                bottomMargin = dp(12f)
             }
         }
         val emptyTitle = TextView(context).apply {
             text = context.getString(R.string.hub_empty_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
-            textSize = 15f
+            textSize = 16f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
         }
         val emptySub = TextView(context).apply {
             text = context.getString(R.string.hub_empty_subtitle)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
-            textSize = 12.5f
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, (4 * d).toInt(), 0, 0)
+            setPadding(0, dp(6f), 0, 0)
         }
         emptyStateView.addView(emptyIcon)
         emptyStateView.addView(emptyTitle)
@@ -140,35 +222,74 @@ class HubPeekContentView @JvmOverloads constructor(
             timelineContainer,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
         )
+
+        // 4. Read-only 5-slot BB10 Bottom Action Bar matching HubPageView 1:1 on commit handoff
+        bottomActionBar = HubBottomActionBarView(context).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        addView(
+            bottomActionBar,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
+        )
+        syncBottomPadding()
     }
 
     fun configure(iconLoader: IconLoader) {
         if (adapter != null) return
         val readOnlyListener = object : HubTimelineAdapter.RowListener {
             override fun onItemClicked(item: HubItem) = Unit
-            override fun onItemLongClicked(item: HubItem) = Unit
-            override fun onInlineReplyClicked(item: HubItem) = Unit
+            override fun onItemLongPressStarted(item: HubItem, rawY: Float) = Unit
+            override fun onInlineReplyOrOtpClicked(item: HubItem) = Unit
+            override fun onInlineDeleteClicked(item: HubItem) = Unit
         }
-        adapter = HubTimelineAdapter(context, iconLoader, readOnlyListener).also {
-            recyclerView.adapter = it
-        }
+        val timelineAdapter = HubTimelineAdapter(context, iconLoader, readOnlyListener)
+        adapter = timelineAdapter
+        recyclerView.adapter = timelineAdapter
+        recyclerView.addItemDecoration(HubStickyDateHeaderDecoration(context, timelineAdapter))
     }
 
     fun applySystemInsets(topInset: Int, bottomInset: Int) {
         topInsetPx = topInset.coerceAtLeast(0)
         bottomInsetPx = bottomInset.coerceAtLeast(0)
-        val targetSpacerH = topInsetPx + (PEEK_DATE_ROW_DP * d).toInt()
-        val lp = topBarSpacer.layoutParams
+        val targetSpacerH = if (topInsetPx > 0) topInsetPx else dp(DEFAULT_STATUS_BAR_DP)
+        val lp = statusBarSpacer.layoutParams
         if (lp != null && lp.height != targetSpacerH) {
             lp.height = targetSpacerH
-            topBarSpacer.layoutParams = lp
+            statusBarSpacer.layoutParams = lp
         }
-        recyclerView.setPadding(0, 0, 0, bottomInsetPx + (12 * d).toInt())
+        bottomActionBar.applyBottomInset(bottomInsetPx)
+        syncBottomPadding()
     }
 
     fun bindState(state: HubUiState) {
-        val items = state.peekItems.ifEmpty { state.items.take(30) }
+        titleText.text = when (val f = state.activeFilter) {
+            HubFilter.All -> context.getString(R.string.page_hub_title)
+            HubFilter.Priority -> context.getString(R.string.hub_filter_priority)
+            HubFilter.Unread -> context.getString(R.string.hub_filter_unread)
+            HubFilter.Notifications -> context.getString(R.string.hub_filter_notifications)
+            HubFilter.Sms -> context.getString(R.string.hub_filter_sms)
+            HubFilter.Calls -> context.getString(R.string.hub_filter_calls)
+            HubFilter.Bluetooth -> context.getString(R.string.hub_filter_bluetooth)
+            is HubFilter.ByPackage -> f.appName
+        }
+
+        val calVis = if (state.calendarEnabled) VISIBLE else GONE
+        calendarIcon.visibility = calVis
+        headerActionDivider.visibility = calVis
+
+        bottomActionBar.bindState(
+            hasUnseenSplat = state.hasAnyUnseen,
+            priorityActive = state.activeFilter == HubFilter.Priority,
+        )
+
+        val items = if (state.activeFilter == HubFilter.All && state.searchQuery.isEmpty()) {
+            state.peekItems.ifEmpty { state.items.take(30) }
+        } else {
+            state.items.take(30)
+        }
         adapter?.submitHubItems(context, items)
+        recyclerView.invalidateItemDecorations()
         if (items.isEmpty()) {
             emptyStateView.visibility = VISIBLE
             recyclerView.visibility = GONE
@@ -176,6 +297,10 @@ class HubPeekContentView @JvmOverloads constructor(
             emptyStateView.visibility = GONE
             recyclerView.visibility = VISIBLE
         }
+    }
+
+    fun refreshIcons() {
+        adapter?.refreshIcons()
     }
 
     /**
@@ -197,7 +322,15 @@ class HubPeekContentView @JvmOverloads constructor(
         }
     }
 
+    private fun syncBottomPadding() {
+        val listBottomPad = bottomActionBar.barStripHeightPx + bottomInsetPx + dp(18f)
+        recyclerView.setPadding(0, 0, 0, listBottomPad)
+        emptyStateView.setPadding(dp(32f), dp(32f), dp(32f), listBottomPad)
+    }
+
+    private fun dp(value: Float): Int = (value * d).roundToInt()
+
     companion object {
-        const val PEEK_DATE_ROW_DP = 26f
+        private const val DEFAULT_STATUS_BAR_DP = 26f
     }
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+  SPDX-License-Identifier: Apache-2.0
+-->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="bb10_instant_preview_reply_hint">回复 <xliff:g id="sender" example="张三">%1$s</xliff:g>…</string>
+    <string name="bb10_instant_preview_cd_reply">快捷回复</string>
+    <string name="bb10_instant_preview_cd_dismiss">收起预览</string>
+    <string name="bb10_instant_preview_cd_send">发送回复</string>
+    <string name="bb10_instant_preview_cd_answer">接听来电</string>
+    <string name="bb10_instant_preview_cd_decline">挂断来电</string>
+    <string name="bb10_instant_preview_copy_code">复制 <xliff:g id="code" example="482910">%1$s</xliff:g></string>
+    <string name="bb10_toast_code_copied">验证码已复制</string>
+    <string name="bb10_dialog_cd_close">关闭弹窗</string>
+    <string name="bb10_progress_toast_complete">传输已完成</string>
+    <string name="bb10_progress_toast_cd_minimize">最小化进度提示</string>
+    <string name="bb10_progress_toast_cd_expand">展开进度提示</string>
+</resources>

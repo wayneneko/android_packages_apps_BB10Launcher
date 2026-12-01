@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Iconic BlackBerry 10 red circular splat with bold white asterisk -->
+<!--
+    Native BB10 OS 10.3 Red Spark ("小红花" / Splat) badge matched 1:1 to SystemUI Lockscreen
+    BB10CategoryGlyphRenderer.drawSparkBadge:
+      - Crisp borderless #FF3333 circular disc (R = 11.0 in 24x24 viewport)
+      - Subtle circular ambient shadow strictly inside [0..24] for contrast over bright/red icons
+      - 5-spoke (-90° + k * 72°) rounded pure-white asterisk (armR/R = 9.5/17, strokeW/R = 2.4/17)
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="20dp"
-    android:height="20dp"
-    android:viewportWidth="20"
-    android:viewportHeight="20">
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
     <path
-        android:fillColor="@color/bb10_splat_red"
-        android:pathData="M10,1a9,9 0,1 0,0 18,9 9,0 1,0 0,-18z" />
+        android:fillColor="#22000000"
+        android:pathData="M12,1.3 A11.1,11.1 0 1,1 12,23.5 A11.1,11.1 0 1,1 12,1.3 Z" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M9.1,4.8h1.8v3.6l3.1,-1.8 0.9,1.56 -3.1,1.84 3.1,1.84 -0.9,1.56 -3.1,-1.8v3.6H9.1v-3.6L6,13.4l-0.9,-1.56 3.1,-1.84 -3.1,-1.84L6,6.6l3.1,1.8V4.8z" />
+        android:fillColor="@color/bb10_grid_splat_red"
+        android:pathData="M12,1.0 A11.0,11.0 0 1,1 12,23.0 A11.0,11.0 0 1,1 12,1.0 Z" />
+    <path
+        android:pathData="M12.000,12.000L12.000,5.853M12.000,12.000L17.846,10.100M12.000,12.000L15.613,16.973M12.000,12.000L8.387,16.973M12.000,12.000L6.154,10.100"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.553" />
 </vector>

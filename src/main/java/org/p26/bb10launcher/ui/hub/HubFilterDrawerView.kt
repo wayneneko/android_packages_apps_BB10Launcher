@@ -5,14 +5,26 @@
 
 package org.p26.bb10launcher.ui.hub
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.StateSet
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -23,13 +35,30 @@ import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.hub.HubFilter
 import org.p26.bb10launcher.hub.HubUiState
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.BELL
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.BLUETOOTH
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.CALL_BIDIR
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.HUB_STACK
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.PRIORITY_ARROW
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.SMS_BUBBLE
 import org.p26.bb10launcher.util.IconLoader
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Authentic BlackBerry 10 Hub dark slide-in left Accounts & Views filter drawer.
+ * Authentic BlackBerry 10 OS 10.3 Left Account & Category Push-Drawer
+ * (calibrated 1:1 to Passport Screenshot 2 `IMG_20261124_220459_102155.png` and Video `00:08–00:12`).
  *
- * Lazily renders rows only while open (avoiding off-screen Main-thread churn) and claims parent
- * touch intercept while open so ViewPager2 cannot slide away behind the drawer.
+ * Visuals & Push-Transition Mechanics:
+ * - Pure `#FF000000` pitch-black left panel (`56%` width when laid out, fallback `252dp`),
+ *   `1px #222222` row dividers, and a top one-handed thumb reachability spacer (`110dp + topInset`).
+ * - Synchronously drives `onDrawerProgressChanged(openFraction, pushOffsetPx)` during both finger
+ *   drags and settle animations so `HubPageView` pushes `contentColumn` right and dims it `0..22%`.
+ * - Fires `onDrawerOpenedSeen` once per open cycle as soon as `openFraction >= 0.35f` so the
+ *   bottom-bar `☰` Red Splat (`*`) clears immediately upon opening the drawer.
+ * - Supports leftward swipe anywhere on the open drawer or tapping the right peeked area (`scrim`)
+ *   to glide smoothly closed.
  */
 class HubFilterDrawerView @JvmOverloads constructor(
     context: Context,
@@ -39,27 +68,59 @@ class HubFilterDrawerView @JvmOverloads constructor(
 
     var onFilterSelected: ((HubFilter) -> Unit)? = null
     var onOpenSettingsClicked: (() -> Unit)? = null
+    var onDrawerProgressChanged: ((openFraction: Float, pushOffsetPx: Float) -> Unit)? = null
+    var onDrawerOpenedSeen: (() -> Unit)? = null
 
-    private val d = resources.displayMetrics.density
-    private val drawerWidthPx = (244 * d).toInt()
+    var isOpen: Boolean = false
+        private set
+
+    var currentOpenFraction: Float = 0f
+        private set
+
+    private val d: Float = resources.displayMetrics.density
+    private val fallbackDrawerWidthPx: Int = (252f * d).toInt()
+    private val baseTopSpacerPx: Int = (110f * d).toInt()
+    private val minRowHeightPx: Int = (48f * d).toInt()
+    private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
+    private val decelerate = DecelerateInterpolator()
+
+    private val pureBlackColor: Int = ContextCompat.getColor(context, R.color.bb10_hub_drawer_bg)
+    private val selectedRowColor: Int = ContextCompat.getColor(context, R.color.bb10_hub_drawer_selected)
+    private val selectedRowPressedColor: Int = ContextCompat.getColor(context, R.color.bb10_accent_dark)
+    private val dividerColor: Int = ContextCompat.getColor(context, R.color.bb10_hub_drawer_divider)
+    private val accentColor: Int = ContextCompat.getColor(context, R.color.bb10_accent)
+
+    private var drawerWidthPx: Int = fallbackDrawerWidthPx
+    private var topInsetPx: Int = 0
+    private var bottomInsetPx: Int = 0
+
     private val scrim: View
     private val panel: LinearLayout
+    private val scrollView: ScrollView
     private val listContainer: LinearLayout
+    private var topSpacerView: View? = null
 
     private var pendingState: HubUiState? = null
     private var pendingIconLoader: IconLoader? = null
     private var needsRender: Boolean = false
+    private var hasRenderedOnce: Boolean = false
+    private var seenFiredForCurrentOpen: Boolean = false
 
-    var isOpen: Boolean = false
-        private set
+    private var progressAnimator: ValueAnimator? = null
+    private var velocityTracker: VelocityTracker? = null
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var dragStartFraction: Float = 0f
+    private var isSelfDragging: Boolean = false
 
     init {
         visibility = GONE
         isClickable = true
         isFocusable = true
 
+        // Right peeked area hit target (HubPageView handles 0..22% dim on contentColumn via push callback)
         scrim = View(context).apply {
-            setBackgroundColor(0x88000000.toInt())
+            setBackgroundColor(Color.TRANSPARENT)
             alpha = 0f
             setOnClickListener { close() }
         }
@@ -67,62 +128,324 @@ class HubFilterDrawerView @JvmOverloads constructor(
 
         panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_drawer_bg))
-            elevation = 10f * d
+            setBackgroundColor(pureBlackColor)
             translationX = -drawerWidthPx.toFloat()
             isClickable = true
         }
 
-        val scroll = ScrollView(context).apply {
+        scrollView = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+            setBackgroundColor(pureBlackColor)
+            clipToPadding = false
         }
+
         listContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, (12 * d).toInt(), 0, (12 * d).toInt())
+            setBackgroundColor(pureBlackColor)
         }
-        scroll.addView(listContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        panel.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val footerDivider = View(context).apply {
-            setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_drawer_divider))
-        }
-        panel.addView(footerDivider, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, maxOf(1, d.toInt())))
-
-        val settingsBtn = TextView(context).apply {
-            text = context.getString(R.string.hub_drawer_settings)
-            setTextColor(0xFFD8DEE9.toInt())
-            textSize = 13.5f
-            setPadding((16 * d).toInt(), (13 * d).toInt(), (16 * d).toInt(), (13 * d).toInt())
-            isClickable = true
-            isFocusable = true
-            setBackgroundResource(R.drawable.bg_icon_focus_selector)
-            setOnClickListener {
-                close()
-                onOpenSettingsClicked?.invoke()
-            }
-        }
-        panel.addView(settingsBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        scrollView.addView(
+            listContainer,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+        panel.addView(
+            scrollView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
 
         addView(panel, LayoutParams(drawerWidthPx, LayoutParams.MATCH_PARENT, Gravity.START))
     }
 
+    fun drawerPanelWidth(): Int {
+        val laidOutWidth = when {
+            width > 0 -> width
+            (parent as? View)?.width ?: 0 > 0 -> (parent as View).width
+            else -> 0
+        }
+        return if (laidOutWidth > 0) {
+            (laidOutWidth * PANEL_WIDTH_FRACTION).toInt().coerceAtLeast(1)
+        } else {
+            fallbackDrawerWidthPx
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val specW = MeasureSpec.getSize(widthMeasureSpec)
+        val targetW = if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED && specW > 0) {
+            (specW * PANEL_WIDTH_FRACTION).toInt().coerceAtLeast(1)
+        } else {
+            drawerPanelWidth()
+        }
+        if (targetW != drawerWidthPx || panel.layoutParams.width != targetW) {
+            drawerWidthPx = targetW
+            panel.layoutParams = panel.layoutParams.apply { width = targetW }
+            panel.translationX = -targetW * (1f - currentOpenFraction)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isOpen) {
-            parent?.requestDisallowInterceptTouchEvent(true)
+        if (visibility == VISIBLE && (isOpen || currentOpenFraction > 0f)) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
         }
         return super.dispatchTouchEvent(ev)
     }
 
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (visibility != VISIBLE) return super.onInterceptTouchEvent(ev)
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                dragStartFraction = currentOpenFraction
+                isSelfDragging = false
+                resetVelocityTracker(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
+                if (isSelfDragging) return true
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (dx < -touchSlop && abs(dx) > abs(dy) * HORIZONTAL_SWIPE_DOMINANCE) {
+                    isSelfDragging = true
+                    progressAnimator?.cancel()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                recycleVelocityTracker()
+                isSelfDragging = false
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (visibility != VISIBLE) return super.onTouchEvent(ev)
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                dragStartFraction = currentOpenFraction
+                isSelfDragging = false
+                resetVelocityTracker(ev)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (!isSelfDragging && dx < -touchSlop && abs(dx) > abs(dy) * HORIZONTAL_SWIPE_DOMINANCE) {
+                    isSelfDragging = true
+                    progressAnimator?.cancel()
+                }
+                if (isSelfDragging) {
+                    val w = drawerPanelWidth().coerceAtLeast(1).toFloat()
+                    val nextFraction = (dragStartFraction + dx / w).coerceIn(0f, 1f)
+                    applyFraction(nextFraction)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                velocityTracker?.addMovement(ev)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                recycleVelocityTracker()
+
+                if (isSelfDragging) {
+                    isSelfDragging = false
+                    if (needsRender) renderNow()
+                    val closeFlingThreshold = -FLING_VELOCITY_DP_PER_SEC * d
+                    if (vx < closeFlingThreshold || currentOpenFraction < (1f - SETTLE_OPEN_FRACTION)) {
+                        close()
+                    } else {
+                        open()
+                    }
+                    return true
+                }
+                if (ev.x > drawerPanelWidth() * currentOpenFraction) {
+                    close()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                recycleVelocityTracker()
+                if (isSelfDragging) {
+                    isSelfDragging = false
+                    if (needsRender) renderNow()
+                    if (currentOpenFraction < 0.5f) {
+                        close()
+                    } else {
+                        open()
+                    }
+                    return true
+                }
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
     fun applySystemInsets(topInset: Int, bottomInset: Int) {
-        panel.setPadding(0, topInset, 0, bottomInset)
+        topInsetPx = topInset.coerceAtLeast(0)
+        bottomInsetPx = bottomInset.coerceAtLeast(0)
+        panel.setPadding(0, 0, 0, bottomInsetPx)
+        topSpacerView?.let { spacer ->
+            val targetH = baseTopSpacerPx + topInsetPx
+            val lp = spacer.layoutParams
+            if (lp != null && lp.height != targetH) {
+                lp.height = targetH
+                spacer.layoutParams = lp
+            }
+        }
     }
 
     fun bind(state: HubUiState, iconLoader: IconLoader) {
         pendingState = state
         pendingIconLoader = iconLoader
         needsRender = true
-        if (isOpen) {
+        if ((isOpen || visibility == VISIBLE) && !isSelfDragging) {
             renderNow()
+        }
+    }
+
+    fun setInteractiveDragFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        progressAnimator?.cancel()
+        ensureRendered()
+        if (visibility != VISIBLE) {
+            visibility = VISIBLE
+        }
+        syncPanelWidth()
+        applyFraction(clamped)
+    }
+
+    fun settleInteractiveDrag(velocityX: Float) {
+        val flingThreshold = FLING_VELOCITY_DP_PER_SEC * d
+        val shouldOpen = velocityX >= -flingThreshold &&
+            (currentOpenFraction >= SETTLE_OPEN_FRACTION || velocityX > flingThreshold)
+        if (shouldOpen) {
+            open()
+        } else {
+            close()
+        }
+    }
+
+    fun open() {
+        ensureRendered()
+        isSelfDragging = false
+        isOpen = true
+        if (visibility != VISIBLE) {
+            visibility = VISIBLE
+        }
+        syncPanelWidth()
+
+        if (currentOpenFraction >= 0.999f && progressAnimator?.isRunning != true) {
+            applyFraction(1f)
+            return
+        }
+        animateToFraction(target = 1f, hideOnEnd = false)
+    }
+
+    fun close() {
+        if (!isOpen && visibility != VISIBLE && currentOpenFraction <= 0f) return
+        isOpen = false
+        isSelfDragging = false
+        recycleVelocityTracker()
+        parent?.requestDisallowInterceptTouchEvent(false)
+
+        if (currentOpenFraction <= 0.001f) {
+            progressAnimator?.cancel()
+            applyFraction(0f)
+            visibility = GONE
+            seenFiredForCurrentOpen = false
+            return
+        }
+        animateToFraction(target = 0f, hideOnEnd = true)
+    }
+
+    override fun onDetachedFromWindow() {
+        progressAnimator?.cancel()
+        recycleVelocityTracker()
+        super.onDetachedFromWindow()
+    }
+
+    private fun ensureRendered() {
+        if (needsRender || !hasRenderedOnce) {
+            renderNow()
+        }
+    }
+
+    private fun syncPanelWidth(): Int {
+        val w = drawerPanelWidth()
+        if (w != drawerWidthPx || panel.layoutParams.width != w) {
+            drawerWidthPx = w
+            panel.layoutParams = panel.layoutParams.apply { width = w }
+        }
+        return w
+    }
+
+    private fun applyFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        val w = drawerPanelWidth()
+        currentOpenFraction = clamped
+        panel.translationX = -w * (1f - clamped)
+        scrim.alpha = clamped
+
+        val pushOffsetPx = w * clamped
+        onDrawerProgressChanged?.invoke(clamped, pushOffsetPx)
+
+        if (clamped >= SEEN_TRIGGER_FRACTION && !seenFiredForCurrentOpen) {
+            seenFiredForCurrentOpen = true
+            onDrawerOpenedSeen?.invoke()
+        }
+    }
+
+    private fun animateToFraction(target: Float, hideOnEnd: Boolean) {
+        progressAnimator?.cancel()
+        val start = currentOpenFraction.coerceIn(0f, 1f)
+        val distance = abs(target - start)
+        if (distance <= 0.001f) {
+            applyFraction(target)
+            if (hideOnEnd) {
+                visibility = GONE
+                seenFiredForCurrentOpen = false
+            }
+            return
+        }
+
+        val baseDuration = if (target > start) OPEN_DURATION_MS else CLOSE_DURATION_MS
+        val duration = (baseDuration * distance).toLong().coerceIn(MIN_ANIM_DURATION_MS, baseDuration)
+
+        progressAnimator = ValueAnimator.ofFloat(start, target).apply {
+            this.duration = duration
+            interpolator = decelerate
+            var wasCanceled = false
+            addUpdateListener { anim ->
+                val value = anim.animatedValue as Float
+                applyFraction(value)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    wasCanceled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (wasCanceled) return
+                    applyFraction(target)
+                    if (hideOnEnd) {
+                        visibility = GONE
+                        seenFiredForCurrentOpen = false
+                    }
+                }
+            })
+            start()
         }
     }
 
@@ -130,92 +453,132 @@ class HubFilterDrawerView @JvmOverloads constructor(
         val state = pendingState ?: return
         val iconLoader = pendingIconLoader ?: return
         needsRender = false
+        hasRenderedOnce = true
+
+        val savedScrollY = scrollView.scrollY
         listContainer.removeAllViews()
 
-        listContainer.addView(buildSectionTitle(context.getString(R.string.hub_drawer_views)))
-        listContainer.addView(
+        // Top one-handed thumb reachability spacer (~20% screen height: 110dp + topInset)
+        val spacer = View(context).apply {
+            setBackgroundColor(pureBlackColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                baseTopSpacerPx + topInsetPx,
+            )
+        }
+        topSpacerView = spacer
+        listContainer.addView(spacer)
+        listContainer.addView(createHorizontalDivider())
+
+        // 1. Hub (All)
+        addRowWithDivider(
             buildFilterRow(
                 label = context.getString(R.string.hub_filter_all),
-                unreadCount = state.totalUnreadCount,
-                stripColor = ContextCompat.getColor(context, R.color.bb10_accent),
-                selected = state.activeFilter == HubFilter.All,
+                subtitle = null,
+                glyph = HUB_STACK,
                 iconBitmap = null,
+                unreadCount = state.totalUnreadCount,
+                hasUnseen = false,
+                selected = state.activeFilter == HubFilter.All,
             ) {
                 selectAndClose(HubFilter.All)
             },
         )
-        listContainer.addView(
+
+        // 2. Priority Hub
+        addRowWithDivider(
             buildFilterRow(
-                label = context.getString(R.string.hub_filter_unread),
-                unreadCount = state.totalUnreadCount,
-                stripColor = ContextCompat.getColor(context, R.color.bb10_splat_red),
-                selected = state.activeFilter == HubFilter.Unread,
+                label = context.getString(R.string.hub_filter_priority),
+                subtitle = null,
+                glyph = PRIORITY_ARROW,
                 iconBitmap = null,
+                unreadCount = state.unreadPriorityCount,
+                hasUnseen = false,
+                selected = state.activeFilter == HubFilter.Priority,
             ) {
-                selectAndClose(HubFilter.Unread)
+                selectAndClose(HubFilter.Priority)
             },
         )
-        listContainer.addView(
+
+        // 3. Notifications (通知)
+        addRowWithDivider(
             buildFilterRow(
                 label = context.getString(R.string.hub_filter_notifications),
-                unreadCount = state.unreadNotificationCount,
-                stripColor = ContextCompat.getColor(context, R.color.bb10_hub_cat_message),
-                selected = state.activeFilter == HubFilter.Notifications,
+                subtitle = null,
+                glyph = BELL,
                 iconBitmap = null,
+                unreadCount = state.unreadNotificationCount,
+                hasUnseen = state.hasUnseenNotifications,
+                selected = state.activeFilter == HubFilter.Notifications,
             ) {
                 selectAndClose(HubFilter.Notifications)
             },
         )
-        listContainer.addView(
+
+        // 4. Text Messages / SMS (信息)
+        addRowWithDivider(
             buildFilterRow(
                 label = context.getString(R.string.hub_filter_sms),
-                unreadCount = state.unreadSmsCount,
-                stripColor = ContextCompat.getColor(context, R.color.bb10_hub_cat_sms),
-                selected = state.activeFilter == HubFilter.Sms,
+                subtitle = null,
+                glyph = SMS_BUBBLE,
                 iconBitmap = null,
+                unreadCount = state.unreadSmsCount,
+                hasUnseen = state.hasUnseenSms,
+                selected = state.activeFilter == HubFilter.Sms,
             ) {
                 selectAndClose(HubFilter.Sms)
             },
         )
-        listContainer.addView(
+
+        // 5. Calls (通话 / 全部)
+        addRowWithDivider(
             buildFilterRow(
                 label = context.getString(R.string.hub_filter_calls),
-                unreadCount = state.unreadCallCount,
-                stripColor = ContextCompat.getColor(context, R.color.bb10_hub_cat_missed_call),
-                selected = state.activeFilter == HubFilter.Calls,
+                subtitle = context.getString(R.string.hub_filter_calls_sub),
+                glyph = CALL_BIDIR,
                 iconBitmap = null,
+                unreadCount = state.unreadCallCount,
+                hasUnseen = state.hasUnseenCalls,
+                selected = state.activeFilter == HubFilter.Calls,
             ) {
                 selectAndClose(HubFilter.Calls)
             },
         )
 
-        if (state.appSummaries.isNotEmpty()) {
-            val divider = View(context).apply {
-                setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_drawer_divider))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    maxOf(1, d.toInt()),
-                ).apply {
-                    topMargin = (8 * d).toInt()
-                    bottomMargin = (4 * d).toInt()
-                }
-            }
-            listContainer.addView(divider)
-            listContainer.addView(buildSectionTitle(context.getString(R.string.hub_drawer_apps)))
+        // 6. Conditional Bluetooth (蓝牙)
+        if (state.showBluetoothTab) {
+            addRowWithDivider(
+                buildFilterRow(
+                    label = context.getString(R.string.hub_filter_bluetooth),
+                    subtitle = null,
+                    glyph = BLUETOOTH,
+                    iconBitmap = null,
+                    unreadCount = state.unreadBluetoothCount,
+                    hasUnseen = state.hasUnseenBluetooth,
+                    selected = state.activeFilter == HubFilter.Bluetooth,
+                ) {
+                    selectAndClose(HubFilter.Bluetooth)
+                },
+            )
+        }
 
+        // 7. Dynamic per-app account rows
+        if (state.appSummaries.isNotEmpty()) {
             val selectedByPkg = state.activeFilter as? HubFilter.ByPackage
             for (summary in state.appSummaries) {
                 val bmp = iconLoader.getPackageIcon(summary.packageName, summary.userId)
                 val isSelected = selectedByPkg != null &&
                     selectedByPkg.packageName == summary.packageName &&
                     selectedByPkg.userId == summary.userId
-                listContainer.addView(
+                addRowWithDivider(
                     buildFilterRow(
                         label = summary.appName,
-                        unreadCount = summary.unreadCount,
-                        stripColor = ContextCompat.getColor(context, summary.category.stripColorRes),
-                        selected = isSelected,
+                        subtitle = null,
+                        glyph = null,
                         iconBitmap = bmp,
+                        unreadCount = summary.unreadCount,
+                        hasUnseen = summary.hasUnseen,
+                        selected = isSelected,
                     ) {
                         selectAndClose(
                             HubFilter.ByPackage(summary.packageName, summary.userId, summary.appName),
@@ -224,119 +587,240 @@ class HubFilterDrawerView @JvmOverloads constructor(
                 )
             }
         }
+
+        if (savedScrollY > 0) {
+            scrollView.post { scrollView.scrollTo(0, savedScrollY) }
+        }
     }
 
-    fun open() {
-        if (isOpen) return
-        if (needsRender) renderNow()
-        isOpen = true
-        visibility = VISIBLE
-        scrim.animate().cancel()
-        panel.animate().cancel()
-        scrim.animate().alpha(1f).setDuration(180L).start()
-        panel.animate()
-            .translationX(0f)
-            .setDuration(200L)
-            .setInterpolator(DecelerateInterpolator())
-            .start()
-    }
-
-    fun close() {
-        if (!isOpen) return
-        isOpen = false
-        parent?.requestDisallowInterceptTouchEvent(false)
-        scrim.animate().cancel()
-        panel.animate().cancel()
-        scrim.animate().alpha(0f).setDuration(160L).start()
-        panel.animate()
-            .translationX(-drawerWidthPx.toFloat())
-            .setDuration(180L)
-            .withEndAction { visibility = GONE }
-            .start()
+    private fun addRowWithDivider(row: View) {
+        listContainer.addView(
+            row,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        listContainer.addView(createHorizontalDivider())
     }
 
     private fun selectAndClose(filter: HubFilter) {
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        pendingState?.let { current ->
+            if (current.activeFilter != filter) {
+                pendingState = current.copy(activeFilter = filter)
+                renderNow()
+            }
+        }
         onFilterSelected?.invoke(filter)
         close()
     }
 
-    private fun buildSectionTitle(title: String): TextView {
-        return TextView(context).apply {
-            text = title.uppercase()
-            setTextColor(ContextCompat.getColor(context, R.color.bb10_accent))
-            textSize = 11f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding((16 * d).toInt(), (10 * d).toInt(), (14 * d).toInt(), (6 * d).toInt())
-        }
-    }
-
     private fun buildFilterRow(
         label: String,
+        subtitle: String?,
+        glyph: Glyph?,
+        iconBitmap: Bitmap?,
         unreadCount: Int,
-        stripColor: Int,
+        hasUnseen: Boolean,
         selected: Boolean,
-        iconBitmap: android.graphics.Bitmap?,
         onClick: () -> Unit,
     ): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(
-                if (selected) ContextCompat.getColor(context, R.color.bb10_hub_drawer_selected)
-                else Color.TRANSPARENT,
-            )
-            setPadding(0, (9 * d).toInt(), (14 * d).toInt(), (9 * d).toInt())
+            minimumHeight = minRowHeightPx
+            background = createRowBackground(selected)
+            setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
+            clipChildren = false
+            clipToPadding = false
             isClickable = true
             isFocusable = true
+            contentDescription = if (subtitle != null) "$label, $subtitle" else label
             setOnClickListener { onClick() }
         }
 
-        val strip = View(context).apply {
-            setBackgroundColor(stripColor)
-            layoutParams = LinearLayout.LayoutParams((4 * d).toInt(), (24 * d).toInt()).apply {
-                marginEnd = (12 * d).toInt()
+        // Left icon container + optional top-right BB10 Red Splat (*)
+        val iconFrame = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(dp(30f), dp(30f)).apply {
+                marginEnd = dp(12f)
             }
         }
-        row.addView(strip)
 
-        if (iconBitmap != null) {
-            val icon = ImageView(context).apply {
-                setImageBitmap(iconBitmap)
-                layoutParams = LinearLayout.LayoutParams((22 * d).toInt(), (22 * d).toInt()).apply {
-                    marginEnd = (10 * d).toInt()
-                }
+        val iconSize = if (glyph != null) dp(22f) else dp(24f)
+        val iconView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            when {
+                glyph != null -> setImageDrawable(HubCategoryIcons.createDrawable(glyph, Color.WHITE))
+                iconBitmap != null -> setImageBitmap(iconBitmap)
             }
-            row.addView(icon)
+        }
+        iconFrame.addView(
+            iconView,
+            LayoutParams(iconSize, iconSize, Gravity.CENTER),
+        )
+
+        if (hasUnseen) {
+            val splatView = ImageView(context).apply {
+                setImageResource(R.drawable.ic_bb10_splat)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            iconFrame.addView(
+                splatView,
+                LayoutParams(dp(14f), dp(14f), Gravity.TOP or Gravity.END).apply {
+                    topMargin = -dp(1f)
+                    marginEnd = -dp(2f)
+                },
+            )
+        }
+        row.addView(iconFrame)
+
+        // Label column (primary title + optional 2nd-line subtitle e.g. Calls -> All / 全部)
+        val textColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8f)
+            }
         }
 
         val titleTv = TextView(context).apply {
             text = label
-            setTextColor(if (selected) Color.WHITE else 0xFFE2E6EE.toInt())
-            textSize = 13.5f
-            typeface = Typeface.create(
-                Typeface.DEFAULT,
-                if (selected || unreadCount > 0) Typeface.BOLD else Typeface.NORMAL,
-            )
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = if (selected || unreadCount > 0) {
+                Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            } else {
+                Typeface.DEFAULT
+            }
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = (6 * d).toInt()
-            }
         }
-        row.addView(titleTv)
+        textColumn.addView(titleTv)
 
+        if (!subtitle.isNullOrEmpty()) {
+            val subTv = TextView(context).apply {
+                text = subtitle
+                setTextColor(if (selected) SUBTITLE_SELECTED_COLOR else SUBTITLE_UNSELECTED_COLOR)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                includeFontPadding = false
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp(1.5f)
+                }
+            }
+            textColumn.addView(subTv)
+        }
+        row.addView(textColumn)
+
+        // Unread count oval pill (selected #005A80 dark-cyan or #1C1C1C charcoal with 1px #333333 stroke)
         if (unreadCount > 0) {
             val badge = TextView(context).apply {
-                text = if (unreadCount > 99) "99+" else unreadCount.toString()
+                text = if (unreadCount > 999) "999+" else unreadCount.toString()
                 setTextColor(Color.WHITE)
-                textSize = 11f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                setBackgroundResource(R.drawable.bg_hub_unread_badge)
-                setPadding((7 * d).toInt(), (1 * d).toInt(), (7 * d).toInt(), (1 * d).toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                minWidth = dp(28f)
+                minimumHeight = dp(22f)
+                setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
+                background = createCountPillDrawable(selected)
             }
-            row.addView(badge)
+            row.addView(
+                badge,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         }
 
         return row
+    }
+
+    private fun createRowBackground(selected: Boolean): Drawable {
+        val baseColor = if (selected) selectedRowColor else pureBlackColor
+        val pressedColor = if (selected) selectedRowPressedColor else ROW_PRESSED_DARK_COLOR
+
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(pressedColor)
+        }
+        val focused = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(if (selected) selectedRowColor else 0x260092CC)
+            setStroke(maxOf(1, dp(1.5f)), if (selected) Color.WHITE else accentColor)
+        }
+        val idle = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(baseColor)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(StateSet.WILD_CARD, idle)
+        }
+    }
+
+    private fun createCountPillDrawable(selected: Boolean): Drawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f * d
+            if (selected) {
+                setColor(PILL_SELECTED_BG_COLOR)
+            } else {
+                setColor(PILL_UNSELECTED_BG_COLOR)
+                setStroke(1, PILL_UNSELECTED_STROKE_COLOR)
+            }
+        }
+    }
+
+    private fun createHorizontalDivider(): View {
+        return View(context).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+        }
+    }
+
+    private fun resetVelocityTracker(ev: MotionEvent) {
+        velocityTracker?.clear() ?: run {
+            velocityTracker = VelocityTracker.obtain()
+        }
+        velocityTracker?.addMovement(ev)
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    private fun dp(value: Float): Int = (value * d).roundToInt()
+
+    companion object {
+        private const val PANEL_WIDTH_FRACTION = 0.56f
+        private const val SEEN_TRIGGER_FRACTION = 0.35f
+        private const val SETTLE_OPEN_FRACTION = 0.36f
+        private const val FLING_VELOCITY_DP_PER_SEC = 450f
+        private const val HORIZONTAL_SWIPE_DOMINANCE = 1.15f
+
+        private const val OPEN_DURATION_MS = 200L
+        private const val CLOSE_DURATION_MS = 180L
+        private const val MIN_ANIM_DURATION_MS = 85L
+
+        private const val SUBTITLE_UNSELECTED_COLOR = 0xFF8E8E8E.toInt()
+        private const val SUBTITLE_SELECTED_COLOR = 0xFFD8F0FA.toInt()
+        private const val ROW_PRESSED_DARK_COLOR = 0xFF1A1E24.toInt()
+
+        private const val PILL_SELECTED_BG_COLOR = 0xFF005A80.toInt()
+        private const val PILL_UNSELECTED_BG_COLOR = 0xFF1C1C1C.toInt()
+        private const val PILL_UNSELECTED_STROKE_COLOR = 0xFF333333.toInt()
     }
 }

@@ -6,6 +6,7 @@
 package org.p26.bb10launcher.hub
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.Person
 import android.content.ComponentName
 import android.content.Context
@@ -16,6 +17,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.util.LruCache
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,17 +25,17 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.BB10LauncherApplication
 import org.p26.bb10launcher.R
-import java.util.concurrent.atomic.AtomicReference
+import org.p26.bb10launcher.model.LauncherPrefs
+import org.p26.bb10launcher.notification.BB10NotificationRouter
+import org.p26.bb10launcher.notification.BB10RuntimeNotificationManager
 
 /**
- * Privileged built-in NotificationListenerService powering BlackBerry Hub.
+ * Privileged built-in NotificationListenerService powering both the BB10 Runtime Notification
+ * Engine (`Instant Preview`, `Persistent Progress Toast`, `System Prompt Dialog`) and
+ * BlackBerry Hub through the unified [BB10NotificationRouter].
  *
- * Runs inside the BB10Launcher process for zero-IPC latency:
- * - Captures all alerting/conversation notifications, including MessagingStyle threads & RemoteInput
- *   inline quick-reply actions, with self-sent reply detection.
- * - Resolves cross-profile (Personal + Work Profile) app labels with an in-memory LRU cache.
- * - Filters out foreground-service noise, ongoing progress bars, group summaries, and media controls.
- * - Offloads initial active notification extraction off the main thread.
+ * When Native Android Mode is active (`!prefs.isBB10UiEnabled()`), immediately unbinds via
+ * [requestUnbind] and ignores callbacks so zero notifications are intercepted in the background.
  */
 class HubNotificationListenerService : NotificationListenerService() {
 
@@ -43,20 +45,29 @@ class HubNotificationListenerService : NotificationListenerService() {
     private val hubRepository: HubRepository?
         get() = (application as? BB10LauncherApplication)?.hubRepository
 
+    private val prefs: LauncherPrefs
+        get() = (application as? BB10LauncherApplication)?.prefs
+            ?: LauncherPrefs(applicationContext)
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         activeInstance.set(this)
-        Log.i(TAG, "HubNotificationListenerService connected")
 
-        serviceScope.launch {
-            val snapshots = extractAllActiveSnapshots()
-            hubRepository?.onListenerConnected(snapshots)
+        if (!prefs.isBB10UiEnabled()) {
+            Log.i(TAG, "HubNotificationListenerService connected while BB10 mode disabled; unbinding")
+            BB10RuntimeNotificationManager.getInstance(applicationContext).setModeEnabled(false)
+            runCatching { requestUnbind() }
+            return
         }
+
+        Log.i(TAG, "HubNotificationListenerService connected")
+        syncActiveStateInternal()
     }
 
     override fun onListenerDisconnected() {
         activeInstance.compareAndSet(this, null)
         Log.i(TAG, "HubNotificationListenerService disconnected")
+        BB10RuntimeNotificationManager.getInstance(applicationContext).onListenerDisconnected()
         hubRepository?.onListenerDisconnected()
         super.onListenerDisconnected()
     }
@@ -67,9 +78,28 @@ class HubNotificationListenerService : NotificationListenerService() {
         super.onDestroy()
     }
 
+    override fun onInterruptionFilterChanged(interruptionFilter: Int) {
+        if (!prefs.isBB10UiEnabled()) return
+        BB10RuntimeNotificationManager.getInstance(applicationContext)
+            .onInterruptionFilterChanged(interruptionFilter)
+    }
+
+    override fun onNotificationRankingUpdate(rankingMap: RankingMap?) {
+        if (!prefs.isBB10UiEnabled()) return
+        BB10RuntimeNotificationManager.getInstance(applicationContext)
+            .onNotificationRankingUpdate(rankingMap)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
+        if (!prefs.isBB10UiEnabled()) return
         val statusBarNotif = sbn ?: return
-        val snapshot = extractSnapshot(statusBarNotif) ?: return
+        val effectiveRanking = rankingMap ?: fetchCurrentRankingSafe()
+        val interruptionFilter = fetchInterruptionFilterSafe()
+
+        BB10RuntimeNotificationManager.getInstance(applicationContext)
+            .onNotificationPosted(statusBarNotif, effectiveRanking, interruptionFilter)
+
+        val snapshot = extractSnapshot(statusBarNotif, effectiveRanking) ?: return
         hubRepository?.onNotificationPosted(snapshot)
     }
 
@@ -78,19 +108,28 @@ class HubNotificationListenerService : NotificationListenerService() {
         rankingMap: RankingMap?,
         reason: Int,
     ) {
+        if (!prefs.isBB10UiEnabled()) return
         val statusBarNotif = sbn ?: return
-        val clicked = reason == REASON_CLICK || reason == REASON_APP_CANCEL || reason == REASON_APP_CANCEL_ALL
-        hubRepository?.onNotificationRemoved(statusBarNotif.key, clickedByUser = clicked)
+        val effectiveRanking = rankingMap ?: fetchCurrentRankingSafe()
+
+        BB10RuntimeNotificationManager.getInstance(applicationContext)
+            .onNotificationRemoved(statusBarNotif, effectiveRanking, reason)
+
+        val clickedOrAppHandled = reason == REASON_CLICK ||
+            reason == REASON_APP_CANCEL ||
+            reason == REASON_APP_CANCEL_ALL
+        hubRepository?.onNotificationRemoved(
+            sbnKey = statusBarNotif.key,
+            clickedOrAppHandled = clickedOrAppHandled,
+            reason = reason,
+        )
     }
 
     fun extractAllActiveSnapshots(): List<NotificationRecordSnapshot> {
-        val list = try {
-            activeNotifications ?: emptyArray()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to fetch activeNotifications", e)
-            emptyArray()
-        }
-        return list.mapNotNull { extractSnapshot(it) }
+        if (!prefs.isBB10UiEnabled()) return emptyList()
+        val list = fetchActiveNotificationsSafe()
+        val rankingMap = fetchCurrentRankingSafe()
+        return list.mapNotNull { extractSnapshot(it, rankingMap) }
     }
 
     fun cancelKeySafely(sbnKey: String) {
@@ -101,58 +140,81 @@ class HubNotificationListenerService : NotificationListenerService() {
         }
     }
 
-    private fun extractSnapshot(sbn: StatusBarNotification): NotificationRecordSnapshot? {
+    private fun syncActiveStateInternal() {
+        val rawList = fetchActiveNotificationsSafe()
+        val rankingMap = fetchCurrentRankingSafe()
+        val interruptionFilter = fetchInterruptionFilterSafe()
+
+        BB10RuntimeNotificationManager.getInstance(applicationContext).apply {
+            setModeEnabled(true)
+            onListenerConnected(rawList, rankingMap, interruptionFilter)
+        }
+
+        serviceScope.launch {
+            if (!prefs.isBB10UiEnabled()) return@launch
+            val snapshots = rawList.mapNotNull { extractSnapshot(it, rankingMap) }
+            hubRepository?.onListenerConnected(snapshots)
+        }
+    }
+
+    private fun fetchActiveNotificationsSafe(): Array<StatusBarNotification> {
+        return try {
+            activeNotifications ?: emptyArray()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch activeNotifications", e)
+            emptyArray()
+        }
+    }
+
+    private fun fetchCurrentRankingSafe(): RankingMap? {
+        return try {
+            currentRanking
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchInterruptionFilterSafe(): Int {
+        return try {
+            currentInterruptionFilter
+        } catch (_: Exception) {
+            INTERRUPTION_FILTER_ALL
+        }
+    }
+
+    private fun extractSnapshot(
+        sbn: StatusBarNotification,
+        rankingMap: RankingMap?,
+    ): NotificationRecordSnapshot? {
         return try {
             val pkg = sbn.packageName ?: return null
-            if (pkg == packageName) return null
-
             val notif = sbn.notification ?: return null
             val flags = notif.flags
 
-            if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return null
-            if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return null
-            if ((flags and Notification.FLAG_FOREGROUND_SERVICE) != 0) return null
+            val ranking = Ranking()
+            val hasRanking = rankingMap != null && rankingMap.getRanking(sbn.key, ranking)
+            val shortcutId = (if (hasRanking) ranking.conversationShortcutInfo?.id else null)
+                ?.takeIf { it.isNotBlank() }
+                ?: notif.shortcutId?.takeIf { it.isNotBlank() }
+            val isConversation = hasRanking && ranking.isConversation
+            val importance = if (hasRanking) ranking.importance else NotificationManager.IMPORTANCE_DEFAULT
+
+            val route = BB10NotificationRouter.classify(
+                sbn = sbn,
+                importance = importance,
+                isConversation = isConversation,
+            )
+            if (!BB10NotificationRouter.shouldIngestIntoHub(sbn, route)) {
+                return null
+            }
 
             val extras: Bundle = notif.extras ?: Bundle.EMPTY
-
-            // Skip active media transport controls
-            if (extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return null
-
-            // Skip live progress bars (e.g. file downloads, OTA transfers)
-            val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
-            val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
-            val indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
-            if (indeterminate || (progressMax > 0 && progress < progressMax)) return null
-
-            val extracted = extractTextContent(extras)
-            if (extracted.title.isBlank() && extracted.body.isBlank()) return null
-
-            val userHandle = sbn.user
-            val userId = userHandle.identifier
-            val appName = resolveAppLabel(pkg, userHandle)
-            val repo = hubRepository
-            val category = HubDeduplicator.classifyNotification(
-                packageName = pkg,
-                notificationCategory = notif.category,
-                hasMessagingStyle = extracted.isMessagingStyle,
-                title = extracted.title,
-                body = extracted.body,
-                defaultSmsPackage = repo?.defaultSmsPackage,
-                defaultDialerPackage = repo?.defaultDialerPackage,
-            )
-
-            val title = extracted.title.ifBlank { appName }
-            val body = extracted.body.ifBlank { extracted.subText }
-            val subText = extracted.subText
-            val timestamp = when {
-                extracted.latestMessageTimestamp > 0L -> extracted.latestMessageTimestamp
-                notif.`when` > 0L -> notif.`when`
-                else -> sbn.postTime
-            }
+            val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0
 
             val defaultReplyLabel = getString(R.string.hub_reply_button)
             var replyAction: HubReplyAction? = null
             val quickActions = mutableListOf<HubQuickAction>()
+
             notif.actions?.forEach { action ->
                 val actionIntent = action.actionIntent ?: return@forEach
                 val actionLabel = action.title?.toString()?.trim().orEmpty()
@@ -163,18 +225,66 @@ class HubNotificationListenerService : NotificationListenerService() {
                         remoteInputs = freeFormInputs.toTypedArray(),
                         pendingIntent = actionIntent,
                     )
-                } else if (actionLabel.isNotEmpty() && quickActions.size < 2) {
+                } else if (actionLabel.isNotEmpty() && quickActions.size < 3) {
                     quickActions.add(HubQuickAction(actionLabel, actionIntent))
                 }
             }
 
-            val contentHash = "$pkg|$userId|$title|$body|$subText|${extracted.messageCount}".hashCode().toString(16)
+            val extracted = extractTextContent(extras)
+            if (extracted.title.isBlank() && extracted.previewBody.isBlank()) return null
+
+            val userHandle = sbn.user
+            val userId = userHandle.identifier
+            val appName = resolveAppLabel(pkg, userHandle)
+            val repo = hubRepository
+            val category = HubDeduplicator.classifyNotification(
+                packageName = pkg,
+                notificationCategory = notif.category,
+                hasMessagingStyle = extracted.isMessagingStyle,
+                isConversation = isConversation,
+                title = extracted.title,
+                body = extracted.previewBody,
+                defaultSmsPackage = repo?.defaultSmsPackage,
+                defaultDialerPackage = repo?.defaultDialerPackage,
+            )
+            val persistenceTier = HubDeduplicator.classifyPersistenceTier(
+                packageName = pkg,
+                category = category,
+                isOngoing = isOngoing,
+                notificationCategory = notif.category,
+            )
+
+            val title = extracted.title.ifBlank { appName }
+            val previewBody = extracted.previewBody.ifBlank { extracted.subText }
+            val fullBody = extracted.fullBody.ifBlank { previewBody }
+            val subText = if (extracted.previewBody.isBlank()) "" else extracted.subText
+
+            val timestamp = when {
+                extracted.latestMessageTimestamp > 0L -> extracted.latestMessageTimestamp
+                notif.`when` > 0L -> notif.`when`
+                else -> sbn.postTime
+            }
+
+            val isPriority = isConversation ||
+                importance >= NotificationManager.IMPORTANCE_HIGH ||
+                category == HubCategory.SMS ||
+                category == HubCategory.MISSED_CALL ||
+                category == HubCategory.MESSAGE ||
+                category == HubCategory.EMAIL
+
+            val contentHash = "$pkg|$userId|$title|$previewBody|$subText|${extracted.messageCount}"
+                .hashCode()
+                .toString(16)
+            val autoCancel = (flags and Notification.FLAG_AUTO_CANCEL) != 0
+
             val liveHandle = LiveNotificationHandle(
                 sbnKey = sbn.key,
                 contentIntent = notif.contentIntent,
                 replyAction = replyAction,
                 quickActions = quickActions,
-                isClearable = sbn.isClearable,
+                isClearable = sbn.isClearable && !isOngoing,
+                autoCancelOnTap = autoCancel,
+                isOngoing = isOngoing,
             )
 
             NotificationRecordSnapshot(
@@ -183,10 +293,14 @@ class HubNotificationListenerService : NotificationListenerService() {
                 appName = appName,
                 userId = userId,
                 title = title,
-                body = body,
+                body = previewBody,
+                fullBody = fullBody,
                 subText = subText,
                 timestampMs = timestamp,
                 category = category,
+                persistenceTier = persistenceTier,
+                conversationShortcutId = shortcutId,
+                isPriority = isPriority,
                 contentHash = contentHash,
                 isSelfSent = extracted.isSelfSent,
                 liveHandle = liveHandle,
@@ -199,7 +313,8 @@ class HubNotificationListenerService : NotificationListenerService() {
 
     private data class ExtractedText(
         val title: String,
-        val body: String,
+        val previewBody: String,
+        val fullBody: String,
         val subText: String,
         val isMessagingStyle: Boolean,
         val isSelfSent: Boolean,
@@ -214,7 +329,6 @@ class HubNotificationListenerService : NotificationListenerService() {
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)
             ?.toString()?.trim().orEmpty()
 
-        // Prefer MessagingStyle messages when present (WhatsApp, Telegram, WeChat, Messages, Signal)
         val rawMessages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
         if (!rawMessages.isNullOrEmpty()) {
             val messages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(rawMessages)
@@ -229,7 +343,7 @@ class HubNotificationListenerService : NotificationListenerService() {
                     ?: latest.sender?.toString()?.trim().orEmpty()
                 val text = latest.text?.toString()?.trim().orEmpty()
 
-                val isSelfSent = latestPerson == null && latest.sender == null ||
+                val isSelfSent = (latestPerson == null && latest.sender == null) ||
                     (selfPerson != null && latestPerson != null && samePerson(selfPerson, latestPerson)) ||
                     (selfDisplayName.isNotEmpty() && sender.equals(selfDisplayName, ignoreCase = true))
 
@@ -248,15 +362,24 @@ class HubNotificationListenerService : NotificationListenerService() {
                     fallbackIncomingSender.isNotEmpty() -> fallbackIncomingSender
                     else -> extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
                 }
-                val body = when {
+                val preview = when {
                     isSelfSent && text.isNotEmpty() -> getString(R.string.hub_sent_prefix, text)
                     conversationTitle.isNotEmpty() && sender.isNotEmpty() && sender != conversationTitle ->
                         "$sender: $text"
                     else -> text
-                }
+                }.replace('\n', ' ')
+
+                val fullTranscript = messages.takeLast(8).joinToString("\n\n") { msg ->
+                    val p = msg.senderPerson
+                    val s = p?.name?.toString()?.trim() ?: msg.sender?.toString()?.trim().orEmpty()
+                    val t = msg.text?.toString()?.trim().orEmpty()
+                    if (s.isNotEmpty() && s != title) "$s: $t" else t
+                }.ifEmpty { preview }
+
                 return ExtractedText(
                     title = title,
-                    body = body,
+                    previewBody = preview,
+                    fullBody = fullTranscript,
                     subText = subText,
                     isMessagingStyle = true,
                     isSelfSent = isSelfSent,
@@ -276,16 +399,23 @@ class HubNotificationListenerService : NotificationListenerService() {
             ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
             .orEmpty()
 
-        val body = when {
-            bigText.isNotEmpty() -> bigText
+        val preview = when {
             plainText.isNotEmpty() -> plainText
-            textLines.isNotEmpty() -> textLines.takeLast(2).joinToString(" • ")
+            bigText.isNotEmpty() -> bigText
+            textLines.isNotEmpty() -> textLines.last()
             else -> ""
+        }.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+
+        val full = when {
+            bigText.isNotEmpty() -> bigText
+            textLines.isNotEmpty() -> textLines.joinToString("\n")
+            else -> plainText
         }
 
         return ExtractedText(
             title = title,
-            body = body,
+            previewBody = preview,
+            fullBody = full,
             subText = subText.ifEmpty { conversationTitle },
             isMessagingStyle = false,
             isSelfSent = false,
@@ -330,6 +460,40 @@ class HubNotificationListenerService : NotificationListenerService() {
 
         fun componentName(context: Context): ComponentName {
             return ComponentName(context.applicationContext, HubNotificationListenerService::class.java)
+        }
+
+        fun setModeEnabled(context: Context, enabled: Boolean) {
+            val appCtx = context.applicationContext
+            if (enabled) {
+                ensureListenerAccessGranted(appCtx)
+                try {
+                    requestRebind(ComponentName(appCtx, HubNotificationListenerService::class.java))
+                } catch (e: Exception) {
+                    Log.w(TAG, "requestRebind failed for HubNotificationListenerService", e)
+                }
+                activeInstance.get()?.syncActiveStateInternal()
+            } else {
+                BB10RuntimeNotificationManager.getInstance(appCtx).setModeEnabled(false)
+                activeInstance.get()?.let { svc ->
+                    try {
+                        svc.requestUnbind()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "requestUnbind failed for HubNotificationListenerService", e)
+                    }
+                }
+            }
+        }
+
+        private fun ensureListenerAccessGranted(context: Context) {
+            try {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                val cn = componentName(context)
+                if (!nm.isNotificationListenerAccessGranted(cn)) {
+                    nm.setNotificationListenerAccessGranted(cn, true, false)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to auto-grant notification listener access", e)
+            }
         }
     }
 }
