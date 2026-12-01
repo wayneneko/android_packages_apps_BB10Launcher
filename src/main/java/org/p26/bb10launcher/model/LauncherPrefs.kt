@@ -6,69 +6,176 @@
 package org.p26.bb10launcher.model
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 
 class LauncherPrefs(context: Context) {
 
     private val appContext = context.applicationContext
-    private val prefs: SharedPreferences =
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefsLock = Any()
 
-    var gridSpec: GridSpec
-        get() = GridSpec.fromKey(prefs.getString(KEY_GRID_SPEC, "5x4"))
-        set(value) {
-            prefs.edit().putString(KEY_GRID_SPEC, value.toKey()).apply()
+    @Volatile
+    private var unlockedPrefs: SharedPreferences? = null
+    private val registeredListeners = LinkedHashSet<SharedPreferences.OnSharedPreferenceChangeListener>()
+
+    private fun isUserUnlocked(): Boolean {
+        return try {
+            appContext.getSystemService(UserManager::class.java)?.isUserUnlocked != false
+        } catch (_: Exception) {
+            false
         }
-
-    var showWallpaperWhenEmpty: Boolean
-        get() = prefs.getBoolean(KEY_SHOW_WALLPAPER_WHEN_EMPTY, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_SHOW_WALLPAPER_WHEN_EMPTY, value).apply()
-        }
-
-    var flowPeekHubEnabled: Boolean
-        get() = prefs.getBoolean(KEY_FLOW_PEEK_HUB_ENABLED, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_FLOW_PEEK_HUB_ENABLED, value).apply()
-            writeSecureFlowSetting(value)
-        }
-
-    fun syncFlowPeekSettingToSecure() {
-        writeSecureFlowSetting(flowPeekHubEnabled)
     }
 
-    private fun writeSecureFlowSetting(enabled: Boolean) {
+    private fun getPrefsOrNull(): SharedPreferences? {
+        unlockedPrefs?.let { return it }
+        if (!isUserUnlocked()) return null
+        synchronized(prefsLock) {
+            unlockedPrefs?.let { return it }
+            return try {
+                val sp = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                for (listener in registeredListeners) {
+                    sp.registerOnSharedPreferenceChangeListener(listener)
+                }
+                unlockedPrefs = sp
+                sp
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "CE SharedPreferences unavailable before user unlock", e)
+                null
+            }
+        }
+    }
+
+    /**
+     * Ensures credential-encrypted [SharedPreferences] is initialized and any listeners registered
+     * during Direct Boot are attached as soon as `ACTION_USER_UNLOCKED` fires.
+     */
+    fun onUserUnlocked() {
+        getPrefsOrNull()
+    }
+
+    var gridSpec: GridSpec
+        get() = GridSpec.fromKey(getPrefsOrNull()?.getString(KEY_GRID_SPEC, "5x4"))
+        set(value) {
+            getPrefsOrNull()?.edit()?.putString(KEY_GRID_SPEC, value.toKey())?.apply()
+        }
+
+    /**
+     * Package name of the active third-party Icon Pack, or `null` for System Default.
+     * Pure read (`Settings.Secure` `"bb10_icon_pack"` first, `SharedPreferences` fallback);
+     * setter writes `Settings.Secure` BEFORE `SharedPreferences` so synchronous
+     * `OnSharedPreferenceChangeListener` callbacks never observe a stale `Settings.Secure` value.
+     */
+    var iconPackPackage: String?
+        get() {
+            val secureVal = try {
+                Settings.Secure.getString(appContext.contentResolver, SECURE_KEY_ICON_PACK)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to read $SECURE_KEY_ICON_PACK", e)
+                null
+            }
+            if (secureVal != null) {
+                return secureVal.trim().takeIf { it.isNotEmpty() }
+            }
+            return getPrefsOrNull()?.getString(KEY_ICON_PACK, "")?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        set(value) {
+            val normalized = value?.trim().orEmpty()
+            writeSecureIconPackSetting(normalized)
+            mirrorIconPackToLocalPrefs(normalized)
+        }
+
+    fun mirrorIconPackToLocalPrefs(normalizedPkg: String) {
+        val sp = getPrefsOrNull() ?: return
+        if (sp.getString(KEY_ICON_PACK, null) != normalizedPkg) {
+            sp.edit().putString(KEY_ICON_PACK, normalizedPkg).apply()
+        }
+    }
+
+    private fun writeSecureIconPackSetting(normalizedPkg: String) {
+        try {
+            val current = Settings.Secure.getString(appContext.contentResolver, SECURE_KEY_ICON_PACK)
+            if (current != normalizedPkg) {
+                Settings.Secure.putString(
+                    appContext.contentResolver,
+                    SECURE_KEY_ICON_PACK,
+                    normalizedPkg,
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write $SECURE_KEY_ICON_PACK=$normalizedPkg", e)
+        }
+    }
+
+    var showWallpaperWhenEmpty: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_SHOW_WALLPAPER_WHEN_EMPTY, true) ?: true
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_SHOW_WALLPAPER_WHEN_EMPTY, value)?.apply()
+        }
+
+    fun isBB10UiEnabled(): Boolean {
+        val raw = try {
+            Settings.Secure.getInt(appContext.contentResolver, SECURE_KEY_BB10_UI_ENABLED, -1)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read $SECURE_KEY_BB10_UI_ENABLED", e)
+            -1
+        }
+        return when (raw) {
+            1 -> true
+            0 -> false
+            else -> isBB10DefaultHome()
+        }
+    }
+
+    fun setBB10UiEnabled(enabled: Boolean) {
         try {
             Settings.Secure.putInt(
                 appContext.contentResolver,
-                SECURE_KEY_FLOW_PEEK_HUB,
+                SECURE_KEY_BB10_UI_ENABLED,
                 if (enabled) 1 else 0,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to sync $SECURE_KEY_FLOW_PEEK_HUB", e)
+            Log.w(TAG, "Failed to write $SECURE_KEY_BB10_UI_ENABLED=$enabled", e)
+        }
+    }
+
+    private fun isBB10DefaultHome(): Boolean {
+        return try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+            }
+            val resolved = appContext.packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+            resolved?.activityInfo?.packageName == appContext.packageName
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to resolve default HOME activity", e)
+            false
         }
     }
 
     /** Null or blank means default system Phone dialer. Stores AppEntry.key (`component#serial`). */
     var leftShortcutComponent: String?
-        get() = prefs.getString(KEY_LEFT_SHORTCUT, null)?.takeIf { it.isNotBlank() }
+        get() = getPrefsOrNull()?.getString(KEY_LEFT_SHORTCUT, null)?.takeIf { it.isNotBlank() }
         set(value) {
-            prefs.edit().putString(KEY_LEFT_SHORTCUT, value).apply()
+            getPrefsOrNull()?.edit()?.putString(KEY_LEFT_SHORTCUT, value)?.apply()
         }
 
     /** Null or blank means default system Camera. Stores AppEntry.key (`component#serial`). */
     var rightShortcutComponent: String?
-        get() = prefs.getString(KEY_RIGHT_SHORTCUT, null)?.takeIf { it.isNotBlank() }
+        get() = getPrefsOrNull()?.getString(KEY_RIGHT_SHORTCUT, null)?.takeIf { it.isNotBlank() }
         set(value) {
-            prefs.edit().putString(KEY_RIGHT_SHORTCUT, value).apply()
+            getPrefsOrNull()?.edit()?.putString(KEY_RIGHT_SHORTCUT, value)?.apply()
         }
 
     var hiddenAppKeys: Set<String>
-        @Synchronized get() = prefs.getStringSet(KEY_HIDDEN_APPS, emptySet())?.toSet() ?: emptySet()
+        @Synchronized get() = getPrefsOrNull()?.getStringSet(KEY_HIDDEN_APPS, emptySet())?.toSet() ?: emptySet()
         @Synchronized set(value) {
-            prefs.edit().putStringSet(KEY_HIDDEN_APPS, value.toSet()).apply()
+            getPrefsOrNull()?.edit()?.putStringSet(KEY_HIDDEN_APPS, value.toSet())?.apply()
         }
 
     @Synchronized
@@ -82,9 +189,9 @@ class LauncherPrefs(context: Context) {
     }
 
     var lockedTaskKeys: Set<String>
-        @Synchronized get() = prefs.getStringSet(KEY_LOCKED_TASKS, emptySet())?.toSet() ?: emptySet()
+        @Synchronized get() = getPrefsOrNull()?.getStringSet(KEY_LOCKED_TASKS, emptySet())?.toSet() ?: emptySet()
         @Synchronized set(value) {
-            prefs.edit().putStringSet(KEY_LOCKED_TASKS, value.toSet()).apply()
+            getPrefsOrNull()?.edit()?.putStringSet(KEY_LOCKED_TASKS, value.toSet())?.apply()
         }
 
     @Synchronized
@@ -100,39 +207,39 @@ class LauncherPrefs(context: Context) {
     }
 
     var hubRetentionDays: Int
-        get() = prefs.getInt(KEY_HUB_RETENTION_DAYS, 7).coerceIn(1, 30)
+        get() = (getPrefsOrNull()?.getInt(KEY_HUB_RETENTION_DAYS, 7) ?: 7).coerceIn(1, 30)
         set(value) {
-            prefs.edit().putInt(KEY_HUB_RETENTION_DAYS, value.coerceIn(1, 30)).apply()
+            getPrefsOrNull()?.edit()?.putInt(KEY_HUB_RETENTION_DAYS, value.coerceIn(1, 30))?.apply()
         }
 
     var hubClearedBeforeMs: Long
-        get() = prefs.getLong(KEY_HUB_CLEARED_BEFORE_MS, 0L).coerceAtLeast(0L)
+        get() = (getPrefsOrNull()?.getLong(KEY_HUB_CLEARED_BEFORE_MS, 0L) ?: 0L).coerceAtLeast(0L)
         set(value) {
-            prefs.edit().putLong(KEY_HUB_CLEARED_BEFORE_MS, value.coerceAtLeast(0L)).apply()
+            getPrefsOrNull()?.edit()?.putLong(KEY_HUB_CLEARED_BEFORE_MS, value.coerceAtLeast(0L))?.apply()
         }
 
     var hubIncludeSms: Boolean
-        get() = prefs.getBoolean(KEY_HUB_INCLUDE_SMS, true)
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_INCLUDE_SMS, true) ?: true
         set(value) {
-            prefs.edit().putBoolean(KEY_HUB_INCLUDE_SMS, value).apply()
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_INCLUDE_SMS, value)?.apply()
         }
 
     var hubIncludeCalls: Boolean
-        get() = prefs.getBoolean(KEY_HUB_INCLUDE_CALLS, true)
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_INCLUDE_CALLS, true) ?: true
         set(value) {
-            prefs.edit().putBoolean(KEY_HUB_INCLUDE_CALLS, value).apply()
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_INCLUDE_CALLS, value)?.apply()
         }
 
     var hubIncludeCalendar: Boolean
-        get() = prefs.getBoolean(KEY_HUB_INCLUDE_CALENDAR, true)
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_INCLUDE_CALENDAR, true) ?: true
         set(value) {
-            prefs.edit().putBoolean(KEY_HUB_INCLUDE_CALENDAR, value).apply()
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_INCLUDE_CALENDAR, value)?.apply()
         }
 
     var hubMutedPackages: Set<String>
-        @Synchronized get() = prefs.getStringSet(KEY_HUB_MUTED_PACKAGES, emptySet())?.toSet() ?: emptySet()
+        @Synchronized get() = getPrefsOrNull()?.getStringSet(KEY_HUB_MUTED_PACKAGES, emptySet())?.toSet() ?: emptySet()
         @Synchronized set(value) {
-            prefs.edit().putStringSet(KEY_HUB_MUTED_PACKAGES, value.toSet()).apply()
+            getPrefsOrNull()?.edit()?.putStringSet(KEY_HUB_MUTED_PACKAGES, value.toSet())?.apply()
         }
 
     @Synchronized
@@ -146,20 +253,28 @@ class LauncherPrefs(context: Context) {
     }
 
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
-        prefs.registerOnSharedPreferenceChangeListener(listener)
+        val sp = getPrefsOrNull()
+        synchronized(prefsLock) {
+            registeredListeners.add(listener)
+            (unlockedPrefs ?: sp)?.registerOnSharedPreferenceChangeListener(listener)
+        }
     }
 
     fun unregisterListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
-        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        synchronized(prefsLock) {
+            registeredListeners.remove(listener)
+            unlockedPrefs?.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
 
     companion object {
         private const val TAG = "LauncherPrefs"
         private const val PREFS_NAME = "bb10_launcher_prefs"
         const val KEY_GRID_SPEC = "grid_spec"
+        const val KEY_ICON_PACK = "icon_pack_package"
+        const val SECURE_KEY_ICON_PACK = "bb10_icon_pack"
         const val KEY_SHOW_WALLPAPER_WHEN_EMPTY = "show_wallpaper_when_empty"
-        const val KEY_FLOW_PEEK_HUB_ENABLED = "flow_peek_hub_enabled"
-        const val SECURE_KEY_FLOW_PEEK_HUB = "bb10_flow_peek_hub_enabled"
+        const val SECURE_KEY_BB10_UI_ENABLED = "bb10_ui_enabled"
         const val KEY_LEFT_SHORTCUT = "left_shortcut_component"
         const val KEY_RIGHT_SHORTCUT = "right_shortcut_component"
         const val KEY_HIDDEN_APPS = "hidden_app_keys"

@@ -5,13 +5,26 @@
 
 package org.p26.bb10launcher.ui.settings
 
+import android.content.Intent
 import android.content.pm.LauncherApps
+import android.content.res.ColorStateList
+import android.database.ContentObserver
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
+import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.RadioButton
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -21,14 +34,19 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.CompoundButtonCompat
 import org.p26.bb10launcher.BB10LauncherApplication
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.model.GridSpec
+import org.p26.bb10launcher.model.LauncherPrefs
+import org.p26.bb10launcher.util.IconPackManager
 import org.p26.bb10launcher.util.SystemActions
+import kotlin.math.roundToInt
 
 /**
- * Clean BB10-styled Settings screen for Home/Active Frames, App Grid, Bottom Bar shortcuts,
- * Hidden Apps restoration, and Default Home switching.
+ * Clean BB10-styled Settings screen for unified BB10 UI Mode, Home/Active Frames, BlackBerry Hub,
+ * App Grid (including third-party ADW/Nova Icon Pack switching), Bottom Bar shortcuts, Hidden Apps
+ * restoration, and Default Home switching.
  */
 class LauncherSettingsActivity : AppCompatActivity() {
 
@@ -36,6 +54,22 @@ class LauncherSettingsActivity : AppCompatActivity() {
         get() = application as BB10LauncherApplication
 
     private lateinit var container: LinearLayout
+    private var bb10UiModeSwitch: SwitchCompat? = null
+    private var updatingBb10UiSwitch: Boolean = false
+    private var activeIconPackDialog: AlertDialog? = null
+
+    private val bb10UiModeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            syncBb10UiModeSwitch()
+        }
+    }
+
+    private val iconPackObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            app.syncIconPackFromSettings(forceReload = false)
+            rebuildSettingsList()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,18 +87,95 @@ class LauncherSettingsActivity : AppCompatActivity() {
         container = findViewById(R.id.settings_container)
 
         rebuildSettingsList()
+        handleIconPackPickerIntentIfNeeded(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        rebuildSettingsList()
+        handleIconPackPickerIntentIfNeeded(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        try {
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(LauncherPrefs.SECURE_KEY_BB10_UI_ENABLED),
+                false,
+                bb10UiModeObserver,
+            )
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(LauncherPrefs.SECURE_KEY_ICON_PACK),
+                false,
+                iconPackObserver,
+            )
+        } catch (_: Exception) {
+            // Ignore if observer registration fails
+        }
+        syncBb10UiModeSwitch()
     }
 
     override fun onResume() {
         super.onResume()
-        app.hubRepository.refreshNow()
+        app.syncIconPackFromSettings(forceReload = false)
+        if (app.prefs.isBB10UiEnabled()) {
+            app.hubRepository.refreshNow()
+        }
         rebuildSettingsList()
     }
 
+    override fun onStop() {
+        try {
+            contentResolver.unregisterContentObserver(bb10UiModeObserver)
+            contentResolver.unregisterContentObserver(iconPackObserver)
+        } catch (_: Exception) {
+            // Ignore
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        activeIconPackDialog?.dismiss()
+        activeIconPackDialog = null
+        super.onDestroy()
+    }
+
+    private fun handleIconPackPickerIntentIfNeeded(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ICON_PACK_PICKER, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_ICON_PACK_PICKER)
+            showIconPackDialog()
+        }
+    }
+
+    private fun syncBb10UiModeSwitch() {
+        val toggle = bb10UiModeSwitch ?: return
+        val enabled = app.prefs.isBB10UiEnabled()
+        if (toggle.isChecked != enabled) {
+            updatingBb10UiSwitch = true
+            toggle.isChecked = enabled
+            updatingBb10UiSwitch = false
+        }
+    }
+
     private fun rebuildSettingsList() {
+        bb10UiModeSwitch = null
         container.removeAllViews()
         val prefs = app.prefs
         val allApps = app.appRepository.allApps.value
+
+        // Section 0: Unified BB10 UI Mode
+        addSectionHeader(getString(R.string.settings_section_bb10_ui))
+        bb10UiModeSwitch = addSwitchItem(
+            title = getString(R.string.settings_bb10_ui_mode),
+            summary = getString(R.string.settings_bb10_ui_mode_summary),
+            checked = prefs.isBB10UiEnabled(),
+            emphasize = true,
+        ) { isChecked ->
+            if (!updatingBb10UiSwitch) {
+                prefs.setBB10UiEnabled(isChecked)
+            }
+        }
 
         // Section 1: Home & Active Frames
         addSectionHeader(getString(R.string.settings_section_home))
@@ -74,13 +185,6 @@ class LauncherSettingsActivity : AppCompatActivity() {
             checked = prefs.showWallpaperWhenEmpty,
         ) { isChecked ->
             prefs.showWallpaperWhenEmpty = isChecked
-        }
-        addSwitchItem(
-            title = getString(R.string.settings_flow_peek_hub),
-            summary = getString(R.string.settings_flow_peek_hub_summary),
-            checked = prefs.flowPeekHubEnabled,
-        ) { isChecked ->
-            prefs.flowPeekHubEnabled = isChecked
         }
         addClickableItem(
             title = getString(R.string.menu_change_wallpaper),
@@ -163,6 +267,14 @@ class LauncherSettingsActivity : AppCompatActivity() {
 
         // Section 3: App Grid
         addSectionHeader(getString(R.string.settings_section_grid))
+        val activePackSummary = IconPackManager.resolveIconPackLabel(this, prefs.iconPackPackage)
+            ?: getString(R.string.settings_icon_pack_default)
+        addClickableItem(
+            title = getString(R.string.settings_icon_pack),
+            summary = activePackSummary,
+        ) {
+            showIconPackDialog()
+        }
         addClickableItem(
             title = getString(R.string.settings_grid_size),
             summary = gridSpecLabel(prefs.gridSpec),
@@ -198,7 +310,7 @@ class LauncherSettingsActivity : AppCompatActivity() {
                 .show()
         }
 
-        // Section 3: Bottom Bar Shortcuts
+        // Section 4: Bottom Bar Shortcuts
         addSectionHeader(getString(R.string.settings_section_bottom_bar))
         addClickableItem(
             title = getString(R.string.settings_left_shortcut),
@@ -221,7 +333,7 @@ class LauncherSettingsActivity : AppCompatActivity() {
             showShortcutPicker(isLeft = false)
         }
 
-        // Section 4: System
+        // Section 5: System
         addSectionHeader(getString(R.string.settings_section_system))
         addClickableItem(
             title = getString(R.string.settings_switch_default_home),
@@ -229,6 +341,165 @@ class LauncherSettingsActivity : AppCompatActivity() {
         ) {
             SystemActions.openDefaultHomeSettings(this)
         }
+    }
+
+    private data class IconPackOption(
+        val packageName: String,
+        val label: String,
+        val icon: Drawable?,
+    )
+
+    private fun showIconPackDialog() {
+        activeIconPackDialog?.dismiss()
+
+        val pm = packageManager
+        val installedPacks = IconPackManager.getInstalledIconPacks(this)
+        val rawSelected = app.prefs.iconPackPackage.orEmpty()
+        val selectedPkg = if (rawSelected.isNotEmpty() &&
+            installedPacks.any { it.packageName == rawSelected }
+        ) {
+            rawSelected
+        } else if (rawSelected.isNotEmpty() &&
+            IconPackManager.isPackageInstalledAndEnabled(this, rawSelected)
+        ) {
+            rawSelected
+        } else {
+            ""
+        }
+
+        val options = ArrayList<IconPackOption>(installedPacks.size + 1)
+        options.add(
+            IconPackOption(
+                packageName = "",
+                label = getString(R.string.settings_icon_pack_default),
+                icon = ContextCompat.getDrawable(this, R.drawable.ic_launcher_bb10)?.mutate(),
+            ),
+        )
+        for (pack in installedPacks) {
+            options.add(
+                IconPackOption(
+                    packageName = pack.packageName,
+                    label = pack.label,
+                    icon = pack.loadAppIcon(pm),
+                ),
+            )
+        }
+
+        val d = resources.displayMetrics.density
+        val iconSizePx = (36f * d).roundToInt()
+        val padHPx = (18f * d).roundToInt()
+        val padVPx = (10f * d).roundToInt()
+        val iconGapPx = (14f * d).roundToInt()
+        val textPrimary = ContextCompat.getColor(this, R.color.bb10_settings_text_primary)
+        val textSecondary = ContextCompat.getColor(this, R.color.bb10_settings_text_secondary)
+        val accentColor = ContextCompat.getColor(this, R.color.bb10_accent)
+        val radioTint = ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(-android.R.attr.state_checked),
+            ),
+            intArrayOf(accentColor, textSecondary),
+        )
+
+        val selectableBgRes = TypedValue().let { tv ->
+            if (theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+                tv.resourceId
+            } else {
+                0
+            }
+        }
+
+        val listAdapter = object : ArrayAdapter<IconPackOption>(this, 0, options) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = getItem(position)!!
+                val row = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(padHPx, padVPx, padHPx, padVPx)
+                    if (selectableBgRes != 0) {
+                        setBackgroundResource(selectableBgRes)
+                    }
+
+                    val iconView = ImageView(context).apply {
+                        id = android.R.id.icon
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        layoutParams = LinearLayout.LayoutParams(iconSizePx, iconSizePx).apply {
+                            marginEnd = iconGapPx
+                        }
+                    }
+                    val titleView = TextView(context).apply {
+                        id = android.R.id.text1
+                        setTextColor(textPrimary)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        maxLines = 2
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f,
+                        ).apply {
+                            marginEnd = (10f * d).roundToInt()
+                        }
+                    }
+                    val radio = RadioButton(context).apply {
+                        id = android.R.id.checkbox
+                        isClickable = false
+                        isFocusable = false
+                        CompoundButtonCompat.setButtonTintList(this, radioTint)
+                    }
+                    addView(iconView)
+                    addView(titleView)
+                    addView(radio)
+                }
+
+                row.findViewById<ImageView>(android.R.id.icon).setImageDrawable(item.icon)
+                row.findViewById<TextView>(android.R.id.text1).text = item.label
+                row.findViewById<RadioButton>(android.R.id.checkbox).isChecked =
+                    (item.packageName == selectedPkg)
+                return row
+            }
+        }
+
+        val listView = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+            setPadding(0, (6f * d).roundToInt(), 0, (4f * d).roundToInt())
+            clipToPadding = false
+        }
+
+        if (installedPacks.isEmpty()) {
+            val emptyHint = TextView(this).apply {
+                text = getString(R.string.settings_icon_pack_empty_hint)
+                setTextColor(textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(padHPx, (6f * d).roundToInt(), padHPx, (10f * d).roundToInt())
+                isClickable = false
+                isFocusable = false
+            }
+            listView.addFooterView(emptyHint, null, false)
+        }
+
+        listView.adapter = listAdapter
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.settings_icon_pack)
+            .setView(listView)
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val chosen = options.getOrNull(position) ?: return@setOnItemClickListener
+            app.applyIconPackSelection(chosen.packageName.ifEmpty { null })
+            dialog.dismiss()
+            rebuildSettingsList()
+        }
+
+        dialog.setOnDismissListener {
+            if (activeIconPackDialog === dialog) {
+                activeIconPackDialog = null
+            }
+        }
+        activeIconPackDialog = dialog
+        dialog.show()
     }
 
     private fun showHubRetentionDialog() {
@@ -403,14 +674,16 @@ class LauncherSettingsActivity : AppCompatActivity() {
         title: String,
         summary: String,
         checked: Boolean,
+        emphasize: Boolean = false,
         onChanged: (Boolean) -> Unit,
-    ) {
+    ): SwitchCompat {
         val d = resources.displayMetrics.density
+        val verticalPad = if (emphasize) (14 * d).toInt() else (12 * d).toInt()
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_settings_card))
-            setPadding((14 * d).toInt(), (12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
+            setPadding((14 * d).toInt(), verticalPad, (14 * d).toInt(), verticalPad)
         }
 
         val texts = LinearLayout(this).apply {
@@ -419,7 +692,14 @@ class LauncherSettingsActivity : AppCompatActivity() {
                 marginEnd = (12 * d).toInt()
             }
         }
-        texts.addView(makeTitleText(title))
+        texts.addView(
+            makeTitleText(title).apply {
+                if (emphasize) {
+                    textSize = 16f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
+            },
+        )
         texts.addView(makeSummaryText(summary))
 
         val toggle = SwitchCompat(this).apply {
@@ -431,6 +711,7 @@ class LauncherSettingsActivity : AppCompatActivity() {
         row.addView(toggle)
         row.setOnClickListener { toggle.toggle() }
         container.addView(row, rowLayoutParams(d))
+        return toggle
     }
 
     private fun makeTitleText(text: String): TextView = TextView(this).apply {
@@ -453,5 +734,9 @@ class LauncherSettingsActivity : AppCompatActivity() {
         ).apply {
             bottomMargin = (1 * d).toInt()
         }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ICON_PACK_PICKER = "org.p26.bb10launcher.extra.OPEN_ICON_PACK_PICKER"
     }
 }

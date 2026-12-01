@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.LauncherActivity
 import org.p26.bb10launcher.util.IconLoader
+import org.p26.bb10launcher.util.IconPackManager
 import java.text.Collator
 import java.util.UUID
 
@@ -53,6 +54,11 @@ class AppRepository(
     private val _unreadPackages = MutableStateFlow<Set<String>>(emptySet())
     val unreadPackages: StateFlow<Set<String>> = _unreadPackages.asStateFlow()
 
+    private val _iconGeneration = MutableStateFlow(0)
+    val iconGeneration: StateFlow<Int> = _iconGeneration.asStateFlow()
+
+    var onActiveIconPackUpdated: (() -> Unit)? = null
+
     private var started = false
     private var hasLoadedOnce = false
     private val lock = Any()
@@ -60,15 +66,48 @@ class AppRepository(
     private val launcherCallback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
             iconLoader.evictPackage(packageName)
+            val activePack = iconLoader.activeIconPackPackage ?: prefs.iconPackPackage
+            if (activePack != null &&
+                packageName == activePack &&
+                !IconPackManager.isPackageInstalledAndEnabled(context, activePack)
+            ) {
+                prefs.iconPackPackage = null
+                if (iconLoader.activeIconPackPackage != null) {
+                    iconLoader.setIconPack(null, forceReload = true)
+                    notifyIconsInvalidated()
+                    onActiveIconPackUpdated?.invoke()
+                }
+            }
             reloadApps()
         }
 
         override fun onPackageAdded(packageName: String, user: UserHandle) {
+            val activePack = prefs.iconPackPackage
+            if (activePack != null && packageName == activePack) {
+                iconLoader.setIconPack(activePack, forceReload = true)
+                notifyIconsInvalidated()
+                onActiveIconPackUpdated?.invoke()
+            }
             reloadApps()
         }
 
         override fun onPackageChanged(packageName: String, user: UserHandle) {
             iconLoader.evictPackage(packageName)
+            val activePack = iconLoader.activeIconPackPackage ?: prefs.iconPackPackage
+            if (activePack != null && packageName == activePack) {
+                if (IconPackManager.isPackageInstalledAndEnabled(context, activePack)) {
+                    iconLoader.setIconPack(activePack, forceReload = true)
+                    notifyIconsInvalidated()
+                    onActiveIconPackUpdated?.invoke()
+                } else {
+                    prefs.iconPackPackage = null
+                    if (iconLoader.activeIconPackPackage != null) {
+                        iconLoader.setIconPack(null, forceReload = true)
+                        notifyIconsInvalidated()
+                        onActiveIconPackUpdated?.invoke()
+                    }
+                }
+            }
             reloadApps()
         }
 
@@ -78,6 +117,12 @@ class AppRepository(
             replacing: Boolean,
         ) {
             packageNames.forEach { iconLoader.evictPackage(it) }
+            val activePack = prefs.iconPackPackage
+            if (activePack != null && packageNames.contains(activePack)) {
+                iconLoader.setIconPack(activePack, forceReload = true)
+                notifyIconsInvalidated()
+                onActiveIconPackUpdated?.invoke()
+            }
             reloadApps()
         }
 
@@ -87,6 +132,19 @@ class AppRepository(
             replacing: Boolean,
         ) {
             packageNames.forEach { iconLoader.evictPackage(it) }
+            val activePack = iconLoader.activeIconPackPackage ?: prefs.iconPackPackage
+            if (!replacing &&
+                activePack != null &&
+                packageNames.contains(activePack) &&
+                !IconPackManager.isPackageInstalledAndEnabled(context, activePack)
+            ) {
+                prefs.iconPackPackage = null
+                if (iconLoader.activeIconPackPackage != null) {
+                    iconLoader.setIconPack(null, forceReload = true)
+                    notifyIconsInvalidated()
+                    onActiveIconPackUpdated?.invoke()
+                }
+            }
             reloadApps()
         }
     }
@@ -114,10 +172,17 @@ class AppRepository(
             }
             storage.save(rebuilt)
 
-            // Pre-warm icon cache off the UI thread so first App Grid swipe is 60fps
+            // Pre-warm app & folder icon caches in CPU memory off the UI thread so first swipe is 60fps
             iconWarmupScope.launch {
                 for (entry in installed) {
                     iconLoader.getAppIcon(entry)
+                }
+                for (page in rebuilt) {
+                    for (item in page.items) {
+                        if (item is LauncherItem.FolderItem) {
+                            iconLoader.createFolderPreview(item)
+                        }
+                    }
                 }
             }
         }
@@ -138,6 +203,30 @@ class AppRepository(
 
     fun updateUnreadPackages(packages: Set<String>) {
         _unreadPackages.value = packages
+    }
+
+    /**
+     * Emits an icon-invalidation generation tick and pre-warms all app icons off the UI thread
+     * whenever the active Icon Pack or dynamic `<calendar>` day changes.
+     */
+    fun notifyIconsInvalidated() {
+        _iconGeneration.value = _iconGeneration.value + 1
+        val snapshot = _allApps.value
+        val pageSnapshot = _pages.value
+        if (snapshot.isNotEmpty()) {
+            iconWarmupScope.launch {
+                for (entry in snapshot) {
+                    iconLoader.getAppIcon(entry)
+                }
+                for (page in pageSnapshot) {
+                    for (item in page.items) {
+                        if (item is LauncherItem.FolderItem) {
+                            iconLoader.createFolderPreview(item)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun getFolderById(folderId: String): LauncherItem.FolderItem? {

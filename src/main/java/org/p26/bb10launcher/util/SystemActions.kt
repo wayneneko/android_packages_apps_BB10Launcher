@@ -11,24 +11,69 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.net.Uri
+import android.os.Bundle
 import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Toast
+import android.window.SplashScreen
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.model.AppEntry
 
 object SystemActions {
 
-    fun launchApp(context: Context, entry: AppEntry, sourceView: View? = null) {
+    fun launchApp(
+        context: Context,
+        entry: AppEntry,
+        sourceView: View? = null,
+        useCustomExpandTransition: Boolean = false,
+    ) {
         try {
-            val launcherApps = context.getSystemService(LauncherApps::class.java)
-            val opts = makeRevealBundle(sourceView)
+            // Use applicationContext so LauncherApps.startMainActivity passes a null resultTo token;
+            // passing an Activity token with FLAG_ACTIVITY_NEW_TASK causes ActivityStarter to send
+            // an immediate RESULT_CANCELED bounce back to LauncherActivity (triggering onResume()
+            // ~10ms after launch and prematurely clearing our full-screen black holding overlay).
+            val launcherApps = context.applicationContext.getSystemService(LauncherApps::class.java)
+            val opts = if (useCustomExpandTransition) {
+                makeCustomTaskTransitionBundle(context)
+            } else {
+                makeRevealBundle(sourceView)
+            }
             launcherApps.startMainActivity(entry.componentName, entry.userHandle, null, opts)
         } catch (_: Exception) {
             Toast.makeText(context, R.string.toast_cannot_launch, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * Builds a cross-task `ANIM_CUSTOM` transition bundle (`mOverrideTaskTransition = true`)
+     * with `SPLASH_SCREEN_STYLE_SOLID_COLOR` so WindowManager suppresses redundant Android
+     * SplashScreen starting windows on cold launch (letting our expanded full-screen pure-black
+     * Active Frame overlay hold cleanly until the app's real first frame draws) and crossfades
+     * directly into the live app UI.
+     */
+    fun makeCustomTaskTransitionBundle(context: Context): Bundle? {
+        return try {
+            ActivityOptions.makeCustomTaskAnimation(
+                context,
+                R.anim.bb10_card_launch_enter,
+                R.anim.bb10_card_launch_exit_hold,
+                null,
+                null,
+                null,
+            ).apply {
+                setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR)
+            }.toBundle()
+        } catch (_: Exception) {
+            ActivityOptions.makeCustomAnimation(
+                context,
+                R.anim.bb10_card_launch_enter,
+                R.anim.bb10_card_launch_exit_hold,
+            ).apply {
+                setSplashScreenStyle(SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR)
+            }.toBundle()
         }
     }
 
@@ -38,6 +83,26 @@ object SystemActions {
         val cn = ComponentName.unflattenFromString(shortcutKeyOrComponent.substringBefore('#'))
             ?: return null
         return allApps.firstOrNull { it.componentName == cn }
+    }
+
+    fun resolveDefaultIntentEntry(
+        context: Context,
+        intent: Intent,
+        allApps: List<AppEntry>,
+    ): AppEntry? {
+        val resolved = try {
+            context.packageManager.resolveActivity(intent, 0)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val pkg = resolved.activityInfo?.packageName ?: return null
+        val cls = resolved.activityInfo?.name
+        if (!cls.isNullOrBlank()) {
+            allApps.firstOrNull {
+                it.componentName.packageName == pkg && it.componentName.className == cls
+            }?.let { return it }
+        }
+        return allApps.firstOrNull { it.packageName == pkg }
     }
 
     fun launchShortcutOrFallback(
