@@ -183,11 +183,11 @@ sequenceDiagram
 ### 4.3 `frameworks/base` — Direct Boot 节点同步、SCP 双级智能断电状态机、在屏触控接力掀帘偷看
 
 #### [MODIFY] `frameworks/base/packages/SystemUI/src/com/android/systemui/bb10/BB10Constants.kt` & `frameworks/base/services/core/java/com/android/server/policy/PhoneWindowManager.java`
-- 全生命周期异步同步 `swipe_wakeup_enable` 与 `swipe_standby_active` sysfs 节点（仅在 `IoThread` 约 `180–400 ms` 写入事务期间持有非引用计数超时保护锁 `BB10SwipeStandbyIo`，静止与深睡期间 **AP 0 Wakelock**）。
+- 全生命周期异步同步 `swipe_wakeup_enable` 与 `swipe_standby_active` sysfs 节点（在传感器回调/防抖与 `IoThread` 写入事务之间全程无缝桥接 `BB10SwipeSensorEval` 与 `3000 ms` `BB10SwipeStandbyIo` 唤醒锁，并对 `swipe_standby_active=1` 做读回闭环校验与最多 3 次自动重试；静止与深睡期间 **AP 0 Wakelock**）。
 - **MT6789 SCP 协处理器双级智能省电状态机**（把全天 24 小时额外功耗从 `~4.8%/24h` 压降至 **`~0.4%/24h`**、8 小时夜间平放 **`< 0.01%`**）：
-  1. **`LP_ACTIVE`（刚锁屏活跃待命）**：`swipe_standby_active = 1`，仅注册唤醒型距离传感器 `hx32062se_ps` 并设定 `ELAPSED_REALTIME_WAKEUP` 静止超时闹钟（默认 `300s`）；
-  2. **`POCKET_DEEP_SLEEP`（口袋/皮套/扣放立即 `0.00 mA`）**：距离传感器检测到 `NEAR`（防抖 `300–500 ms`）后立即写 `swipe_standby_active = 0` 断电并撤除运动唤醒（揣兜走路绝不唤醒屏幕或面板），一旦恢复 `FAR`（掏出手机/翻回正面）立即暗屏静默重武装；
-  3. **`STATIONARY_DEEP_SLEEP`（桌面/床头静止超时 `0.00 mA`）**：无遮挡静止满设定时长后写 `swipe_standby_active = 0` 断电，同时**注销距离传感器关闭红外发射管**，仅在 MT6789 Cortex-M4F SCP 协处理器（`~0.03–0.04 mA`）上挂载硬件唤醒型 `TYPE_TILT_DETECTOR (22)`、`TYPE_SIGNIFICANT_MOTION (17)` 与 `TYPE_WAKE_GESTURE (23)`；检测到拿起/倾斜/移动时先做 `100 ms` `VERIFYING_PROXIMITY` 校验（无遮挡即刻暗屏重武装 `0-0067`，包内移动则转入 `POCKET_DEEP_SLEEP` 继续保持 `0 mA`）。
+  1. **`LP_ACTIVE`（刚锁屏活跃待命）**：`swipe_standby_active = 1`，注册唤醒型距离传感器 `hx32062se_ps` 并设定 `ELAPSED_REALTIME_WAKEUP` 静止超时闹钟（默认 `300s`）；
+  2. **`POCKET_DEEP_SLEEP`（口袋/皮套/扣放立即 `0.00 mA`）**：距离传感器检测到 `NEAR`（持锁防抖 `300–500 ms`，杜绝 AP 深睡冻结 `uptimeMillis`）后立即写 `swipe_standby_active = 0` 断电并撤除运动唤醒（揣兜走路绝不唤醒屏幕或面板），一旦恢复 `FAR`（掏出手机/翻回正面）立即触发快速暗屏静默重武装（`lcm_tch_dark_lp_init` 快速路径约 `160 ms` + 保守回退）；同时内核 `synaptics_dsx` 过滤机身左右 `~3.1 mm` 侧沿握持擦碰，防止掏兜单手握姿锁死手势；
+  3. **`STATIONARY_DEEP_SLEEP`（桌面/床头静止超时 `0.00 mA`）**：无遮挡静止满设定时长后写 `swipe_standby_active = 0` 断电，**继续保留超低功耗 `hx32062se_ps`（`~0.02 mA`）在线**以彻底消除宽松/深色口袋误入静止深睡后竖直掏兜（`< 35°`）的传感器盲区与光学冷启动等待，并在 MT6789 Cortex-M4F SCP 协处理器上挂载唤醒型 `TYPE_TILT_DETECTOR (22)`、`TYPE_SIGNIFICANT_MOTION (17)`、`TYPE_WAKE_GESTURE (23)` 与 `TYPE_STEP_DETECTOR (18, wakeUp)`；检测到遮挡变化或运动时 **`0 ms` 零等待**即刻暗屏重武装 `0-0067`（若处于遮挡态则直接切入 `POCKET_DEEP_SLEEP` 保持 `0 mA`）。
 - 在 `interceptKeyBeforeQueueing()` 中拦截 `scanCode == 297`，异步通知 `SystemUI` 预置唤醒窗口并调用 `wakeUpWithProximityCheck()`。
 
 #### [MODIFY] `frameworks/base/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesCommandQueueCallbacks.java`、`shade/NotificationShadeWindowViewController.java` & `bb10/lockscreen/BB10LockscreenViewController.kt`
