@@ -176,7 +176,7 @@ sequenceDiagram
 - `touch_display.kl`：`key 297 SYSTEM_NAVIGATION_UP WAKE`；`init.p26.rc`：对 `/sys/devices/platform/soc/11e00000.i2c/i2c-0/0-0067/{swipe_wakeup_enable,swipe_standby_active}` 设置 `system:system` `0660`。
 
 #### [MODIFY] `device/xelex/P26/sepolicy/vendor/`、`resource-overlay/LineageSDKResDevice/` & `devicesettings/`
-- 配置 `sysfs_touch_display` SELinux 域（含 `swipe_wakeup_enable` 与 `swipe_standby_active`）与访问授权；启用 `config_proximityCheckOnWake`；在「BB10 UI 模式」设置面板内提供联动子开关 `bb10_swipe_to_wake`（「熄屏底部上滑唤醒」）及 **5 档省电策略选择器 `bb10_swipe_wake_power_mode`**（默认 `300` 秒 = 静止 5 分钟深度断电，可选 `120` 秒 / `900` 秒 / `0` 仅口袋遮挡断电 / `-1` 始终就绪）。
+- 配置 `sysfs_touch_display` SELinux 域（含 `swipe_wakeup_enable` 与 `swipe_standby_active`）与访问授权；启用 `config_proximityCheckOnWake`；在「BB10 UI 模式」设置面板内提供联动子开关 `bb10_swipe_to_wake`（「熄屏底部上滑唤醒」）及 **5 档省电策略选择器 `bb10_swipe_wake_power_mode`**（默认 **`0` = 仅口袋与遮挡断电（平放常驻，推荐）**，彻底消除 MT6789 SCP 无微动加速度唤醒传感器导致的桌面平放/小角度 `< 35°` 唤醒盲区，同时在入袋/遮挡/倒扣时保持 `0.00 mA`；可选 `300` 秒 / `900` 秒 / `120` 秒静止深度断电及 `-1` 始终就绪，并通过 `bb10_swipe_wake_power_mode_migrated_v2` 对历史默认 `300` 执行一次性无损迁移）。
 
 ---
 
@@ -184,11 +184,11 @@ sequenceDiagram
 
 #### [MODIFY] `frameworks/base/packages/SystemUI/src/com/android/systemui/bb10/BB10Constants.kt` & `frameworks/base/services/core/java/com/android/server/policy/PhoneWindowManager.java`
 - 全生命周期异步同步 `swipe_wakeup_enable` 与 `swipe_standby_active` sysfs 节点（在传感器回调/防抖与 `IoThread` 写入事务之间全程无缝桥接 `BB10SwipeSensorEval` 与 `3000 ms` `BB10SwipeStandbyIo` 唤醒锁，并对 `swipe_standby_active=1` 做读回闭环校验与最多 3 次自动重试；静止与深睡期间 **AP 0 Wakelock**）。
-- **MT6789 SCP 协处理器双级智能省电状态机**（把全天 24 小时额外功耗从 `~4.8%/24h` 压降至 **`~0.4%/24h`**、8 小时夜间平放 **`< 0.01%`**）：
-  1. **`LP_ACTIVE`（刚锁屏活跃待命）**：`swipe_standby_active = 1`，注册唤醒型距离传感器 `hx32062se_ps` 并设定 `ELAPSED_REALTIME_WAKEUP` 静止超时闹钟（默认 `300s`）；
-  2. **`POCKET_DEEP_SLEEP`（口袋/皮套/扣放立即 `0.00 mA`）**：距离传感器检测到 `NEAR`（持锁防抖 `300–500 ms`，杜绝 AP 深睡冻结 `uptimeMillis`）后立即写 `swipe_standby_active = 0` 断电并撤除运动唤醒（揣兜走路绝不唤醒屏幕或面板），一旦恢复 `FAR`（掏出手机/翻回正面）立即触发快速暗屏静默重武装（`lcm_tch_dark_lp_init` 快速路径约 `160 ms` + 保守回退）；同时内核 `synaptics_dsx` 过滤机身左右 `~3.1 mm` 侧沿握持擦碰，防止掏兜单手握姿锁死手势；
-  3. **`STATIONARY_DEEP_SLEEP`（桌面/床头静止超时 `0.00 mA`）**：无遮挡静止满设定时长后写 `swipe_standby_active = 0` 断电，**继续保留超低功耗 `hx32062se_ps`（`~0.02 mA`）在线**以彻底消除宽松/深色口袋误入静止深睡后竖直掏兜（`< 35°`）的传感器盲区与光学冷启动等待，并在 MT6789 Cortex-M4F SCP 协处理器上挂载唤醒型 `TYPE_TILT_DETECTOR (22)`、`TYPE_SIGNIFICANT_MOTION (17)`、`TYPE_WAKE_GESTURE (23)` 与 `TYPE_STEP_DETECTOR (18, wakeUp)`；检测到遮挡变化或运动时 **`0 ms` 零等待**即刻暗屏重武装 `0-0067`（若处于遮挡态则直接切入 `POCKET_DEEP_SLEEP` 保持 `0 mA`）。
-- 在 `interceptKeyBeforeQueueing()` 中拦截 `scanCode == 297`，异步通知 `SystemUI` 预置唤醒窗口并调用 `wakeUpWithProximityCheck()`。
+- **MT6789 SCP 协处理器双级智能省电与光学防锁死状态机**（默认 `0`「仅口袋与遮挡断电」下：口袋/包内/倒扣 **`0.00 mA`**，桌面平放全时零盲区待命仅 **`~0.15%–0.20%/h`**）：
+  1. **`LP_ACTIVE`（桌面平放常驻 / 锁屏活跃待命）**：`swipe_standby_active = 1`，注册唤醒型距离传感器 `hx32062se_ps`（仅当用户手动选择 `modeSec > 0` 时设定 `ELAPSED_REALTIME_WAKEUP` 静止超时闹钟）；针对 `tyhx hx32062se_ps` 长时通电（如 `> 20 min`）温漂越过 `ps_threshold_high` 误报 `0.00 (NEAR)` 且滞回不归零的问题，对锁屏满 `15 s` 后的 `NEAR`（经 `800 ms` 防抖后）在拉低 `GPIO 85` 前先执行一次 `unregister -> register`（触发 SCP `ps_autoadj` 重校准开阔环境底噪，`300 ms` 验证窗）：若属无遮挡温漂则直接清零恢复并继续保持 `LP_ACTIVE`（`GPIO 85` 全程不掉电），若确系真实遮挡（`ps_raw_data > max`）则在 `< 300 ms` 内重报 `NEAR` 正常切入 `POCKET_DEEP_SLEEP`；
+  2. **`POCKET_DEEP_SLEEP`（口袋/皮套/扣放立即 `0.00 mA` + 拿起防锁死自愈）**：确认遮挡后立即写 `swipe_standby_active = 0` 断电（撤除计步/大幅运动传感器，走路不误唤醒），同时挂载超低功耗 SCP 唤醒型 `TYPE_TILT_DETECTOR (22)` 与 `TYPE_WAKE_GESTURE (23)`：正常掏兜/翻正时由 `hx32062se_ps` `FAR` 立即触发暗屏静默重武装（`0 ms` 等待）；即使口袋内温差导致 `hx32062se_ps` 锁死在 `NEAR` 滞回区，掏兜/拿起时的倾斜手势亦立即触发 `300 ms` 距离传感器断电重校准验证（已离开口袋则立即恢复 `LP_ACTIVE`，仍在袋内晃动则维持 `POCKET_DEEP_SLEEP` `0 mA` 并带 `1.5 s` 冷却防抖）；
+  3. **`STATIONARY_DEEP_SLEEP`（可选 `120s/300s/900s` 静止超时 `0.00 mA`）**：无遮挡静止满设定时长后写 `swipe_standby_active = 0` 断电，保留 `hx32062se_ps`（同步启用 `800 ms` `NEAR` 防抖与长时温漂重校准校验）并挂载 `tilt`、`significant_motion`、`wake_gesture`、`step_detector_wakeup` 四路运动唤醒传感器，兼顾极致省电与运动预唤醒。
+- 在 `interceptKeyBeforeQueueing()` 中拦截 `scanCode == 297`，异步通知 `SystemUI` 预置唤醒窗口，在 `modeSec < 0`（始终就绪）时直接调用 `wakeUp()`，其余档位调用 `wakeUpWithProximityCheck()`。
 
 #### [MODIFY] `frameworks/base/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesCommandQueueCallbacks.java`、`shade/NotificationShadeWindowViewController.java` & `bb10/lockscreen/BB10LockscreenViewController.kt`
 - 在 `NotificationShadeWindowViewController` 顶栏 QS 拦截判定中增加 `!bb10Ls.isSwipeWakeTouchAdoptableNow()` 保护，防止熄屏快速大幅度上滑已滑入顶部状态栏区时被误判为下拉快捷设置。
