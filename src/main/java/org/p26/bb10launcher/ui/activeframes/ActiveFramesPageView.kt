@@ -29,6 +29,7 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.p26.bb10launcher.model.ActiveFrameTask
+import org.p26.bb10launcher.model.AppEntry
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,10 +64,15 @@ class ActiveFramesPageView @JvmOverloads constructor(
     private var minimizeFooterAnimator: ValueAnimator? = null
     private var minimizePreviewRevealRunnable: Runnable? = null
     private var minimizeSafetyRunnable: Runnable? = null
+    internal var activeMinimizeTaskId: Int = -1
+        private set
     private var activeMinimizePkg: String? = null
     private var activeMinimizeUserId: Int = -1
     private var minimizePreviewRevealed: Boolean = true
     private var minimizeFooterProgress: Float = 1f
+
+    private val hasActiveMinimizeTarget: Boolean
+        get() = activeMinimizeTaskId >= 0 || activeMinimizePkg != null
 
     private val dateChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -229,11 +235,39 @@ class ActiveFramesPageView @JvmOverloads constructor(
 
     fun getActiveFrameCount(): Int = taskCount
 
-    fun findCardView(packageName: String, userId: Int): ActiveFrameCardView? {
-        if (scrollView.scrollY != 0) {
-            scrollView.scrollTo(0, 0)
+    private fun ensureCardVisibleInScroll(card: ActiveFrameCardView?) {
+        if (card == null) {
+            if (scrollView.scrollY != 0) {
+                scrollView.scrollTo(0, 0)
+            }
+            return
         }
-        return framesLayout.findCardView(packageName, userId)
+        val viewportH = scrollView.height - scrollView.paddingTop - scrollView.paddingBottom
+        if (viewportH <= 0 || card.bottom <= viewportH) {
+            if (scrollView.scrollY != 0) {
+                scrollView.scrollTo(0, 0)
+            }
+        } else if (card.top < scrollView.scrollY || card.bottom > scrollView.scrollY + viewportH) {
+            scrollView.scrollTo(0, (card.bottom - viewportH).coerceAtLeast(0))
+        }
+    }
+
+    fun findCardViewByTaskId(taskId: Int): ActiveFrameCardView? {
+        val card = framesLayout.findCardViewByTaskId(taskId)
+        ensureCardVisibleInScroll(card)
+        return card
+    }
+
+    fun findMainLauncherCardView(entry: AppEntry): ActiveFrameCardView? {
+        val card = framesLayout.findMainLauncherCardView(entry)
+        ensureCardVisibleInScroll(card)
+        return card
+    }
+
+    fun findCardView(packageName: String, userId: Int): ActiveFrameCardView? {
+        val card = framesLayout.findCardView(packageName, userId)
+        ensureCardVisibleInScroll(card)
+        return card
     }
 
     /**
@@ -246,13 +280,17 @@ class ActiveFramesPageView @JvmOverloads constructor(
      * before layout or mid-scale HOME leash animation can NEVER report an off-screen `±displayW`
      * X coordinate!
      */
-    fun resolveGestureTargetScreenRect(packageName: String, userId: Int): RectF? {
+    fun resolveGestureTargetScreenRect(
+        taskId: Int,
+        packageName: String?,
+        userId: Int,
+    ): RectF? {
         if (width <= 0 || height <= 0) return null
         if (scrollView.scrollY != 0) {
             scrollView.scrollTo(0, 0)
         }
 
-        val alreadyInRecents = framesLayout.hasTask(packageName, userId)
+        val alreadyInRecents = framesLayout.hasTask(taskId, packageName, userId)
         val predictedCount = if (alreadyInRecents) taskCount.coerceAtLeast(1) else (taskCount + 1).coerceAtLeast(1)
         val localRect = framesLayout.computePredictableSlotRect(0, predictedCount) ?: return null
 
@@ -279,14 +317,21 @@ class ActiveFramesPageView @JvmOverloads constructor(
      *    leash and physically unfolds `[Icon] [App Name] [×]` downward directly out from beneath
      *    the settled preview's bottom edge along a unified spring-deceleration curve.
      */
-    fun prepareMinimizeLanding(packageName: String, userId: Int) {
+    fun prepareMinimizeLanding(
+        taskId: Int,
+        packageName: String?,
+        userId: Int,
+    ) {
         finishMinimizeLanding()
+        if (taskId < 0 && packageName == null) return
+        activeMinimizeTaskId = taskId
         activeMinimizePkg = packageName
         activeMinimizeUserId = userId
         minimizePreviewRevealed = false
         minimizeFooterProgress = 0f
 
         framesLayout.setMinimizeTargetStaging(
+            taskId = taskId,
             packageName = packageName,
             userId = userId,
             previewVisible = false,
@@ -321,11 +366,12 @@ class ActiveFramesPageView @JvmOverloads constructor(
     }
 
     private fun revealMinimizePreviewAndUnfoldFooter() {
-        val pkg = activeMinimizePkg ?: return
+        if (!hasActiveMinimizeTarget) return
         minimizePreviewRevealed = true
         if (minimizeFooterAnimator != null) {
             framesLayout.setMinimizeTargetStaging(
-                packageName = pkg,
+                taskId = activeMinimizeTaskId,
+                packageName = activeMinimizePkg,
                 userId = activeMinimizeUserId,
                 previewVisible = true,
                 footerProgress = minimizeFooterProgress,
@@ -334,7 +380,8 @@ class ActiveFramesPageView @JvmOverloads constructor(
         }
 
         framesLayout.setMinimizeTargetStaging(
-            packageName = pkg,
+            taskId = activeMinimizeTaskId,
+            packageName = activeMinimizePkg,
             userId = activeMinimizeUserId,
             previewVisible = true,
             footerProgress = minimizeFooterProgress,
@@ -344,11 +391,12 @@ class ActiveFramesPageView @JvmOverloads constructor(
             duration = MINIMIZE_FOOTER_UNFOLD_DURATION_MS
             interpolator = footerUnfoldInterpolator
             addUpdateListener { anim ->
-                val curPkg = activeMinimizePkg ?: return@addUpdateListener
+                if (!hasActiveMinimizeTarget) return@addUpdateListener
                 val p = (anim.animatedValue as Float).coerceIn(0f, 1f)
                 minimizeFooterProgress = p
                 framesLayout.setMinimizeTargetStaging(
-                    packageName = curPkg,
+                    taskId = activeMinimizeTaskId,
+                    packageName = activeMinimizePkg,
                     userId = activeMinimizeUserId,
                     previewVisible = true,
                     footerProgress = p,
@@ -358,7 +406,7 @@ class ActiveFramesPageView @JvmOverloads constructor(
                 override fun onAnimationEnd(animation: Animator) {
                     if (minimizeFooterAnimator === animation) {
                         minimizeFooterAnimator = null
-                        if (activeMinimizePkg != null) {
+                        if (hasActiveMinimizeTarget) {
                             finishMinimizeLanding()
                         }
                     }
@@ -376,15 +424,15 @@ class ActiveFramesPageView @JvmOverloads constructor(
         minimizePreviewRevealRunnable = null
         minimizeSafetyRunnable?.let { mainHandler.removeCallbacks(it) }
         minimizeSafetyRunnable = null
-        val prevPkg = activeMinimizePkg
-        val prevUserId = activeMinimizeUserId
+        activeMinimizeTaskId = -1
         activeMinimizePkg = null
         activeMinimizeUserId = -1
         minimizePreviewRevealed = true
         minimizeFooterProgress = 1f
         framesLayout.setMinimizeTargetStaging(
-            packageName = prevPkg,
-            userId = prevUserId,
+            taskId = -1,
+            packageName = null,
+            userId = -1,
             previewVisible = true,
             footerProgress = 1f,
         )

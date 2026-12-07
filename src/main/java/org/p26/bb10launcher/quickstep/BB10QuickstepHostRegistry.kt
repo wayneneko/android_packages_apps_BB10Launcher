@@ -28,7 +28,11 @@ interface BB10QuickstepHost {
     )
     fun onInAppPeekCancelled()
     fun onInAppCommitHub(onHubVisible: () -> Unit)
-    fun prepareAndResolveMinimizeSlot0Rect(packageName: String, userId: Int): RectF?
+    fun prepareAndResolveMinimizeSlot0Rect(
+        taskId: Int,
+        packageName: String?,
+        userId: Int,
+    ): RectF?
     fun onInAppMinimizeRevealSlot0()
     fun onInAppMinimizeFinished()
     fun navigateToActiveFramesFromOverviewCommand()

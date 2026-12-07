@@ -31,4 +31,38 @@ data class ActiveFrameTask(
     val fallbackColor: Int,
     val isLocked: Boolean,
     val isLaunchingPlaceholder: Boolean = false,
-)
+    val baseComponent: ComponentName? = null,
+    val origComponent: ComponentName? = null,
+    val isLauncherMainTask: Boolean = false,
+    val isDocumentSubTask: Boolean = false,
+    val hasMultipleLauncherActivities: Boolean = false,
+) {
+    /**
+     * Returns `true` iff this task is the primary launcher task for [entry] (matching standard
+     * Android `LauncherApps.startMainActivity` / non-BB10 UI mode task-affinity reuse), and never
+     * an isolated multi-task sub-task such as a WeChat Mini Program (`AppBrandUI*` with custom
+     * `taskAffinity` or `FLAG_ACTIVITY_NEW_DOCUMENT` / `FLAG_ACTIVITY_MULTIPLE_TASK`).
+     */
+    fun matchesMainLauncherEntry(entry: AppEntry): Boolean =
+        matchesMainLauncherComponent(
+            targetPackage = entry.packageName,
+            targetComponent = entry.componentName,
+            targetUserId = entry.userHandle.identifier,
+        )
+
+    fun matchesMainLauncherComponent(
+        targetPackage: String,
+        targetComponent: ComponentName,
+        targetUserId: Int,
+    ): Boolean {
+        if (packageName != targetPackage || userId != targetUserId) return false
+        if (isDocumentSubTask) return false
+        if (baseComponent == targetComponent ||
+            origComponent == targetComponent ||
+            componentName == targetComponent
+        ) {
+            return true
+        }
+        return !hasMultipleLauncherActivities && isLauncherMainTask
+    }
+}

@@ -29,8 +29,9 @@ object SystemActions {
         entry: AppEntry,
         sourceView: View? = null,
         useCustomExpandTransition: Boolean = false,
-    ) {
-        try {
+        showFailureToast: Boolean = true,
+    ): Boolean {
+        return try {
             // Use applicationContext so LauncherApps.startMainActivity passes a null resultTo token;
             // passing an Activity token with FLAG_ACTIVITY_NEW_TASK causes ActivityStarter to send
             // an immediate RESULT_CANCELED bounce back to LauncherActivity (triggering onResume()
@@ -42,8 +43,12 @@ object SystemActions {
                 makeRevealBundle(sourceView)
             }
             launcherApps.startMainActivity(entry.componentName, entry.userHandle, null, opts)
+            true
         } catch (_: Exception) {
-            Toast.makeText(context, R.string.toast_cannot_launch, Toast.LENGTH_SHORT).show()
+            if (showFailureToast) {
+                Toast.makeText(context, R.string.toast_cannot_launch, Toast.LENGTH_SHORT).show()
+            }
+            false
         }
     }
 

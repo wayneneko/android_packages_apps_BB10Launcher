@@ -116,6 +116,9 @@ class ActiveFrameCardView @JvmOverloads constructor(
 
     private var suppressFallbackIcon: Boolean = false
 
+    val isMinimizedStaged: Boolean
+        get() = isInMinimizeStaging || suppressFallbackIcon
+
     var onCardClick: ((ActiveFrameTask, ActiveFrameCardView) -> Unit)? = null
     var onCardLongClick: ((ActiveFrameTask, ActiveFrameCardView) -> Unit)? = null
     var onCloseClick: ((ActiveFrameTask) -> Unit)? = null
@@ -422,7 +425,7 @@ class ActiveFrameCardView @JvmOverloads constructor(
         footerProgress: Float,
     ) {
         val p = footerProgress.coerceIn(0f, 1f)
-        val fullySettled = previewVisible && p >= 0.995f
+        val fullySettled = previewVisible && p >= 0.999f
         isInMinimizeStaging = !fullySettled
 
         if (previewVisible) {

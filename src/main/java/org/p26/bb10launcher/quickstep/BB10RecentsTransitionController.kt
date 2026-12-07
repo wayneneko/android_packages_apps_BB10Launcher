@@ -1214,11 +1214,12 @@ internal class BB10RecentsTransitionController(
             captureTaskSnapshotAsync(taskInfo.taskId)
         }
 
+        val closingTaskId = taskInfo?.taskId ?: -1
         val pkg = resolveTargetPackageName(taskInfo)
         val userId = taskInfo?.userId ?: 0
         val host = BB10QuickstepHostRegistry.activeHost
-        val resolvedSlot0 = if (pkg != null && host != null) {
-            host.prepareAndResolveMinimizeSlot0Rect(pkg, userId)
+        val resolvedSlot0 = if (host != null && (closingTaskId >= 0 || pkg != null)) {
+            host.prepareAndResolveMinimizeSlot0Rect(closingTaskId, pkg, userId)
         } else {
             host?.onInAppPeekCancelled()
             null
@@ -1624,7 +1625,7 @@ internal class BB10RecentsTransitionController(
         val cn = taskInfo.realActivity
             ?: taskInfo.topActivity
             ?: taskInfo.baseActivity
-            ?: taskInfo.baseIntent.component
+            ?: taskInfo.baseIntent?.component
         return cn?.packageName
     }
 

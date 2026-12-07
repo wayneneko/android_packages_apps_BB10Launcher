@@ -12,6 +12,7 @@ import android.app.TaskStackListener
 import android.app.WindowConfiguration
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -254,7 +255,7 @@ class RecentTasksRepository(
                         launcherApps.startMainActivity(launchCn, user, null, opts)
                     } else {
                         context.packageManager.getLaunchIntentForPackage(task.packageName)?.let {
-                            it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             context.startActivity(it, opts)
                         }
                     }
@@ -267,14 +268,15 @@ class RecentTasksRepository(
 
     /**
      * Inserts a synthetic BB10 launching Active Frame (solid black preview + app name) at Slot 0
-     * if [entry] is not already open in Active Frames. If [entry] is already open, clears any stale
-     * placeholder and returns the existing live [ActiveFrameTask].
+     * if [entry]'s main launcher task is not already open in Active Frames. If [entry]'s main
+     * launcher task is already open (ignoring isolated multi-task sub-tasks like Mini Programs),
+     * clears any stale placeholder and returns that existing main [ActiveFrameTask].
      */
     fun beginLaunchingPlaceholder(entry: AppEntry, icon: Bitmap): ActiveFrameTask {
         val targetUserId = entry.userHandle.identifier
         return synchronized(placeholderLock) {
             val existing = lastRealTasks.firstOrNull {
-                it.packageName == entry.packageName && it.userId == targetUserId
+                it.matchesMainLauncherEntry(entry)
             }
             if (existing != null) {
                 launchingPlaceholder = null
@@ -296,6 +298,9 @@ class RecentTasksRepository(
                     fallbackColor = Color.BLACK,
                     isLocked = lockKey in lockedKeys || entry.packageName in lockedKeys,
                     isLaunchingPlaceholder = true,
+                    baseComponent = entry.componentName,
+                    isLauncherMainTask = true,
+                    isDocumentSubTask = false,
                 )
                 launchingPlaceholder = placeholder
                 publishLocked()
@@ -322,7 +327,11 @@ class RecentTasksRepository(
         }
 
         val matchingReal = real.firstOrNull {
-            it.packageName == ph.packageName && it.userId == ph.userId
+            it.matchesMainLauncherComponent(
+                targetPackage = ph.packageName,
+                targetComponent = ph.componentName,
+                targetUserId = ph.userId,
+            )
         }
         _tasks.value = when {
             matchingReal == null -> listOf(ph) + real
@@ -425,6 +434,7 @@ class RecentTasksRepository(
 
         val lockedKeys = prefs.lockedTaskKeys
         val myPackage = context.packageName
+        val multiLauncherByPkgUser = HashMap<String, Boolean>()
         val result = ArrayList<ActiveFrameTask>(rawList.size)
 
         for (info in rawList) {
@@ -436,14 +446,30 @@ class RecentTasksRepository(
                 continue
             }
 
+            val baseIntent = info.baseIntent
             val component: ComponentName = info.realActivity
                 ?: info.topActivity
                 ?: info.baseActivity
-                ?: info.baseIntent?.component
+                ?: baseIntent?.component
                 ?: continue
 
             val pkg = component.packageName
             if (pkg == myPackage || pkg in EXCLUDED_PACKAGES) continue
+
+            val baseComponent: ComponentName? = baseIntent?.component
+                ?: info.origActivity
+                ?: info.baseActivity
+            val isLauncherMainTask = baseIntent?.action == Intent.ACTION_MAIN &&
+                baseIntent.categories?.contains(Intent.CATEGORY_LAUNCHER) == true
+            val isDocumentSubTask = ((baseIntent?.flags ?: 0) and
+                (Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) != 0
+            val hasMultipleLauncherActivities = multiLauncherByPkgUser.getOrPut("$pkg#${info.userId}") {
+                try {
+                    launcherApps.getActivityList(pkg, UserHandle.of(info.userId)).size > 1
+                } catch (_: Exception) {
+                    false
+                }
+            }
 
             val title = resolveTaskTitle(info, component)
             val icon = iconLoader.getPackageIcon(pkg, info.userId)
@@ -471,6 +497,11 @@ class RecentTasksRepository(
                     letterboxBottomPx = cachedSnap?.letterboxBottomPx ?: 0,
                     fallbackColor = descColor or 0xFF000000.toInt(),
                     isLocked = lockKey in lockedKeys || pkg in lockedKeys,
+                    baseComponent = baseComponent,
+                    origComponent = info.origActivity,
+                    isLauncherMainTask = isLauncherMainTask,
+                    isDocumentSubTask = isDocumentSubTask,
+                    hasMultipleLauncherActivities = hasMultipleLauncherActivities,
                 ),
             )
         }

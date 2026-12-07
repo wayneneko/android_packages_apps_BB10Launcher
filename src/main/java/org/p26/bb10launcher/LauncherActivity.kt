@@ -955,16 +955,20 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         }
     }
 
-    override fun prepareAndResolveMinimizeSlot0Rect(packageName: String, userId: Int): RectF? {
+    override fun prepareAndResolveMinimizeSlot0Rect(
+        taskId: Int,
+        packageName: String?,
+        userId: Int,
+    ): RectF? {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return prepareAndResolveMinimizeSlot0RectOnMain(packageName, userId)
+            return prepareAndResolveMinimizeSlot0RectOnMain(taskId, packageName, userId)
         }
         val ref = AtomicReference<RectF?>(null)
         val latch = CountDownLatch(1)
         mainHandler.post {
             try {
                 if (!isDestroyed) {
-                    ref.set(prepareAndResolveMinimizeSlot0RectOnMain(packageName, userId))
+                    ref.set(prepareAndResolveMinimizeSlot0RectOnMain(taskId, packageName, userId))
                 }
             } finally {
                 latch.countDown()
@@ -978,7 +982,11 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         return ref.get()
     }
 
-    private fun prepareAndResolveMinimizeSlot0RectOnMain(packageName: String, userId: Int): RectF? {
+    private fun prepareAndResolveMinimizeSlot0RectOnMain(
+        taskId: Int,
+        packageName: String?,
+        userId: Int,
+    ): RectF? {
         if (!::flowPager.isInitialized || !::pagerAdapter.isInitialized) return null
         cancelScrubPagerAnimator()
         cancelHubScrubDismissAnimator()
@@ -999,21 +1007,26 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         }
 
         val activeFrames = pagerAdapter.activeFramesView ?: return null
-        activeFrames.prepareMinimizeLanding(packageName, userId)
+        activeFrames.prepareMinimizeLanding(taskId, packageName, userId)
         scheduleMinimizeLandingSafetyTimeout()
-        return activeFrames.resolveGestureTargetScreenRect(packageName, userId)
+        return activeFrames.resolveGestureTargetScreenRect(taskId, packageName, userId)
     }
 
     override fun onInAppMinimizeRevealSlot0() {
         runOnMainInline {
             pendingMinimizeLandingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingMinimizeLandingTimeoutRunnable = null
-            if (::pagerAdapter.isInitialized) {
-                pagerAdapter.activeFramesView?.onMinimizeLeashLanding()
-            }
+            val activeFrames = if (::pagerAdapter.isInitialized) pagerAdapter.activeFramesView else null
+            val targetTaskId = activeFrames?.activeMinimizeTaskId ?: -1
+            activeFrames?.onMinimizeLeashLanding()
             if (app.prefs.isBB10UiEnabled()) {
-                val topTask = app.recentTasksRepository.tasks.value.firstOrNull()
-                if (topTask == null || topTask.snapshot == null || topTask.snapshot.isRecycled) {
+                val currentTasks = app.recentTasksRepository.tasks.value
+                val targetTask = if (targetTaskId >= 0) {
+                    currentTasks.firstOrNull { it.taskId == targetTaskId }
+                } else {
+                    currentTasks.firstOrNull()
+                }
+                if (targetTask == null || targetTask.snapshot == null || targetTask.snapshot.isRecycled) {
                     app.recentTasksRepository.refreshNow()
                 }
             }
@@ -2109,21 +2122,25 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 cancelPendingHomeLaunch(clearPlaceholder = true)
                 return@Runnable
             }
-            val cardView = pagerAdapter.activeFramesView?.findCardView(
-                entry.packageName,
-                entry.userHandle.identifier,
-            )
-            expandCardAndLaunch(targetTask, cardView) {
-                if (!targetTask.isLaunchingPlaceholder) {
+            val activeFrames = pagerAdapter.activeFramesView
+            val cardView = activeFrames?.findCardViewByTaskId(targetTask.taskId)
+                ?: if (targetTask.isLaunchingPlaceholder) {
+                    activeFrames?.findMainLauncherCardView(entry)
+                } else {
+                    null
+                }
+            val expandTask = cardView?.boundTask ?: targetTask
+            expandCardAndLaunch(expandTask, cardView) {
+                val launched = SystemActions.launchApp(
+                    this,
+                    entry,
+                    useCustomExpandTransition = true,
+                    showFailureToast = expandTask.isLaunchingPlaceholder,
+                )
+                if (!launched && !expandTask.isLaunchingPlaceholder) {
                     app.recentTasksRepository.resumeTask(
                         this,
-                        targetTask,
-                        useCustomExpandTransition = true,
-                    )
-                } else {
-                    SystemActions.launchApp(
-                        this,
-                        entry,
+                        expandTask,
                         useCustomExpandTransition = true,
                     )
                 }

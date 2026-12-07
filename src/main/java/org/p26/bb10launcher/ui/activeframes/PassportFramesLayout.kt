@@ -14,6 +14,7 @@ import android.util.AttributeSet
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import org.p26.bb10launcher.model.ActiveFrameTask
+import org.p26.bb10launcher.model.AppEntry
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -70,10 +71,14 @@ class PassportFramesLayout @JvmOverloads constructor(
     private var pendingAnimatedReflow: Boolean = false
     private var shouldStartReflowInLayout: Boolean = false
 
+    private var minimizeHiddenTaskId: Int = -1
     private var minimizeHiddenPkg: String? = null
     private var minimizeHiddenUserId: Int = -1
     private var minimizePreviewVisible: Boolean = true
     private var minimizeFooterProgress: Float = 1f
+
+    private val hasActiveMinimizeTarget: Boolean
+        get() = minimizeHiddenTaskId >= 0 || minimizeHiddenPkg != null
 
     var cardListener: CardListener? = null
     var onEmptyAreaClick: (() -> Unit)? = null
@@ -170,7 +175,7 @@ class PassportFramesLayout @JvmOverloads constructor(
             }
         }
 
-        if (structureChanged && canAnimate && minimizeHiddenPkg == null) {
+        if (structureChanged && canAnimate && !hasActiveMinimizeTarget) {
             reflowAnimator?.cancel()
             animStartSlotByTaskId.clear()
             for ((taskId, card) in viewByTaskId) {
@@ -202,6 +207,17 @@ class PassportFramesLayout @JvmOverloads constructor(
             resetAllCardTranslations()
         }
 
+        val currentTargetTaskId = if (minimizeHiddenTaskId >= 0) {
+            minimizeHiddenTaskId
+        } else {
+            val pkg = minimizeHiddenPkg
+            if (pkg != null) {
+                newTasks.firstOrNull { it.packageName == pkg && it.userId == minimizeHiddenUserId }?.taskId
+            } else {
+                null
+            }
+        }
+
         for (task in newTasks) {
             val card = viewByTaskId.remove(task.taskId)
                 ?: ActiveFrameCardView(context).apply {
@@ -210,72 +226,106 @@ class PassportFramesLayout @JvmOverloads constructor(
                     onCloseClick = { t -> cardListener?.onCardCloseClicked(t) }
                 }.also { addView(it) }
             viewByTaskId[task.taskId] = card
-            card.bind(task)
-            val isMinimizeTarget = minimizeHiddenPkg != null &&
-                task.packageName == minimizeHiddenPkg &&
-                task.userId == minimizeHiddenUserId
+            val isMinimizeTarget = currentTargetTaskId != null && task.taskId == currentTargetTaskId
             card.setSuppressFallbackIcon(isMinimizeTarget)
-            if (isMinimizeTarget) {
-                card.setMinimizeStaging(
-                    previewVisible = minimizePreviewVisible,
-                    footerProgress = minimizeFooterProgress,
-                )
-            }
+            card.bind(task)
         }
+
+        applyMinimizeStagingToAllCards(forceResetAllNonTargets = false)
 
         requestLayout()
     }
 
+    /**
+     * Resolves the single Active Frame `taskId` currently staged for QuickStep Slot-0 minimize:
+     * - When [minimizeHiddenTaskId] >= 0, matches **strictly by `taskId == minimizeHiddenTaskId`**
+     *   and NEVER falls back to `packageName` (even before the closing task arrives in [tasks], so
+     *   sibling tasks of the same package like WeChat Main vs. WeChat Mini Programs remain 100%
+     *   visible while reflowing to Slot 1+).
+     * - Only when [minimizeHiddenTaskId] < 0 && [minimizeHiddenPkg] != null does it fall back to
+     *   solely the first task in [tasks] matching `(packageName, userId)`.
+     */
+    private fun resolveMinimizeTargetTaskId(): Int? {
+        if (minimizeHiddenTaskId >= 0) {
+            return minimizeHiddenTaskId.takeIf { viewByTaskId.containsKey(it) }
+        }
+        val pkg = minimizeHiddenPkg ?: return null
+        return tasks.firstOrNull { it.packageName == pkg && it.userId == minimizeHiddenUserId }?.taskId
+            ?: viewByTaskId.entries.firstOrNull { (_, card) ->
+                val t = card.boundTask
+                t != null && t.packageName == pkg && t.userId == minimizeHiddenUserId
+            }?.key
+    }
+
+    /**
+     * Enforces the defensive restoration invariant across all live cards in [viewByTaskId]:
+     * applies minimize staging strictly to the single resolved target card (if any) and resets
+     * every non-target card (and all cards when fully restored) back to settled visibility.
+     */
+    private fun applyMinimizeStagingToAllCards(forceResetAllNonTargets: Boolean) {
+        val targetTaskId = resolveMinimizeTargetTaskId()
+        for ((cardTaskId, card) in viewByTaskId) {
+            if (targetTaskId != null && cardTaskId == targetTaskId) {
+                card.setSuppressFallbackIcon(true)
+                card.setMinimizeStaging(
+                    previewVisible = minimizePreviewVisible,
+                    footerProgress = minimizeFooterProgress,
+                )
+            } else if (forceResetAllNonTargets || card.isMinimizedStaged) {
+                card.setSuppressFallbackIcon(false)
+                card.setMinimizeStaging(
+                    previewVisible = true,
+                    footerProgress = 1f,
+                )
+            }
+        }
+    }
+
     fun setMinimizeTargetStaging(
+        taskId: Int,
         packageName: String?,
         userId: Int,
         previewVisible: Boolean,
         footerProgress: Float,
     ) {
         val clampedProgress = footerProgress.coerceIn(0f, 1f)
-        val prevPkg = minimizeHiddenPkg
-        val prevUserId = minimizeHiddenUserId
-        val isFullyRestored = packageName == null || (previewVisible && clampedProgress >= 0.999f)
+        val isFullyRestored = (taskId < 0 && packageName == null) ||
+            (previewVisible && clampedProgress >= 0.999f)
         if (isFullyRestored) {
+            minimizeHiddenTaskId = -1
             minimizeHiddenPkg = null
             minimizeHiddenUserId = -1
             minimizePreviewVisible = true
             minimizeFooterProgress = 1f
-            if (prevPkg != null) {
-                findCardView(prevPkg, prevUserId)?.let { card ->
-                    card.setSuppressFallbackIcon(false)
-                    card.setMinimizeStaging(previewVisible = true, footerProgress = 1f)
-                }
-            }
-            if (packageName != null) {
-                findCardView(packageName, userId)?.let { card ->
-                    card.setSuppressFallbackIcon(false)
-                    card.setMinimizeStaging(previewVisible = true, footerProgress = 1f)
-                }
-            }
+            applyMinimizeStagingToAllCards(forceResetAllNonTargets = true)
             return
         }
-        if (prevPkg != null && (prevPkg != packageName || prevUserId != userId)) {
-            findCardView(prevPkg, prevUserId)?.let { card ->
-                card.setSuppressFallbackIcon(false)
-                card.setMinimizeStaging(previewVisible = true, footerProgress = 1f)
-            }
-        }
+        minimizeHiddenTaskId = taskId
         minimizeHiddenPkg = packageName
         minimizeHiddenUserId = userId
         minimizePreviewVisible = previewVisible
         minimizeFooterProgress = clampedProgress
-        findCardView(packageName, userId)?.let { card ->
-            card.setSuppressFallbackIcon(true)
-            card.setMinimizeStaging(
-                previewVisible = previewVisible,
-                footerProgress = clampedProgress,
-            )
-        }
+        applyMinimizeStagingToAllCards(forceResetAllNonTargets = false)
     }
 
-    fun hasTask(packageName: String, userId: Int): Boolean {
-        return tasks.any { it.packageName == packageName && it.userId == userId }
+    fun hasTask(taskId: Int, packageName: String?, userId: Int): Boolean {
+        if (taskId >= 0) {
+            return tasks.any { it.taskId == taskId }
+        }
+        return packageName != null && tasks.any { it.packageName == packageName && it.userId == userId }
+    }
+
+    fun hasTask(packageName: String, userId: Int): Boolean =
+        hasTask(taskId = -1, packageName = packageName, userId = userId)
+
+    fun findCardViewByTaskId(taskId: Int): ActiveFrameCardView? {
+        return viewByTaskId[taskId]
+    }
+
+    fun findMainLauncherCardView(entry: AppEntry): ActiveFrameCardView? {
+        return viewByTaskId.values.firstOrNull { card ->
+            card.boundTask?.matchesMainLauncherEntry(entry) == true
+        }
     }
 
     fun findCardView(packageName: String, userId: Int): ActiveFrameCardView? {
