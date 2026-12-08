@@ -5,6 +5,8 @@
 
 package org.p26.bb10launcher.ui.hub
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -24,6 +26,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -120,6 +123,13 @@ class HubTimelineAdapter(
     var highlightedItemId: String? = null
         private set
 
+    var activePostReturnItemId: String? = null
+        private set
+
+    private var exitingPostReturnItemId: String? = null
+    private var pendingAnimateEnterItemId: String? = null
+    private val postReturnInterpolator = DecelerateInterpolator()
+
     var previewLines: Int = 1
         private set
 
@@ -154,6 +164,11 @@ class HubTimelineAdapter(
     fun setMultiSelectState(enabled: Boolean, selected: Set<String>) {
         val modeChanged = multiSelectMode != enabled
         val selectionChanged = mutableSelectedIds != selected
+        if (enabled && (activePostReturnItemId != null || exitingPostReturnItemId != null)) {
+            activePostReturnItemId = null
+            exitingPostReturnItemId = null
+            pendingAnimateEnterItemId = null
+        }
         if (!modeChanged && !selectionChanged) return
         multiSelectMode = enabled
         mutableSelectedIds.clear()
@@ -163,6 +178,102 @@ class HubTimelineAdapter(
         if (itemCount > 0) {
             notifyItemRangeChanged(0, itemCount, PAYLOAD_STATE_UPDATE)
         }
+    }
+
+    /**
+     * Activates the 3-second BB10 OS 10.3 Post-Return inline quick actions (fade-in + slide-in
+     * from right while fading out the row's right-aligned timestamp) strictly on [itemId].
+     */
+    fun activatePostReturnActions(itemId: String): Boolean {
+        if (!showInstantActions || multiSelectMode || itemId.isEmpty()) return false
+        val targetPos = findAdapterPositionById(itemId)
+        val normalizedId = if (targetPos != RecyclerView.NO_POSITION) {
+            (getItem(targetPos) as? HubTimelineRow.Message)?.item?.id ?: itemId
+        } else {
+            itemId
+        }
+
+        val previousId = activePostReturnItemId
+        if (previousId != null && previousId != normalizedId) {
+            val prevPos = findAdapterPositionById(previousId)
+            if (prevPos != RecyclerView.NO_POSITION && prevPos != targetPos) {
+                notifyItemChanged(prevPos, PAYLOAD_POST_RETURN_CLEAR)
+            }
+        }
+        val prevExitingId = exitingPostReturnItemId
+        exitingPostReturnItemId = null
+        if (prevExitingId != null && prevExitingId != normalizedId && prevExitingId != previousId) {
+            val exitPos = findAdapterPositionById(prevExitingId)
+            if (exitPos != RecyclerView.NO_POSITION && exitPos != targetPos) {
+                notifyItemChanged(exitPos, PAYLOAD_POST_RETURN_CLEAR)
+            }
+        }
+
+        activePostReturnItemId = normalizedId
+        pendingAnimateEnterItemId = normalizedId
+        if (targetPos != RecyclerView.NO_POSITION) {
+            notifyItemChanged(targetPos, PAYLOAD_POST_RETURN_ENTER)
+            return true
+        }
+        // Keep pendingAnimateEnterItemId so if submitList completes right after return, bind() animates it
+        return true
+    }
+
+    /**
+     * Dismisses any active Post-Return inline quick actions, either with the symmetric 200ms
+     * fade-out + slide-out animation (when the 3s timer expires) or immediately on user interaction.
+     */
+    fun clearPostReturnActions(animate: Boolean) {
+        val prevActiveId = activePostReturnItemId
+        val prevExitingId = exitingPostReturnItemId
+        activePostReturnItemId = null
+        pendingAnimateEnterItemId = null
+
+        if (!animate) {
+            exitingPostReturnItemId = null
+            var clearedPos = RecyclerView.NO_POSITION
+            if (prevActiveId != null) {
+                val pos = findAdapterPositionById(prevActiveId)
+                if (pos != RecyclerView.NO_POSITION) {
+                    clearedPos = pos
+                    notifyItemChanged(pos, PAYLOAD_POST_RETURN_CLEAR)
+                }
+            }
+            if (prevExitingId != null && prevExitingId != prevActiveId) {
+                val exitPos = findAdapterPositionById(prevExitingId)
+                if (exitPos != RecyclerView.NO_POSITION && exitPos != clearedPos) {
+                    notifyItemChanged(exitPos, PAYLOAD_POST_RETURN_CLEAR)
+                }
+            }
+            return
+        }
+
+        if (prevActiveId != null) {
+            val pos = findAdapterPositionById(prevActiveId)
+            if (pos != RecyclerView.NO_POSITION) {
+                val rowId = (getItem(pos) as? HubTimelineRow.Message)?.item?.id ?: prevActiveId
+                exitingPostReturnItemId = rowId
+                notifyItemChanged(pos, PAYLOAD_POST_RETURN_EXIT)
+            } else {
+                exitingPostReturnItemId = null
+            }
+        }
+    }
+
+    fun findAdapterPositionById(itemId: String): Int {
+        val list = currentList
+        for (i in list.indices) {
+            val row = list[i]
+            if (row is HubTimelineRow.Message && matchesPostReturnTarget(row.item, itemId)) {
+                return i
+            }
+        }
+        return RecyclerView.NO_POSITION
+    }
+
+    private fun matchesPostReturnTarget(item: HubItem, targetId: String?): Boolean {
+        if (targetId.isNullOrEmpty()) return false
+        return item.id == targetId || targetId in item.groupedItemIds
     }
 
     fun setHighlightedItemId(itemId: String?) {
@@ -382,22 +493,40 @@ class HubTimelineAdapter(
         if (payloads.isNotEmpty()) {
             val row = getItem(position)
             if (row is HubTimelineRow.Message && holder is MessageViewHolder) {
-                if (payloads.all { it == PAYLOAD_TIME_REFRESH }) {
-                    holder.bindTimeOnly(row.item)
-                    return
+                val onlyKnownPayloads = payloads.all {
+                    it == PAYLOAD_CONTENT_UPDATE ||
+                        it == PAYLOAD_STATE_UPDATE ||
+                        it == PAYLOAD_TIME_REFRESH ||
+                        it == PAYLOAD_POST_RETURN_ENTER ||
+                        it == PAYLOAD_POST_RETURN_EXIT ||
+                        it == PAYLOAD_POST_RETURN_CLEAR
                 }
-                if (payloads.all {
-                        it == PAYLOAD_CONTENT_UPDATE ||
-                            it == PAYLOAD_STATE_UPDATE ||
-                            it == PAYLOAD_TIME_REFRESH
+                if (onlyKnownPayloads) {
+                    val hasContentOrState = payloads.any {
+                        it == PAYLOAD_CONTENT_UPDATE || it == PAYLOAD_STATE_UPDATE
                     }
-                ) {
-                    holder.bind(row.item, row.highlight)
+                    if (hasContentOrState) {
+                        holder.bind(row.item, row.highlight)
+                    } else if (PAYLOAD_TIME_REFRESH in payloads) {
+                        holder.bindTimeOnly(row.item)
+                    }
+                    when {
+                        PAYLOAD_POST_RETURN_ENTER in payloads -> holder.animatePostReturnActionsIn(row.item)
+                        PAYLOAD_POST_RETURN_CLEAR in payloads -> holder.clearPostReturnActionsImmediate()
+                        PAYLOAD_POST_RETURN_EXIT in payloads -> holder.animatePostReturnActionsOut(row.item)
+                    }
                     return
                 }
             }
         }
         super.onBindViewHolder(holder, position, payloads)
+    }
+
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        if (holder is MessageViewHolder) {
+            holder.clearPostReturnActionsImmediate()
+        }
+        super.onViewRecycled(holder)
     }
 
     private fun createHeaderViews(context: Context): HeaderViews {
@@ -466,6 +595,8 @@ class HubTimelineAdapter(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
+            clipChildren = true
+            clipToPadding = true
             isClickable = true
             isLongClickable = true
             isFocusable = true
@@ -660,10 +791,28 @@ class HubTimelineAdapter(
 
         contentWrap.addView(textCol)
         rowContainer.addView(contentWrap)
+        root.addView(rowContainer)
+
+        // Post-Return 3-Second Animated Inline Actions Overlay (occupies right-side timestamp slot
+        // without changing contentWrap width so title/body text and row height never jump!)
+        val inlineActionsContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            alpha = 0f
+            translationX = dp(POST_RETURN_SLIDE_DP).toFloat()
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.END,
+            ).apply {
+                bottomMargin = 1
+            }
+        }
 
         // Instant Action Slot 1 (42dp: Reply / Copy OTP / Calendar RSVP / Flag)
         val quickActionCol = FrameLayout(context).apply {
-            visibility = View.GONE
             isClickable = true
             isLongClickable = true
             isFocusable = true
@@ -686,11 +835,10 @@ class HubTimelineAdapter(
         }
         quickActionCol.addView(quickActionDivider)
         quickActionCol.addView(quickActionIcon)
-        rowContainer.addView(quickActionCol)
+        inlineActionsContainer.addView(quickActionCol)
 
         // Instant Action Slot 2 (44dp: Delete / File / Flag on long-press)
         val deleteCol = FrameLayout(context).apply {
-            visibility = View.GONE
             isClickable = true
             isLongClickable = true
             isFocusable = true
@@ -714,9 +862,9 @@ class HubTimelineAdapter(
         }
         deleteCol.addView(deleteColDivider)
         deleteCol.addView(deleteColIcon)
-        rowContainer.addView(deleteCol)
+        inlineActionsContainer.addView(deleteCol)
 
-        root.addView(rowContainer)
+        root.addView(inlineActionsContainer)
 
         val divider = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -743,6 +891,7 @@ class HubTimelineAdapter(
             flagBadge = flagBadge,
             timeView = timeView,
             bodyView = bodyView,
+            inlineActionsContainer = inlineActionsContainer,
             quickActionCol = quickActionCol,
             quickActionDivider = quickActionDivider,
             quickActionIcon = quickActionIcon,
@@ -776,6 +925,7 @@ class HubTimelineAdapter(
         val flagBadge: ImageView,
         val timeView: TextView,
         val bodyView: TextView,
+        val inlineActionsContainer: LinearLayout,
         val quickActionCol: FrameLayout,
         val quickActionDivider: View,
         val quickActionIcon: ImageView,
@@ -815,6 +965,9 @@ class HubTimelineAdapter(
     ) : RecyclerView.ViewHolder(views.root) {
 
         private var lastDownRawY: Float = 0f
+        private var animatingItemId: String? = null
+        private var isAnimatingPostReturnIn: Boolean = false
+        private var isAnimatingPostReturnOut: Boolean = false
 
         init {
             @SuppressLint("ClickableViewAccessibility")
@@ -838,17 +991,17 @@ class HubTimelineAdapter(
             val isSelectedOrHighlighted =
                 item.id == highlightedItemId || (multiSelectMode && item.id in mutableSelectedIds)
 
-            views.root.translationX = 0f
-            views.root.setBackgroundColor(
-                ContextCompat.getColor(
-                    ctx,
-                    if (isSelectedOrHighlighted) {
-                        R.color.bb10_hub_surface_selected
-                    } else {
-                        R.color.bb10_hub_surface
-                    },
-                ),
+            val rowBgColor = ContextCompat.getColor(
+                ctx,
+                if (isSelectedOrHighlighted) {
+                    R.color.bb10_hub_surface_selected
+                } else {
+                    R.color.bb10_hub_surface
+                },
             )
+            views.root.translationX = 0f
+            views.root.setBackgroundColor(rowBgColor)
+            views.inlineActionsContainer.setBackgroundColor(rowBgColor)
             views.divider.setBackgroundColor(ContextCompat.getColor(ctx, R.color.bb10_hub_divider))
 
             if (multiSelectMode) {
@@ -1090,136 +1243,32 @@ class HubTimelineAdapter(
                 }
             }
 
-            // 2-Slot Inline Instant Actions visible by default (when not in Multi-Select or Peek)
-            if (showInstantActions && !multiSelectMode) {
-                val triageDivColor = ContextCompat.getColor(ctx, R.color.bb10_hub_triage_divider)
-                val triageIconTint = ContextCompat.getColor(ctx, R.color.bb10_hub_header_icon)
-                val flagRed = ContextCompat.getColor(ctx, R.color.bb10_splat_red)
-
-                val workLocked = HubWorkProfileGuard.isWorkProfileLockedOrQuiet(ctx, item.userId)
-                val copyBlocked = workLocked ||
-                    HubWorkProfileGuard.isCrossProfileCopyBlocked(ctx, item.userId)
-                val isCalendarRow = !workLocked && item.category == HubCategory.CALENDAR
-                val hasOtp = !copyBlocked && !item.otpCode.isNullOrEmpty()
-                val canReplyRow = !workLocked && (
-                    item.canInlineReply ||
-                        item.isNativeMail ||
-                        item.source == HubSource.SMS ||
-                        item.source == HubSource.MMS
-                    )
-
-                views.quickActionDivider.setBackgroundColor(triageDivColor)
-                when {
-                    isCalendarRow -> {
-                        views.quickActionIcon.setImageDrawable(
-                            HubCategoryIcons.createDrawable(
-                                HubCategoryIcons.Glyph.CALENDAR_CHECK,
-                                accentBlue,
-                            ),
-                        )
-                        views.quickActionCol.contentDescription =
-                            ctx.getString(R.string.hub_calendar_rsvp_accept)
-                        views.quickActionCol.setOnClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            listener.onInlineCalendarRsvpClicked(item)
-                        }
-                        views.quickActionCol.setOnLongClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            listener.onInlineToggleFlagClicked(item)
-                            true
-                        }
-                    }
-                    hasOtp -> {
-                        views.quickActionIcon.setImageDrawable(
-                            HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.COPY, triageIconTint),
-                        )
-                        val copyRes = if (item.isPickupCode) {
-                            R.string.hub_context_copy_pickup
-                        } else {
-                            R.string.hub_context_copy_otp
-                        }
-                        views.quickActionCol.contentDescription =
-                            ctx.getString(copyRes, item.otpCode.orEmpty())
-                        views.quickActionCol.setOnClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            listener.onInlineReplyOrOtpClicked(item)
-                        }
-                        views.quickActionCol.setOnLongClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            listener.onInlineToggleFlagClicked(item)
-                            true
-                        }
-                    }
-                    canReplyRow -> {
-                        views.quickActionIcon.setImageDrawable(
-                            HubCategoryIcons.createDrawable(
-                                HubCategoryIcons.Glyph.QUICK_REPLY_BADGE,
-                                triageIconTint,
-                            ),
-                        )
-                        views.quickActionCol.contentDescription =
-                            ctx.getString(R.string.hub_reply_button)
-                        views.quickActionCol.setOnClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            listener.onInlineReplyOrOtpClicked(item)
-                        }
-                        views.quickActionCol.setOnLongClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            if (item.isNativeMail) {
-                                listener.onInlineFileFolderClicked(item)
-                            } else {
-                                listener.onInlineToggleFlagClicked(item)
-                            }
-                            true
-                        }
-                    }
-                    else -> {
-                        views.quickActionIcon.setImageDrawable(
-                            HubCategoryIcons.createDrawable(
-                                HubCategoryIcons.Glyph.FLAG,
-                                if (item.isFlagged) flagRed else triageIconTint,
-                            ),
-                        )
-                        views.quickActionCol.contentDescription =
-                            ctx.getString(R.string.hub_action_flag)
-                        views.quickActionCol.setOnClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            listener.onInlineToggleFlagClicked(item)
-                        }
-                        views.quickActionCol.setOnLongClickListener {
-                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            listener.onInlineFileFolderClicked(item)
-                            true
-                        }
-                    }
+            // Post-Return 3-Second Inline Sub-Options: ONLY shown on the single row the user just
+            // returned from viewing; resting rows cleanly display their right-aligned timestamp!
+            val isPostReturnActiveRow = showInstantActions &&
+                !multiSelectMode &&
+                matchesPostReturnTarget(item, activePostReturnItemId)
+            if (isPostReturnActiveRow) {
+                activePostReturnItemId = item.id
+                bindInlineActionControls(item)
+                if (matchesPostReturnTarget(item, pendingAnimateEnterItemId)) {
+                    pendingAnimateEnterItemId = null
+                    startPostReturnEnterAnimation(item.id)
+                } else if (!(isAnimatingPostReturnIn && animatingItemId == item.id)) {
+                    views.inlineActionsContainer.animate().setListener(null)
+                    views.timeView.animate().setListener(null)
+                    views.inlineActionsContainer.animate().cancel()
+                    views.timeView.animate().cancel()
+                    isAnimatingPostReturnIn = false
+                    isAnimatingPostReturnOut = false
+                    animatingItemId = item.id
+                    views.inlineActionsContainer.visibility = View.VISIBLE
+                    views.inlineActionsContainer.alpha = 1f
+                    views.inlineActionsContainer.translationX = 0f
+                    views.timeView.alpha = 0f
                 }
-                views.quickActionCol.visibility = View.VISIBLE
-
-                views.deleteColDivider.setBackgroundColor(triageDivColor)
-                views.deleteColIcon.setImageDrawable(
-                    HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.TRASH, triageIconTint),
-                )
-                views.deleteCol.visibility = View.VISIBLE
-                views.deleteCol.setOnClickListener {
-                    views.deleteCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    listener.onInlineDeleteClicked(item)
-                }
-                views.deleteCol.setOnLongClickListener {
-                    views.deleteCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    if (item.isNativeMail) {
-                        listener.onInlineFileFolderClicked(item)
-                    } else {
-                        listener.onInlineToggleFlagClicked(item)
-                    }
-                    true
-                }
-            } else {
-                views.quickActionCol.visibility = View.GONE
-                views.quickActionCol.setOnClickListener(null)
-                views.quickActionCol.setOnLongClickListener(null)
-                views.deleteCol.visibility = View.GONE
-                views.deleteCol.setOnClickListener(null)
-                views.deleteCol.setOnLongClickListener(null)
+            } else if (!(isAnimatingPostReturnOut && animatingItemId == item.id && exitingPostReturnItemId == item.id)) {
+                clearPostReturnActionsImmediate()
             }
 
             views.root.setOnClickListener {
@@ -1228,6 +1277,291 @@ class HubTimelineAdapter(
             views.root.setOnLongClickListener {
                 views.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 listener.onItemLongPressStarted(item, lastDownRawY)
+                true
+            }
+        }
+
+        fun animatePostReturnActionsIn(item: HubItem) {
+            if (!showInstantActions || multiSelectMode || !matchesPostReturnTarget(item, activePostReturnItemId)) {
+                clearPostReturnActionsImmediate()
+                return
+            }
+            activePostReturnItemId = item.id
+            pendingAnimateEnterItemId = null
+            val ctx = views.root.context
+            val isSelectedOrHighlighted =
+                item.id == highlightedItemId || (multiSelectMode && item.id in mutableSelectedIds)
+            val rowBgColor = ContextCompat.getColor(
+                ctx,
+                if (isSelectedOrHighlighted) {
+                    R.color.bb10_hub_surface_selected
+                } else {
+                    R.color.bb10_hub_surface
+                },
+            )
+            views.inlineActionsContainer.setBackgroundColor(rowBgColor)
+            bindInlineActionControls(item)
+            if (isAnimatingPostReturnIn && animatingItemId == item.id) {
+                return
+            }
+            startPostReturnEnterAnimation(item.id)
+        }
+
+        fun animatePostReturnActionsOut(item: HubItem) {
+            if (views.inlineActionsContainer.visibility != View.VISIBLE) {
+                if (exitingPostReturnItemId == item.id) {
+                    exitingPostReturnItemId = null
+                }
+                clearPostReturnActionsImmediate()
+                return
+            }
+            val d = views.root.resources.displayMetrics.density
+            val slidePx = POST_RETURN_SLIDE_DP * d
+            val targetId = item.id
+            exitingPostReturnItemId = targetId
+            views.inlineActionsContainer.animate().setListener(null)
+            views.timeView.animate().setListener(null)
+            views.inlineActionsContainer.animate().cancel()
+            views.timeView.animate().cancel()
+            animatingItemId = targetId
+            isAnimatingPostReturnIn = false
+            isAnimatingPostReturnOut = true
+
+            views.inlineActionsContainer.animate()
+                .alpha(0f)
+                .translationX(slidePx)
+                .setDuration(POST_RETURN_ANIM_DURATION_MS)
+                .setInterpolator(postReturnInterpolator)
+                .setListener(
+                    object : AnimatorListenerAdapter() {
+                        private fun finishExit() {
+                            views.inlineActionsContainer.animate().setListener(null)
+                            if (exitingPostReturnItemId == targetId) {
+                                exitingPostReturnItemId = null
+                            }
+                            if (animatingItemId == targetId &&
+                                !matchesPostReturnTarget(item, activePostReturnItemId)
+                            ) {
+                                clearPostReturnActionsImmediate()
+                            }
+                        }
+
+                        override fun onAnimationCancel(animation: Animator) {
+                            finishExit()
+                        }
+
+                        override fun onAnimationEnd(animation: Animator) {
+                            finishExit()
+                        }
+                    },
+                )
+                .start()
+
+            views.timeView.animate()
+                .alpha(1f)
+                .setDuration(POST_RETURN_ANIM_DURATION_MS)
+                .setInterpolator(postReturnInterpolator)
+                .start()
+        }
+
+        fun clearPostReturnActionsImmediate() {
+            val d = views.root.resources.displayMetrics.density
+            val prevAnimId = animatingItemId
+            views.inlineActionsContainer.animate().setListener(null)
+            views.timeView.animate().setListener(null)
+            views.inlineActionsContainer.animate().cancel()
+            views.timeView.animate().cancel()
+            if (prevAnimId != null && exitingPostReturnItemId == prevAnimId) {
+                exitingPostReturnItemId = null
+            }
+            animatingItemId = null
+            isAnimatingPostReturnIn = false
+            isAnimatingPostReturnOut = false
+            views.inlineActionsContainer.visibility = View.GONE
+            views.inlineActionsContainer.alpha = 0f
+            views.inlineActionsContainer.translationX = POST_RETURN_SLIDE_DP * d
+            views.quickActionCol.setOnClickListener(null)
+            views.quickActionCol.setOnLongClickListener(null)
+            views.deleteCol.setOnClickListener(null)
+            views.deleteCol.setOnLongClickListener(null)
+            views.timeView.alpha = 1f
+        }
+
+        private fun startPostReturnEnterAnimation(itemId: String) {
+            val d = views.root.resources.displayMetrics.density
+            val slidePx = POST_RETURN_SLIDE_DP * d
+            views.inlineActionsContainer.animate().setListener(null)
+            views.timeView.animate().setListener(null)
+            views.inlineActionsContainer.animate().cancel()
+            views.timeView.animate().cancel()
+
+            animatingItemId = itemId
+            isAnimatingPostReturnIn = true
+            isAnimatingPostReturnOut = false
+
+            views.inlineActionsContainer.visibility = View.VISIBLE
+            views.inlineActionsContainer.alpha = 0f
+            views.inlineActionsContainer.translationX = slidePx
+            views.timeView.alpha = 1f
+
+            views.inlineActionsContainer.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .setDuration(POST_RETURN_ANIM_DURATION_MS)
+                .setInterpolator(postReturnInterpolator)
+                .setListener(
+                    object : AnimatorListenerAdapter() {
+                        override fun onAnimationCancel(animation: Animator) {
+                            views.inlineActionsContainer.animate().setListener(null)
+                            if (animatingItemId == itemId) {
+                                isAnimatingPostReturnIn = false
+                            }
+                        }
+
+                        override fun onAnimationEnd(animation: Animator) {
+                            views.inlineActionsContainer.animate().setListener(null)
+                            if (animatingItemId == itemId) {
+                                isAnimatingPostReturnIn = false
+                                if (activePostReturnItemId == itemId) {
+                                    views.inlineActionsContainer.visibility = View.VISIBLE
+                                    views.inlineActionsContainer.alpha = 1f
+                                    views.inlineActionsContainer.translationX = 0f
+                                    views.timeView.alpha = 0f
+                                }
+                            }
+                        }
+                    },
+                )
+                .start()
+
+            views.timeView.animate()
+                .alpha(0f)
+                .setDuration(POST_RETURN_TIME_FADE_MS)
+                .setInterpolator(postReturnInterpolator)
+                .start()
+        }
+
+        private fun bindInlineActionControls(item: HubItem) {
+            val ctx = views.root.context
+            val accentBlue = ContextCompat.getColor(ctx, R.color.bb10_accent)
+            val triageDivColor = ContextCompat.getColor(ctx, R.color.bb10_hub_triage_divider)
+            val triageIconTint = ContextCompat.getColor(ctx, R.color.bb10_hub_header_icon)
+            val flagRed = ContextCompat.getColor(ctx, R.color.bb10_splat_red)
+
+            val workLocked = HubWorkProfileGuard.isWorkProfileLockedOrQuiet(ctx, item.userId)
+            val copyBlocked = workLocked ||
+                HubWorkProfileGuard.isCrossProfileCopyBlocked(ctx, item.userId)
+            val isCalendarRow = !workLocked && item.category == HubCategory.CALENDAR
+            val hasOtp = !copyBlocked && !item.otpCode.isNullOrEmpty()
+            val canReplyRow = !workLocked && (
+                item.canInlineReply ||
+                    item.isNativeMail ||
+                    item.source == HubSource.SMS ||
+                    item.source == HubSource.MMS ||
+                    item.category == HubCategory.SMS
+                )
+
+            views.quickActionDivider.setBackgroundColor(triageDivColor)
+            when {
+                isCalendarRow -> {
+                    views.quickActionIcon.setImageDrawable(
+                        HubCategoryIcons.createDrawable(
+                            HubCategoryIcons.Glyph.CALENDAR_CHECK,
+                            accentBlue,
+                        ),
+                    )
+                    views.quickActionCol.contentDescription =
+                        ctx.getString(R.string.hub_calendar_rsvp_accept)
+                    views.quickActionCol.setOnClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        listener.onInlineCalendarRsvpClicked(item)
+                    }
+                    views.quickActionCol.setOnLongClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        listener.onInlineToggleFlagClicked(item)
+                        true
+                    }
+                }
+                hasOtp -> {
+                    views.quickActionIcon.setImageDrawable(
+                        HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.COPY, triageIconTint),
+                    )
+                    val copyRes = if (item.isPickupCode) {
+                        R.string.hub_context_copy_pickup
+                    } else {
+                        R.string.hub_context_copy_otp
+                    }
+                    views.quickActionCol.contentDescription =
+                        ctx.getString(copyRes, item.otpCode.orEmpty())
+                    views.quickActionCol.setOnClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        listener.onInlineReplyOrOtpClicked(item)
+                    }
+                    views.quickActionCol.setOnLongClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        listener.onInlineToggleFlagClicked(item)
+                        true
+                    }
+                }
+                canReplyRow -> {
+                    views.quickActionIcon.setImageDrawable(
+                        HubCategoryIcons.createDrawable(
+                            HubCategoryIcons.Glyph.QUICK_REPLY_BADGE,
+                            triageIconTint,
+                        ),
+                    )
+                    views.quickActionCol.contentDescription =
+                        ctx.getString(R.string.hub_reply_button)
+                    views.quickActionCol.setOnClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        listener.onInlineReplyOrOtpClicked(item)
+                    }
+                    views.quickActionCol.setOnLongClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        if (item.isNativeMail) {
+                            listener.onInlineFileFolderClicked(item)
+                        } else {
+                            listener.onInlineToggleFlagClicked(item)
+                        }
+                        true
+                    }
+                }
+                else -> {
+                    views.quickActionIcon.setImageDrawable(
+                        HubCategoryIcons.createDrawable(
+                            HubCategoryIcons.Glyph.FLAG,
+                            if (item.isFlagged) flagRed else triageIconTint,
+                        ),
+                    )
+                    views.quickActionCol.contentDescription =
+                        ctx.getString(R.string.hub_action_flag)
+                    views.quickActionCol.setOnClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        listener.onInlineToggleFlagClicked(item)
+                    }
+                    views.quickActionCol.setOnLongClickListener {
+                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        listener.onInlineFileFolderClicked(item)
+                        true
+                    }
+                }
+            }
+
+            views.deleteColDivider.setBackgroundColor(triageDivColor)
+            views.deleteColIcon.setImageDrawable(
+                HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.TRASH, triageIconTint),
+            )
+            views.deleteCol.setOnClickListener {
+                views.deleteCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                listener.onInlineDeleteClicked(item)
+            }
+            views.deleteCol.setOnLongClickListener {
+                views.deleteCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                if (item.isNativeMail) {
+                    listener.onInlineFileFolderClicked(item)
+                } else {
+                    listener.onInlineToggleFlagClicked(item)
+                }
                 true
             }
         }
@@ -1316,6 +1650,13 @@ class HubTimelineAdapter(
         private const val PAYLOAD_TIME_REFRESH = "time_refresh"
         private const val PAYLOAD_CONTENT_UPDATE = "content_update"
         private const val PAYLOAD_STATE_UPDATE = "state_update"
+        private const val PAYLOAD_POST_RETURN_ENTER = "post_return_enter"
+        private const val PAYLOAD_POST_RETURN_EXIT = "post_return_exit"
+        private const val PAYLOAD_POST_RETURN_CLEAR = "post_return_clear"
+
+        private const val POST_RETURN_SLIDE_DP = 28f
+        private const val POST_RETURN_ANIM_DURATION_MS = 200L
+        private const val POST_RETURN_TIME_FADE_MS = 180L
 
         private fun createFullHeaderDateFormat(locale: Locale): SimpleDateFormat {
             val pattern = DateFormat.getBestDateTimePattern(locale, "yyyyMMMdEEEE")

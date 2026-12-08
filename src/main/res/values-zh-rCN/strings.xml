@@ -70,6 +70,14 @@
     <string name="hub_sms_input_hint">直接回复短信…</string>
     <string name="hub_sms_sent_toast">短信已发送</string>
     <string name="hub_sms_failed_toast">短信发送失败</string>
+    <string name="hub_sms_no_recipient_toast">当前会话缺少可回复的号码</string>
+    <string name="hub_uninstall_prompt_title">清理已卸载应用记录</string>
+    <string name="hub_uninstall_prompt_message">“%1$s”已卸载，是否同时清理 BlackBerry Hub 中遗留的 %2$d 条历史内容？</string>
+    <string name="hub_uninstall_prompt_clean">清理遗留内容</string>
+    <string name="hub_uninstall_prompt_keep">保留</string>
+    <string name="hub_uninstall_clean_done_toast">已清理“%1$s”在 Hub 中的遗留记录</string>
+    <string name="hub_drawer_clean_app_records">清理该应用在 Hub 中的记录</string>
+    <string name="hub_drawer_clean_app_confirm">确定清理“%1$s”在 BlackBerry Hub 中的全部历史记录吗？</string>
     <string name="hub_detail_smime_verified">包含 S/MIME 签名（未本地验签）</string>
     <string name="hub_detail_openpgp_armored">OpenPGP 邮件</string>
     <string name="hub_detail_decrypt_openkeychain">OpenKeychain 解密</string>

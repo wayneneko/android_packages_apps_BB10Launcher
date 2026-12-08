@@ -72,6 +72,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
     var onFilterSelected: ((HubFilter) -> Unit)? = null
+    var onAppPackageLongPressed: ((packageName: String, userId: Int, appName: String) -> Unit)? = null
     var onOpenAttachmentsClicked: (() -> Unit)? = null
     var onOpenMailAccountsClicked: (() -> Unit)? = null
     var onOpenSettingsClicked: (() -> Unit)? = null
@@ -672,6 +673,13 @@ class HubFilterDrawerView @JvmOverloads constructor(
                         unreadCount = summary.unreadCount,
                         hasUnseen = summary.hasUnseen,
                         selected = isSelected,
+                        onLongClick = {
+                            onAppPackageLongPressed?.invoke(
+                                summary.packageName,
+                                summary.userId,
+                                summary.appName,
+                            )
+                        },
                     ) {
                         selectAndClose(
                             HubFilter.ByPackage(summary.packageName, summary.userId, summary.appName),
@@ -751,6 +759,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
         unreadCount: Int,
         hasUnseen: Boolean,
         selected: Boolean,
+        onLongClick: (() -> Unit)? = null,
         onClick: () -> Unit,
     ): View {
         val row = LinearLayout(context).apply {
@@ -762,9 +771,17 @@ class HubFilterDrawerView @JvmOverloads constructor(
             clipChildren = false
             clipToPadding = false
             isClickable = true
+            isLongClickable = onLongClick != null
             isFocusable = true
             contentDescription = if (subtitle != null) "$label, $subtitle" else label
             setOnClickListener { onClick() }
+            if (onLongClick != null) {
+                setOnLongClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onLongClick()
+                    true
+                }
+            }
         }
 
         // Left icon container + optional top-right BB10 Red Splat (*)

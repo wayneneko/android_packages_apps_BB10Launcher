@@ -41,6 +41,13 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val isFiled: Boolean = false,
     )
 
+    data class StoredPackageSummary(
+        val packageName: String,
+        val userId: Int,
+        val appLabel: String,
+        val itemCount: Int,
+    )
+
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -254,6 +261,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         var existingFiled = 0
         var existingContext = ""
         var existingContactAddr: String? = null
+        var existingFullBody: String? = null
+        var existingThreadId = -1L
 
         db.query(
             TABLE_ITEMS,
@@ -270,6 +279,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 COL_IS_FILED,
                 COL_CONVERSATION_CONTEXT,
                 COL_CONTACT_ADDRESS,
+                COL_FULL_BODY,
+                COL_THREAD_ID,
             ),
             "$COL_ID = ?",
             arrayOf(id),
@@ -290,6 +301,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 existingFiled = cursor.getInt(9)
                 existingContext = cursor.getString(10) ?: ""
                 existingContactAddr = cursor.getString(11)
+                existingFullBody = cursor.getString(12)
+                existingThreadId = cursor.getLong(13)
             }
         }
 
@@ -329,7 +342,12 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             maxOf(existingTimestamp, snapshot.timestampMs)
         }
         val effectiveShortcut = snapshot.conversationShortcutId ?: existingShortcut
-        val effectiveContactAddr = snapshot.contactAddress ?: existingContactAddr
+        val effectiveContactAddr = snapshot.contactAddress?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existingContactAddr?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveFullBody = snapshot.fullBody.takeIf { it.isNotBlank() }
+            ?: existingFullBody?.takeIf { !contentChanged && it.isNotBlank() }
+            ?: snapshot.body
+        val effectiveThreadId = if (existingThreadId > 0L) existingThreadId else -1L
 
         val cv = ContentValues().apply {
             put(COL_ID, id)
@@ -340,7 +358,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put(COL_USER_ID, snapshot.userId)
             put(COL_TITLE, snapshot.title)
             put(COL_BODY, snapshot.body)
-            put(COL_FULL_BODY, snapshot.fullBody)
+            put(COL_FULL_BODY, effectiveFullBody)
             put(COL_SUB_TEXT, snapshot.subText)
             put(COL_TIMESTAMP_MS, effectiveTimestamp)
             put(COL_IS_READ, isRead)
@@ -356,6 +374,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put(COL_DELETED, deleted)
             put(COL_SBN_KEY, snapshot.sbnKey)
             put(COL_CONTACT_ADDRESS, effectiveContactAddr)
+            put(COL_THREAD_ID, effectiveThreadId)
             put(COL_CONTENT_HASH, snapshot.contentHash)
             put(COL_IS_FLAGGED, existingFlagged)
             put(COL_IS_FILED, filed)
@@ -501,6 +520,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             // id -> (isRead, userOverride, deleted, prevProviderRead, userMarkedUnread, isUnseen, isFlagged, isFiled)
             val existingState = HashMap<String, IntArray>()
             val existingContextMap = HashMap<String, String>()
+            val existingAddrMap = HashMap<String, String>()
+            val existingThreadIdMap = HashMap<String, Long>()
             if (sourceFilter.isNotEmpty()) {
                 val placeholders = sourceFilter.joinToString(",") { "?" }
                 val args = sourceFilter.map { it.name }.toTypedArray()
@@ -517,6 +538,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         COL_IS_FLAGGED,
                         COL_IS_FILED,
                         COL_CONVERSATION_CONTEXT,
+                        COL_CONTACT_ADDRESS,
+                        COL_THREAD_ID,
                     ),
                     "$COL_SOURCE IN ($placeholders)",
                     args,
@@ -539,6 +562,14 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         val ctx = cursor.getString(9) ?: ""
                         if (ctx.isNotEmpty()) {
                             existingContextMap[rowId] = ctx
+                        }
+                        val prevAddr = cursor.getString(10)?.trim().orEmpty()
+                        if (prevAddr.isNotEmpty()) {
+                            existingAddrMap[rowId] = prevAddr
+                        }
+                        val prevTid = cursor.getLong(11)
+                        if (prevTid > 0L) {
+                            existingThreadIdMap[rowId] = prevTid
                         }
                     }
                 }
@@ -603,6 +634,14 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     item.source == HubSource.MMS ||
                     item.category == HubCategory.MISSED_CALL
 
+                val effectiveAddr = item.contactAddress?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: existingAddrMap[item.id]
+                val effectiveThreadId = if (item.threadId > 0L) {
+                    item.threadId
+                } else {
+                    existingThreadIdMap[item.id] ?: item.threadId
+                }
+
                 val cv = ContentValues().apply {
                     put(COL_ID, item.id)
                     put(COL_SOURCE, item.source.name)
@@ -626,8 +665,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     put(COL_IS_ACTIVE, 0)
                     put(COL_DELETED, deleted)
                     put(COL_SBN_KEY, item.sbnKey)
-                    put(COL_CONTACT_ADDRESS, item.contactAddress)
-                    put(COL_THREAD_ID, item.threadId)
+                    put(COL_CONTACT_ADDRESS, effectiveAddr)
+                    put(COL_THREAD_ID, effectiveThreadId)
                     put(COL_CALL_TYPE, item.callType)
                     put(COL_CALL_DURATION_SEC, item.callDurationSec)
                     put(COL_CONTENT_HASH, item.contentHash)
@@ -1137,6 +1176,132 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun findItemById(id: String): HubItem? {
+        if (id.isEmpty()) return null
+        val db = readableDatabase
+        return try {
+            db.query(
+                TABLE_ITEMS,
+                ALL_COLUMNS,
+                "$COL_ID = ? AND $COL_DELETED = 0",
+                arrayOf(id),
+                null,
+                null,
+                null,
+                "1",
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.toHubItem() else null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to query Hub item by id $id", e)
+            null
+        }
+    }
+
+    /**
+     * Queries distinct `(packageName, userId, appLabel, itemCount)` summaries across visible
+     * notification Hub items in `bb10_hub_v1.db` for uninstalled-app legacy content reconciliation.
+     */
+    fun queryDistinctPackageSummaries(): List<StoredPackageSummary> {
+        val db = readableDatabase
+        data class MutablePkgAgg(
+            val packageName: String,
+            val userId: Int,
+            var appLabel: String,
+            var totalCount: Int,
+        )
+        val merged = LinkedHashMap<String, MutablePkgAgg>()
+        try {
+            db.rawQuery(
+                """
+                SELECT $COL_PACKAGE_NAME, $COL_USER_ID, $COL_APP_NAME, COUNT(*) AS cnt, MAX($COL_TIMESTAMP_MS) AS max_ts
+                FROM $TABLE_ITEMS
+                WHERE $COL_DELETED = 0 AND $COL_SOURCE = ?
+                GROUP BY $COL_PACKAGE_NAME, $COL_USER_ID, $COL_APP_NAME
+                ORDER BY max_ts DESC
+                """.trimIndent(),
+                arrayOf(HubSource.NOTIFICATION.name),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val pkg = cursor.getString(0)?.trim().orEmpty()
+                    if (pkg.isEmpty()) continue
+                    val uid = cursor.getInt(1)
+                    val label = cursor.getString(2)?.trim().orEmpty()
+                    val cnt = cursor.getInt(3)
+                    if (cnt <= 0) continue
+
+                    val key = "$pkg#$uid"
+                    val existing = merged[key]
+                    if (existing == null) {
+                        merged[key] = MutablePkgAgg(
+                            packageName = pkg,
+                            userId = uid,
+                            appLabel = label.ifEmpty { pkg },
+                            totalCount = cnt,
+                        )
+                    } else {
+                        existing.totalCount += cnt
+                        if ((existing.appLabel.isBlank() || existing.appLabel == pkg) &&
+                            label.isNotBlank() && label != pkg
+                        ) {
+                            existing.appLabel = label
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed querying distinct package summaries", e)
+        }
+        return merged.values.map {
+            StoredPackageSummary(
+                packageName = it.packageName,
+                userId = it.userId,
+                appLabel = it.appLabel.ifBlank { it.packageName },
+                itemCount = it.totalCount,
+            )
+        }
+    }
+
+    /**
+     * Hard-deletes all notification rows for `(packageName, userId)` from `bb10_hub_v1.db` (never
+     * touching native `Telephony.Sms`/`Mms`/`CallLog` provider rows) and returns any associated
+     * status-bar `sbnKey`s.
+     */
+    fun deleteItemsByPackage(packageName: String, userId: Int): Set<String> {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return emptySet()
+        val db = writableDatabase
+        val removedSbnKeys = LinkedHashSet<String>()
+        val notifSource = HubSource.NOTIFICATION.name
+        db.beginTransaction()
+        try {
+            db.query(
+                TABLE_ITEMS,
+                arrayOf(COL_SBN_KEY),
+                "$COL_PACKAGE_NAME = ? AND $COL_USER_ID = ? AND $COL_SOURCE = ? AND $COL_SBN_KEY IS NOT NULL",
+                arrayOf(cleanPkg, userId.toString(), notifSource),
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.takeIf { it.isNotEmpty() }?.let { removedSbnKeys.add(it) }
+                }
+            }
+            db.delete(
+                TABLE_ITEMS,
+                "$COL_PACKAGE_NAME = ? AND $COL_USER_ID = ? AND $COL_SOURCE = ?",
+                arrayOf(cleanPkg, userId.toString(), notifSource),
+            )
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed deleting Hub items for package $cleanPkg#$userId", e)
+        } finally {
+            db.endTransaction()
+        }
+        return removedSbnKeys
+    }
+
     fun clearAllHistory() {
         val db = writableDatabase
         try {
@@ -1150,7 +1315,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val source = runCatching { HubSource.valueOf(getString(1)) }.getOrDefault(HubSource.NOTIFICATION)
         val category = runCatching { HubCategory.valueOf(getString(2)) }.getOrDefault(HubCategory.SYSTEM)
         val body = getString(7) ?: ""
-        val rawFullBody = getString(8)?.takeIf { it.isNotEmpty() } ?: body
+        val rawFullBody = getString(8)?.takeIf { it.isNotBlank() } ?: body
         val tier = runCatching { HubPersistenceTier.valueOf(getString(15)) }
             .getOrDefault(HubPersistenceTier.PERSIST_CONTENT)
         val convContext = getString(27) ?: ""
@@ -1181,7 +1346,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             isActiveNotification = getInt(17) != 0,
             isIncoming = getInt(18) != 0,
             sbnKey = getString(19),
-            contactAddress = getString(20),
+            contactAddress = getString(20)?.trim()?.takeIf { it.isNotEmpty() },
             threadId = getLong(21),
             callType = getInt(22),
             callDurationSec = getLong(23),

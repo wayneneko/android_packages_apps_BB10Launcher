@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.LauncherApps
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
@@ -73,7 +74,9 @@ import org.p26.bb10launcher.hub.HubPeekContentView
 import org.p26.bb10launcher.hub.HubPeekService
 import org.p26.bb10launcher.hub.HubUiState
 import org.p26.bb10launcher.hub.HubWorkProfileGuard
+import org.p26.bb10launcher.hub.SmsConversationHeaderInfo
 import org.p26.bb10launcher.hub.SmsThreadBubble
+import org.p26.bb10launcher.hub.UninstalledHubPackagePrompt
 import org.p26.bb10launcher.hub.mail.MailHubController
 import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.AppEntry
@@ -195,6 +198,55 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
     private var pendingPlaceholderCleanupRunnable: Runnable? = null
     private var pendingMinimizeLandingTimeoutRunnable: Runnable? = null
     private var unlockReceiverRegistered: Boolean = false
+    private var packageRemovedReceiverRegistered: Boolean = false
+    private var launcherAppsUninstallCallbackRegistered: Boolean = false
+    private var showingUninstallPromptKey: String? = null
+    private var activeUninstallPromptDialog: AlertDialog? = null
+
+    private val hubUninstallLauncherCallback = object : LauncherApps.Callback() {
+        override fun onPackageRemoved(packageName: String, user: UserHandle) {
+            app.hubRepository.onPackageUninstalled(packageName, user.identifier)
+        }
+
+        override fun onPackageAdded(packageName: String, user: UserHandle) {
+            app.hubRepository.reconcileUninstalledPackagesAsync()
+        }
+
+        override fun onPackageChanged(packageName: String, user: UserHandle) = Unit
+
+        override fun onPackagesAvailable(
+            packageNames: Array<out String>,
+            user: UserHandle,
+            replacing: Boolean,
+        ) {
+            if (!replacing) {
+                app.hubRepository.reconcileUninstalledPackagesAsync()
+            }
+        }
+
+        override fun onPackagesUnavailable(
+            packageNames: Array<out String>,
+            user: UserHandle,
+            replacing: Boolean,
+        ) = Unit
+    }
+
+    private val packageRemovedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_PACKAGE_REMOVED) return
+            if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            if (intent.getBooleanExtra(Intent.EXTRA_ARCHIVAL, false)) return
+            val pkg = intent.data?.schemeSpecificPart?.trim().orEmpty()
+            if (pkg.isEmpty()) return
+            val uid = intent.getIntExtra(Intent.EXTRA_UID, -1)
+            val userId = if (uid >= 0) {
+                UserHandle.getUserHandleForUid(uid).identifier
+            } else {
+                Process.myUserHandle().identifier
+            }
+            app.hubRepository.onPackageUninstalled(pkg, userId)
+        }
+    }
 
     private val userUnlockAndProfileReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -311,6 +363,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         editModeDoneBtn.setOnClickListener { exitEditMode() }
         app.prefs.registerListener(prefsListener)
         registerUnlockAndProfileReceiver()
+        registerPackageUninstallListeners()
         BB10QuickstepHostRegistry.registerHost(this)
 
         // Attach Phase 2 Native Open-Protocol Email Engine into HubRepository
@@ -360,6 +413,34 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             unlockReceiverRegistered = true
         } catch (_: Exception) {
             // Ignore if registration fails
+        }
+    }
+
+    private fun registerPackageUninstallListeners() {
+        if (!launcherAppsUninstallCallbackRegistered) {
+            try {
+                getSystemService(LauncherApps::class.java)
+                    ?.registerCallback(hubUninstallLauncherCallback, mainHandler)
+                launcherAppsUninstallCallbackRegistered = true
+            } catch (_: Exception) {
+                // Ignore if registration fails
+            }
+        }
+        if (!packageRemovedReceiverRegistered) {
+            val pkgFilter = IntentFilter(Intent.ACTION_PACKAGE_REMOVED).apply {
+                addDataScheme("package")
+            }
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    packageRemovedReceiver,
+                    pkgFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+                packageRemovedReceiverRegistered = true
+            } catch (_: Exception) {
+                // Ignore if registration fails
+            }
         }
     }
 
@@ -431,6 +512,13 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         }
         app.searchRepository.refreshContactsIfPermitted()
         if (!inAppPeekStageActive &&
+            ::flowPager.isInitialized &&
+            flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB &&
+            ::pagerAdapter.isInitialized
+        ) {
+            pagerAdapter.hubView?.onHostResumedOnHub()
+        }
+        if (!inAppPeekStageActive &&
             (pendingFullHubNotify ||
                 (::flowPager.isInitialized && flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB))
         ) {
@@ -463,6 +551,9 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
 
     override fun onPause() {
         isResumedState = false
+        if (::pagerAdapter.isInitialized) {
+            pagerAdapter.hubView?.onHostPaused()
+        }
         if (pendingLaunchDispatched) {
             hasPausedSinceLaunchDispatched = true
         } else {
@@ -562,6 +653,26 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         pendingMinimizeLandingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingMinimizeLandingTimeoutRunnable = null
         homeFlowController.cancelImmediately()
+        activeUninstallPromptDialog?.takeIf { it.isShowing }?.dismiss()
+        activeUninstallPromptDialog = null
+        showingUninstallPromptKey = null
+        if (launcherAppsUninstallCallbackRegistered) {
+            launcherAppsUninstallCallbackRegistered = false
+            try {
+                getSystemService(LauncherApps::class.java)
+                    ?.unregisterCallback(hubUninstallLauncherCallback)
+            } catch (_: Exception) {
+                // Ignore
+            }
+        }
+        if (packageRemovedReceiverRegistered) {
+            packageRemovedReceiverRegistered = false
+            try {
+                unregisterReceiver(packageRemovedReceiver)
+            } catch (_: Exception) {
+                // Ignore
+            }
+        }
         if (unlockReceiverRegistered) {
             unlockReceiverRegistered = false
             try {
@@ -1224,24 +1335,30 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
 
         ViewCompat.setOnApplyWindowInsetsListener(mainContent) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            val imeBottom = if (imeVisible) {
+                insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            } else {
+                0
+            }
             latestTopInsetPx = bars.top
-            latestBottomInsetPx = bars.bottom
+            latestBottomInsetPx = navBars.bottom
 
             (bottomBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
                 lp.leftMargin = 0
                 lp.rightMargin = 0
                 lp.bottomMargin = 0
-                lp.height = bottomBarHeight + bars.bottom
+                lp.height = bottomBarHeight + navBars.bottom
                 bottomBar.layoutParams = lp
             }
-            bottomBar.setPadding(bars.left, 0, bars.right, bars.bottom)
+            bottomBar.setPadding(bars.left, 0, bars.right, navBars.bottom)
 
             editModeBar.setPadding(editPadStart, bars.top + editPadBaseV, editPadEnd, editPadBaseV)
-            hubUnderlay.applySystemInsets(bars.top, bars.bottom)
+            hubUnderlay.applySystemInsets(bars.top, navBars.bottom)
             homePeekOverlay.setTopInset(bars.top)
-            universalSearchOverlay.applySystemInsets(bars.top, bars.bottom, ime.bottom)
-            pagerAdapter.setSystemInsets(bars.top, bars.bottom, bottomBarHeight, ime.bottom)
+            universalSearchOverlay.applySystemInsets(bars.top, navBars.bottom, imeBottom)
+            pagerAdapter.setSystemInsets(bars.top, navBars.bottom, bottomBarHeight, imeBottom)
             insets
         }
     }
@@ -1310,7 +1427,11 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     universalSearchOverlay.close(animate = false)
                     val item = app.hubRepository.findItemById(hubId) ?: return
                     when (val outcome = app.hubRepository.openItem(this@LauncherActivity, item)) {
-                        HubOpenOutcome.LaunchedExternal -> Unit
+                        HubOpenOutcome.LaunchedExternal -> {
+                            if (flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB) {
+                                pagerAdapter.hubView?.recordExternalItemOpened(item.id)
+                            }
+                        }
                         is HubOpenOutcome.ShowInHubDetail -> {
                             cancelScrubPagerAnimator()
                             cancelHubScrubDismissAnimator()
@@ -1506,7 +1627,9 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 override fun onItemClicked(item: HubItem) {
                     SystemActions.hapticClick(dragLayer)
                     when (val outcome = app.hubRepository.openItem(this@LauncherActivity, item)) {
-                        HubOpenOutcome.LaunchedExternal -> Unit
+                        HubOpenOutcome.LaunchedExternal -> {
+                            pagerAdapter.hubView?.recordExternalItemOpened(item.id)
+                        }
                         is HubOpenOutcome.ShowInHubDetail -> {
                             pagerAdapter.hubView?.openItemDetail(
                                 outcome.item,
@@ -1632,8 +1755,32 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     return app.hubRepository.sendSmsDirect(address, body)
                 }
 
+                override suspend fun resolveSmsConversationInfo(item: HubItem): SmsConversationHeaderInfo {
+                    return app.hubRepository.resolveSmsConversationInfo(
+                        item.smsThreadId,
+                        item.replyAddress.ifBlank { item.senderAddress },
+                        item,
+                    )
+                }
+
+                override suspend fun resolveSmsConversationInfoByAddress(address: String): SmsConversationHeaderInfo {
+                    return app.hubRepository.resolveSmsConversationInfo(-1L, address, null)
+                }
+
                 override suspend fun loadSmsThreadHistory(item: HubItem): List<SmsThreadBubble> {
-                    return app.hubRepository.loadSmsThreadHistory(item.threadId, item.contactAddress)
+                    return app.hubRepository.loadSmsThreadHistory(
+                        item.smsThreadId,
+                        item.replyAddress.ifBlank { item.senderAddress },
+                        item,
+                    )
+                }
+
+                override suspend fun loadSmsThreadHistory(
+                    threadId: Long,
+                    address: String?,
+                    fallbackItem: HubItem?,
+                ): List<SmsThreadBubble> {
+                    return app.hubRepository.loadSmsThreadHistory(threadId, address, fallbackItem)
                 }
 
                 override suspend fun queryContactXRay(
@@ -1696,6 +1843,15 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     Toast.makeText(
                         this@LauncherActivity,
                         getString(R.string.hub_toast_muted, appName),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+
+                override fun onDeleteItemsByPackage(packageName: String, userId: Int, appName: String) {
+                    app.hubRepository.deleteItemsByPackage(packageName, userId)
+                    Toast.makeText(
+                        this@LauncherActivity,
+                        getString(R.string.hub_uninstall_clean_done_toast, appName),
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -2694,6 +2850,80 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 }
             }
         }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var lastSmsGen = app.hubRepository.smsProviderGeneration.value
+                app.hubRepository.smsProviderGeneration.collect { gen ->
+                    if (gen == lastSmsGen) return@collect
+                    lastSmsGen = gen
+                    if (::pagerAdapter.isInitialized) {
+                        pagerAdapter.hubView?.onSmsProviderChanged()
+                    }
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                app.hubRepository.pendingUninstallPrompts.collect { prompts ->
+                    maybeShowUninstalledHubCleanupPrompt(prompts)
+                }
+            }
+        }
+    }
+
+    private fun maybeShowUninstalledHubCleanupPrompt(prompts: List<UninstalledHubPackagePrompt>) {
+        if (isFinishing || isDestroyed) return
+        val prompt = prompts.firstOrNull()
+        if (prompt == null) {
+            activeUninstallPromptDialog?.takeIf { it.isShowing }?.dismiss()
+            activeUninstallPromptDialog = null
+            showingUninstallPromptKey = null
+            return
+        }
+
+        val promptKey = prompt.packageUserKey
+        if (showingUninstallPromptKey == promptKey && activeUninstallPromptDialog?.isShowing == true) {
+            return
+        }
+        activeUninstallPromptDialog?.takeIf { it.isShowing }?.dismiss()
+        activeUninstallPromptDialog = null
+        showingUninstallPromptKey = promptKey
+
+        val appLabel = prompt.appLabel.ifBlank { prompt.packageName }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.hub_uninstall_prompt_title)
+            .setMessage(getString(R.string.hub_uninstall_prompt_message, appLabel, prompt.itemCount))
+            .setCancelable(false)
+            .setPositiveButton(R.string.hub_uninstall_prompt_clean) { _, _ ->
+                if (showingUninstallPromptKey == promptKey) {
+                    showingUninstallPromptKey = null
+                    activeUninstallPromptDialog = null
+                }
+                app.hubRepository.deleteItemsByPackage(prompt.packageName, prompt.userId)
+                Toast.makeText(
+                    this,
+                    getString(R.string.hub_uninstall_clean_done_toast, appLabel),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            .setNegativeButton(R.string.hub_uninstall_prompt_keep) { _, _ ->
+                if (showingUninstallPromptKey == promptKey) {
+                    showingUninstallPromptKey = null
+                    activeUninstallPromptDialog = null
+                }
+                app.hubRepository.keepUninstalledPackageItems(prompt.packageName, prompt.userId)
+            }
+            .setOnDismissListener {
+                if (showingUninstallPromptKey == promptKey) {
+                    showingUninstallPromptKey = null
+                    activeUninstallPromptDialog = null
+                }
+            }
+            .create()
+        activeUninstallPromptDialog = dialog
+        dialog.show()
     }
 
     private fun applyAdapterState() {

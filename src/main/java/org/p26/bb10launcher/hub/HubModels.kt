@@ -170,6 +170,18 @@ data class HubItem(
     val channel: HubCategory
         get() = category
 
+    /** Alias for [threadId] used by inline SMS thread detail callers (`item.smsThreadId`). */
+    val smsThreadId: Long
+        get() = threadId
+
+    /** Raw sender/recipient address (phone number or email), never overwritten by contact display name. */
+    val senderAddress: String
+        get() = contactAddress?.trim().orEmpty()
+
+    /** Raw reply target address (phone number or email), never a contact display name. */
+    val replyAddress: String
+        get() = contactAddress?.trim().orEmpty()
+
     /** True when this item originates from the built-in Phase 2 `hub/mail` protocol engine. */
     val isNativeMail: Boolean
         get() = id.startsWith(NATIVE_MAIL_PREFIX)
@@ -213,6 +225,16 @@ data class SmsThreadBubble(
     val body: String,
     val timestampMs: Long,
     val isIncoming: Boolean,
+)
+
+/**
+ * Resolved contact & raw phone metadata for Hub's built-in SMS conversation view header & reply target.
+ */
+data class SmsConversationHeaderInfo(
+    val threadId: Long,
+    val rawAddress: String,
+    val displayName: String,
+    val contactPhotoUri: String? = null,
 )
 
 /**
@@ -298,6 +320,20 @@ data class HubAppSummary(
     val hasUnseen: Boolean,
     val category: HubCategory,
 )
+
+/**
+ * Prompt payload emitted when cached Hub records exist in `bb10_hub_v1.db` for an app package that
+ * is no longer installed in [userId] and has not been explicitly marked "Keep" by the user.
+ */
+data class UninstalledHubPackagePrompt(
+    val packageName: String,
+    val userId: Int,
+    val appLabel: String,
+    val itemCount: Int,
+) {
+    val packageUserKey: String
+        get() = HubItem.makeBadgeKey(packageName, userId)
+}
 
 /**
  * Categorized unread summary counts rendered in the BB10 left-edge Peek column

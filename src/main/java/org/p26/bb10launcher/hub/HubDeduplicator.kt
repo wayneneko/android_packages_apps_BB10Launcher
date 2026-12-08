@@ -241,22 +241,156 @@ object HubDeduplicator {
         return if (digits.length >= 10) digits.substring(digits.length - 10) else digits
     }
 
-    fun extractPhoneCandidates(vararg fields: String?): Set<String> {
-        if (BB10NativeCore.isAvailable) {
-            return BB10NativeCore.extractPhoneCandidates(fields.asList()).toHashSet()
-        }
-        val candidates = HashSet<String>()
-        for (field in fields) {
-            if (field.isNullOrBlank()) continue
-            val direct = normalizePhoneDigits(field)
-            if (direct.length in 7..10 && field.all { it in '0'..'9' || it in "+- ()\t" }) {
-                candidates.add(direct)
-            }
-            for (match in PHONE_TOKEN_REGEX.findAll(field)) {
-                val norm = normalizePhoneDigits(match.value)
-                if (norm.length >= 7) {
-                    candidates.add(norm)
+    /**
+     * Strips invisible Unicode Bidi directional formatting marks (`LRM`, `RLM`, `LRE..PDF`,
+     * `LRI..PDI`, `BOM`) commonly wrapped around phone numbers by Android `BidiFormatter`.
+     */
+    fun stripBidiMarks(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        return buildString(raw.length) {
+            for (ch in raw) {
+                when (ch) {
+                    '\u200E', '\u200F',
+                    '\u202A', '\u202B', '\u202C', '\u202D', '\u202E',
+                    '\u2066', '\u2067', '\u2068', '\u2069',
+                    '\uFEFF',
+                    -> Unit
+                    else -> append(ch)
                 }
+            }
+        }.trim()
+    }
+
+    /**
+     * Extracts a dialable phone number or numeric carrier/service shortcode (`10086`, `95555`,
+     * `1069...`, `+86 138...`) ONLY when [raw] consists strictly of digits and phone formatting
+     * characters — NEVER matches a contact display name (`张三`, `Alice`, `Bank Alert`).
+     */
+    fun extractStrictPhoneOrShortcodeAddress(raw: String?): String? {
+        val cleaned = stripBidiMarks(raw)
+        if (cleaned.isEmpty() || cleaned.contains('@')) return null
+        var hasLeadingPlus = false
+        val digits = StringBuilder(cleaned.length)
+        for (i in cleaned.indices) {
+            val ch = cleaned[i]
+            when {
+                ch in '0'..'9' -> digits.append(ch)
+                ch == '+' && i == 0 && digits.isEmpty() -> hasLeadingPlus = true
+                ch == ' ' || ch == '-' || ch == '(' || ch == ')' || ch == '.' ||
+                    ch == '\t' || ch == '\u00A0' -> Unit
+                else -> return null
+            }
+        }
+        if (digits.length !in 3..20) return null
+        return if (hasLeadingPlus) "+$digits" else digits.toString()
+    }
+
+    /**
+     * True iff [raw] is a raw phone number, numeric/alphanumeric sender shortcode, or email
+     * address — NEVER a human contact display name.
+     */
+    fun isRawAddressNotDisplayName(raw: String?): Boolean {
+        val cleaned = stripBidiMarks(raw)
+        if (cleaned.isEmpty()) return false
+        if (cleaned.contains('@') && !cleaned.contains(' ')) return true
+        if (extractStrictPhoneOrShortcodeAddress(cleaned) != null) return true
+        return false
+    }
+
+    private fun stripCountryPrefixDigits(cleanRaw: String, digits: String): String {
+        if ((cleanRaw.startsWith("+86") || cleanRaw.startsWith("0086")) &&
+            digits.startsWith("86") &&
+            digits.length >= 7
+        ) {
+            return digits.substring(2)
+        }
+        if (digits.startsWith("86") && digits.length == 13 && digits[2] == '1') {
+            return digits.substring(2)
+        }
+        if ((cleanRaw.startsWith("+1") || cleanRaw.startsWith("001")) &&
+            digits.startsWith("1") &&
+            digits.length == 11
+        ) {
+            return digits.substring(1)
+        }
+        return digits
+    }
+
+    fun normalizePhoneKey(raw: String?): String {
+        val cleaned = stripBidiMarks(raw)
+        if (cleaned.isEmpty()) return ""
+        val digits = cleaned.filter { it in '0'..'9' }
+        if (digits.isEmpty()) return cleaned.lowercase(Locale.ROOT)
+        val core = stripCountryPrefixDigits(cleaned, digits)
+        if (core.startsWith("106") && core.length >= 7) {
+            return core
+        }
+        return if (core.length >= 10) core.substring(core.length - 10) else core
+    }
+
+    /**
+     * Compares two phone/shortcode/sender addresses across international prefixes (`+86` vs local),
+     * formatting spaces/hyphens, 3..6 digit carrier shortcodes (`10086`), and `1069...` gateways.
+     */
+    fun phoneAddressesMatch(a: String?, b: String?): Boolean {
+        val cleanA = stripBidiMarks(a)
+        val cleanB = stripBidiMarks(b)
+        if (cleanA.isEmpty() || cleanB.isEmpty()) return false
+        if (cleanA.equals(cleanB, ignoreCase = true)) return true
+
+        val digitsA = cleanA.filter { it in '0'..'9' }
+        val digitsB = cleanB.filter { it in '0'..'9' }
+        if (digitsA.isEmpty() || digitsB.isEmpty()) return false
+
+        val coreA = stripCountryPrefixDigits(cleanA, digitsA)
+        val coreB = stripCountryPrefixDigits(cleanB, digitsB)
+        if (coreA == coreB && coreA.length >= 3) {
+            if (coreA.length < 7 && (cleanA.any { it.isLetter() } || cleanB.any { it.isLetter() })) {
+                return false
+            }
+            return true
+        }
+        if (coreA.length >= 7 && coreB.length >= 7) {
+            // Distinct 106* service gateway codes belong to different senders unless identical
+            if (coreA.startsWith("106") && coreB.startsWith("106")) {
+                return coreA == coreB
+            }
+            val cmpLen = minOf(coreA.length, coreB.length).coerceIn(7, 10)
+            return coreA.takeLast(cmpLen) == coreB.takeLast(cmpLen)
+        }
+        return false
+    }
+
+    fun extractPhoneCandidates(vararg fields: String?): Set<String> {
+        val cleanedFields = fields.map { stripBidiMarks(it).takeIf { s -> s.isNotEmpty() } }
+        val candidates = if (BB10NativeCore.isAvailable) {
+            BB10NativeCore.extractPhoneCandidates(cleanedFields).toHashSet()
+        } else {
+            HashSet<String>().also { set ->
+                for (field in cleanedFields) {
+                    if (field.isNullOrBlank()) continue
+                    val direct = normalizePhoneDigits(field)
+                    if (direct.length in 7..10 && field.all { it in '0'..'9' || it in "+- ()\t" }) {
+                        set.add(direct)
+                    }
+                    for (match in PHONE_TOKEN_REGEX.findAll(field)) {
+                        val norm = normalizePhoneDigits(match.value)
+                        if (norm.length >= 7) {
+                            set.add(norm)
+                        }
+                    }
+                }
+            }
+        }
+        for (field in cleanedFields) {
+            val strict = extractStrictPhoneOrShortcodeAddress(field) ?: continue
+            val normKey = normalizePhoneKey(strict)
+            if (normKey.length >= 3) {
+                candidates.add(normKey)
+            }
+            val normDigits = normalizePhoneDigits(strict)
+            if (normDigits.length >= 3) {
+                candidates.add(normDigits)
             }
         }
         return candidates
@@ -323,9 +457,10 @@ object HubDeduplicator {
             HubSource.SMS, HubSource.MMS -> {
                 if (!providerItem.isIncoming) return false
                 matchesSmsNotification(
+                    providerItem.contactAddress,
                     normalizePhoneDigits(providerItem.contactAddress),
                     normalizeSnippet(providerItem.title),
-                    normalizeSnippet(providerItem.body),
+                    normalizeSnippet(providerItem.fullBody.ifBlank { providerItem.body }),
                     fakeNotif,
                 )
             }
@@ -374,20 +509,29 @@ object HubDeduplicator {
 
         // 1. Fuse INCOMING SMS/MMS provider entries with matching SMS notifications
         val fusedSms = smsItems.map { sms ->
+            val cleanedSmsAddr = stripBidiMarks(sms.contactAddress).takeIf { it.isNotEmpty() }
+            val ensuredFullBody = sms.fullBody.ifBlank { sms.body }
             val smart = if (sms.otpCode != null) {
                 SmartCodeResult(
                     kind = if (sms.isPickupCode) SmartCodeKind.PICKUP_CODE else SmartCodeKind.OTP,
                     code = sms.otpCode,
                 )
             } else {
-                extractSmartCode(sms.title, sms.fullBody.ifBlank { sms.body })
+                extractSmartCode(sms.title, ensuredFullBody)
             }
             val otp = smart?.code
             val isPickup = smart?.kind == SmartCodeKind.PICKUP_CODE
             if (!sms.isIncoming) {
-                val canDirectSms = sms.contactAddress?.isNotBlank() == true
-                return@map if (otp != sms.otpCode || isPickup != sms.isPickupCode || sms.canInlineReply != canDirectSms) {
+                val canDirectSms = !cleanedSmsAddr.isNullOrBlank()
+                return@map if (otp != sms.otpCode ||
+                    isPickup != sms.isPickupCode ||
+                    sms.canInlineReply != canDirectSms ||
+                    cleanedSmsAddr != sms.contactAddress ||
+                    ensuredFullBody != sms.fullBody
+                ) {
                     sms.copy(
+                        fullBody = ensuredFullBody,
+                        contactAddress = cleanedSmsAddr,
                         canInlineReply = canDirectSms,
                         otpCode = otp,
                         isPickupCode = isPickup,
@@ -397,15 +541,20 @@ object HubDeduplicator {
                 }
             }
 
-            val smsDigits = normalizePhoneDigits(sms.contactAddress)
+            val smsDigits = normalizePhoneDigits(cleanedSmsAddr)
             val smsTitleNorm = normalizeSnippet(sms.title)
-            val smsBodyNorm = normalizeSnippet(sms.body)
+            val smsBodyNorm = normalizeSnippet(ensuredFullBody)
 
             val linkedKeys = LinkedHashSet<String>()
             var bestReplyKey: String? = null
             var bestActive = false
             var matchedUnseen = false
             var matchedShortcut: String? = sms.conversationShortcutId
+            var mergedAddr: String? = cleanedSmsAddr
+            var mergedThreadId: Long = sms.threadId
+            var mergedBody: String = sms.body
+            var mergedFullBody: String = ensuredFullBody
+            var mergedContext: String = sms.conversationContext
 
             for (notif in notifItems) {
                 if (notif.id in consumedNotifIds) continue
@@ -415,11 +564,27 @@ object HubDeduplicator {
                 }
                 if (abs(sms.timestampMs - notif.timestampMs) > DEDUP_WINDOW_MS) continue
 
-                if (matchesSmsNotification(smsDigits, smsTitleNorm, smsBodyNorm, notif)) {
+                if (matchesSmsNotification(cleanedSmsAddr, smsDigits, smsTitleNorm, smsBodyNorm, notif)) {
                     consumedNotifIds.add(notif.id)
                     if (notif.isUnseen) matchedUnseen = true
                     if (matchedShortcut.isNullOrEmpty() && !notif.conversationShortcutId.isNullOrEmpty()) {
                         matchedShortcut = notif.conversationShortcutId
+                    }
+                    if (mergedAddr.isNullOrBlank()) {
+                        mergedAddr = extractRawSmsAddressFromNotif(notif)
+                    }
+                    if (mergedThreadId <= 0L && notif.threadId > 0L) {
+                        mergedThreadId = notif.threadId
+                    }
+                    val notifFull = notif.fullBody.ifBlank { notif.body }
+                    if (mergedFullBody.isBlank() && notifFull.isNotBlank()) {
+                        mergedFullBody = notifFull
+                    }
+                    if (mergedBody.isBlank() && notif.body.isNotBlank()) {
+                        mergedBody = notif.body
+                    }
+                    if (mergedContext.isBlank() && notif.conversationContext.isNotBlank()) {
+                        mergedContext = notif.conversationContext
                     }
                     notif.sbnKey?.let { key ->
                         linkedKeys.add(key)
@@ -435,16 +600,32 @@ object HubDeduplicator {
                 }
             }
 
+            val refreshedSmart = if (otp != null) {
+                SmartCodeResult(
+                    kind = if (isPickup) SmartCodeKind.PICKUP_CODE else SmartCodeKind.OTP,
+                    code = otp,
+                )
+            } else if (mergedFullBody != ensuredFullBody) {
+                extractSmartCode(sms.title, mergedFullBody)
+            } else {
+                null
+            }
+
             sms.copy(
+                body = mergedBody,
+                fullBody = mergedFullBody.ifBlank { mergedBody },
                 isActiveNotification = bestActive,
                 isUnseen = sms.isUnseen || matchedUnseen,
                 conversationShortcutId = matchedShortcut,
                 sbnKey = bestReplyKey ?: linkedKeys.firstOrNull() ?: sms.sbnKey,
                 linkedSbnKeys = linkedKeys,
-                canInlineReply = bestReplyKey != null || sms.contactAddress?.isNotBlank() == true,
+                contactAddress = mergedAddr,
+                threadId = mergedThreadId,
+                conversationContext = mergedContext,
+                canInlineReply = bestReplyKey != null || !mergedAddr.isNullOrBlank(),
                 replySbnKey = bestReplyKey,
-                otpCode = otp,
-                isPickupCode = isPickup,
+                otpCode = refreshedSmart?.code,
+                isPickupCode = refreshedSmart?.kind == SmartCodeKind.PICKUP_CODE,
             )
         }
 
@@ -545,9 +726,38 @@ object HubDeduplicator {
             val isPickup = smart?.kind == SmartCodeKind.PICKUP_CODE
             val hasBtOrDlAttachment = notif.category == HubCategory.BLUETOOTH ||
                 notif.category == HubCategory.DOWNLOAD
+
+            val isSmsNotif = notif.category == HubCategory.SMS ||
+                isSmsPackage(notif.packageName, defaultSmsPackage)
+            var resolvedContactAddr = notif.contactAddress?.let(::stripBidiMarks)?.takeIf {
+                if (isSmsNotif) isRawAddressNotDisplayName(it) else it.isNotEmpty()
+            }
+            var resolvedThreadId = notif.threadId
+            if (isSmsNotif) {
+                if (resolvedContactAddr.isNullOrBlank()) {
+                    resolvedContactAddr = extractRawSmsAddressFromNotif(notif)
+                }
+                if (resolvedThreadId <= 0L || resolvedContactAddr.isNullOrBlank()) {
+                    val peerSms = findConversationPeerSms(notif, resolvedContactAddr, fusedSms)
+                    if (peerSms != null) {
+                        if (resolvedThreadId <= 0L && peerSms.threadId > 0L) {
+                            resolvedThreadId = peerSms.threadId
+                        }
+                        if (resolvedContactAddr.isNullOrBlank() && !peerSms.contactAddress.isNullOrBlank()) {
+                            resolvedContactAddr = peerSms.contactAddress
+                        }
+                    }
+                }
+            }
+            val resolvedFullBody = notif.fullBody.ifBlank { notif.body }
+
             notif.copy(
+                fullBody = resolvedFullBody,
                 isActiveNotification = handle != null,
-                canInlineReply = handle?.replyAction != null,
+                contactAddress = resolvedContactAddr,
+                threadId = resolvedThreadId,
+                canInlineReply = handle?.replyAction != null ||
+                    (notif.category == HubCategory.SMS && !resolvedContactAddr.isNullOrBlank()),
                 replySbnKey = if (handle?.replyAction != null) key else null,
                 quickActions = handle?.quickActions ?: emptyList(),
                 otpCode = otp,
@@ -595,6 +805,8 @@ object HubDeduplicator {
             val mergedItemIds = ArrayList<String>(group.size)
             var bestReplyKey: String? = newest.replySbnKey
             var anyActive = false
+            var bestThreadId: Long = newest.threadId
+            var bestContactAddr: String? = newest.contactAddress?.takeIf { it.isNotBlank() }
 
             for (member in group) {
                 mergedItemIds.add(member.id)
@@ -603,10 +815,21 @@ object HubDeduplicator {
                 if (bestReplyKey == null && member.replySbnKey != null) {
                     bestReplyKey = member.replySbnKey
                 }
+                if (bestThreadId <= 0L && member.threadId > 0L) {
+                    bestThreadId = member.threadId
+                }
+                if (bestContactAddr.isNullOrBlank() && !member.contactAddress.isNullOrBlank()) {
+                    bestContactAddr = member.contactAddress
+                }
             }
+
+            val isSmsFamily = newest.source == HubSource.SMS ||
+                newest.source == HubSource.MMS ||
+                newest.category == HubCategory.SMS
 
             collapsed.add(
                 newest.copy(
+                    fullBody = newest.fullBody.ifBlank { newest.body },
                     isRead = allRead,
                     isUnseen = anyUnseen,
                     userMarkedUnread = anyMarkedUnread,
@@ -616,8 +839,12 @@ object HubDeduplicator {
                     hasAttachments = anyAttachments,
                     isActiveNotification = anyActive,
                     linkedSbnKeys = mergedSbnKeys,
+                    contactAddress = bestContactAddr,
+                    threadId = bestThreadId,
                     replySbnKey = bestReplyKey,
-                    canInlineReply = newest.canInlineReply || bestReplyKey != null,
+                    canInlineReply = newest.canInlineReply ||
+                        bestReplyKey != null ||
+                        (isSmsFamily && !bestContactAddr.isNullOrBlank()),
                     threadCount = group.size,
                     threadKey = threadKey,
                     groupedItemIds = mergedItemIds,
@@ -635,8 +862,8 @@ object HubDeduplicator {
                 if (item.threadId > 0L) {
                     "sms_t:${item.threadId}"
                 } else {
-                    val digits = normalizePhoneDigits(item.contactAddress)
-                    if (digits.length >= 7) "sms_p:$digits" else "single:${item.id}"
+                    val phoneKey = normalizePhoneKey(item.contactAddress)
+                    if (phoneKey.length >= 3) "sms_p:$phoneKey" else "single:${item.id}"
                 }
             }
             HubSource.CALL -> "single:${item.id}"
@@ -653,6 +880,10 @@ object HubDeduplicator {
                     } else {
                         "single:${item.id}"
                     }
+                } else if (item.category == HubCategory.SMS && item.threadId > 0L) {
+                    "sms_t:${item.threadId}"
+                } else if (item.category == HubCategory.SMS && normalizePhoneKey(item.contactAddress).length >= 3) {
+                    "sms_p:${normalizePhoneKey(item.contactAddress)}"
                 } else if (item.persistenceTier == HubPersistenceTier.PERSIST_CONVERSATION &&
                     (item.category == HubCategory.MESSAGE ||
                         item.category == HubCategory.EMAIL ||
@@ -697,17 +928,60 @@ object HubDeduplicator {
             notif.category == HubCategory.CALL
     }
 
+    private fun extractRawSmsAddressFromNotif(notif: HubItem): String? {
+        notif.contactAddress?.let(::stripBidiMarks)?.takeIf(::isRawAddressNotDisplayName)?.let { return it }
+        extractStrictPhoneOrShortcodeAddress(notif.subText)?.let { return it }
+        extractStrictPhoneOrShortcodeAddress(notif.title)?.let { return it }
+        return null
+    }
+
+    private fun findConversationPeerSms(
+        notif: HubItem,
+        resolvedNotifAddr: String?,
+        smsList: List<HubItem>,
+    ): HubItem? {
+        if (smsList.isEmpty()) return null
+        if (!resolvedNotifAddr.isNullOrBlank()) {
+            smsList.firstOrNull { sms ->
+                !sms.contactAddress.isNullOrBlank() && phoneAddressesMatch(sms.contactAddress, resolvedNotifAddr)
+            }?.let { return it }
+        }
+        val sc = notif.conversationShortcutId?.takeIf { it.isNotBlank() }
+        if (sc != null) {
+            smsList.firstOrNull { sms -> sms.conversationShortcutId == sc }?.let { return it }
+        }
+        val notifTitle = stripBidiMarks(notif.title)
+        if (notifTitle.isNotEmpty() && notifTitle != notif.appName) {
+            smsList.firstOrNull { sms ->
+                val smsTitle = stripBidiMarks(sms.title)
+                smsTitle.isNotEmpty() && smsTitle.equals(notifTitle, ignoreCase = true)
+            }?.let { return it }
+        }
+        return null
+    }
+
     private fun matchesSmsNotification(
+        smsRawAddr: String?,
         smsDigits: String,
         smsTitleNorm: String,
         smsBodyNorm: String,
         notif: HubItem,
     ): Boolean {
         val notifTitleNorm = normalizeSnippet(notif.title)
-        val notifBodyNorm = normalizeSnippet(notif.body)
-        val notifPhoneCandidates = extractPhoneCandidates(notif.title, notif.subText, notif.body)
+        val notifBodyNorm = normalizeSnippet(notif.fullBody.ifBlank { notif.body })
+        val notifPhoneCandidates = extractPhoneCandidates(notif.contactAddress, notif.title, notif.subText, notif.body)
 
+        val notifRawAddr = extractRawSmsAddressFromNotif(notif)
+        if (!smsRawAddr.isNullOrBlank() && !notifRawAddr.isNullOrBlank() &&
+            phoneAddressesMatch(smsRawAddr, notifRawAddr)
+        ) {
+            return true
+        }
+        val smsPhoneKey = normalizePhoneKey(smsRawAddr)
         if (smsDigits.length >= 7 && smsDigits in notifPhoneCandidates) {
+            return true
+        }
+        if (smsPhoneKey.length in 3..6 && smsPhoneKey in notifPhoneCandidates) {
             return true
         }
         if (smsBodyNorm.length >= 4 &&

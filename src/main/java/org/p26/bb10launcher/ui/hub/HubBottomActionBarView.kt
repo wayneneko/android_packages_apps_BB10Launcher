@@ -596,8 +596,13 @@ class HubBottomActionBarView @JvmOverloads constructor(
         )
     }
 
-    fun applyBottomInset(bottomInsetPx: Int) {
-        val clamped = bottomInsetPx.coerceAtLeast(0)
+    /**
+     * Applies strictly the system `navigationBars()` bottom inset (NEVER `ime()` bottom inset!)
+     * so secondary overlay sheets or hardware-keyboard IME strips can never leave the Hub bottom
+     * action bar elevated.
+     */
+    fun applyBottomInset(navBarBottomInsetPx: Int) {
+        val clamped = navBarBottomInsetPx.coerceAtLeast(0)
         if (this.bottomInsetPx == clamped) return
         this.bottomInsetPx = clamped
 
@@ -664,6 +669,13 @@ class HubBottomActionBarView @JvmOverloads constructor(
                 if (priorityActive) Typeface.BOLD else Typeface.NORMAL,
             )
             prioritySlot.isSelected = priorityActive
+        }
+    }
+
+    fun resetRestingPosition() {
+        animate().cancel()
+        if (translationY != 0f) {
+            translationY = 0f
         }
     }
 

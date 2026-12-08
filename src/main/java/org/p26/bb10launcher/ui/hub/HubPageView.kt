@@ -64,12 +64,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.hub.HubCalendarEvent
+import org.p26.bb10launcher.hub.HubCategory
 import org.p26.bb10launcher.hub.HubContactXRayResult
 import org.p26.bb10launcher.hub.HubFilter
 import org.p26.bb10launcher.hub.HubItem
 import org.p26.bb10launcher.hub.HubSource
 import org.p26.bb10launcher.hub.HubUiState
 import org.p26.bb10launcher.hub.HubWorkProfileGuard
+import org.p26.bb10launcher.hub.SmsConversationHeaderInfo
 import org.p26.bb10launcher.hub.SmsThreadBubble
 import org.p26.bb10launcher.hub.mail.MailHubController
 import org.p26.bb10launcher.model.LauncherPrefs
@@ -126,7 +128,24 @@ class HubPageView @JvmOverloads constructor(
         fun onComposeClicked()
         fun onSendInlineReply(item: HubItem, replyText: String): Boolean
         fun onSendSmsDirect(address: String, body: String): Boolean = false
+        suspend fun resolveSmsConversationInfo(item: HubItem): SmsConversationHeaderInfo =
+            SmsConversationHeaderInfo(
+                threadId = item.smsThreadId,
+                rawAddress = item.replyAddress.ifBlank { item.senderAddress },
+                displayName = item.title,
+            )
+        suspend fun resolveSmsConversationInfoByAddress(address: String): SmsConversationHeaderInfo =
+            SmsConversationHeaderInfo(
+                threadId = -1L,
+                rawAddress = address,
+                displayName = address,
+            )
         suspend fun loadSmsThreadHistory(item: HubItem): List<SmsThreadBubble> = emptyList()
+        suspend fun loadSmsThreadHistory(
+            threadId: Long,
+            address: String?,
+            fallbackItem: HubItem?,
+        ): List<SmsThreadBubble> = if (fallbackItem != null) loadSmsThreadHistory(fallbackItem) else emptyList()
         suspend fun queryContactXRay(queryKeyOrAddress: String, displayName: String): HubContactXRayResult =
             HubContactXRayResult(displayName = displayName)
         fun canLaunchPackageExternally(item: HubItem): Boolean = false
@@ -137,6 +156,7 @@ class HubPageView @JvmOverloads constructor(
         fun onSendSms(number: String?)
         fun onContactAction(item: HubItem, viewExisting: Boolean)
         fun onMutePackage(packageName: String, appName: String)
+        fun onDeleteItemsByPackage(packageName: String, userId: Int, appName: String) = Unit
         fun onCopyText(label: String, text: String) =
             onCopyTextForUser(Process.myUserHandle().identifier, label, text)
         fun onCopyTextForUser(userId: Int, label: String, text: String) = Unit
@@ -193,6 +213,7 @@ class HubPageView @JvmOverloads constructor(
     private val overflowDrawer: HubOverflowDrawerView
     private val contextStrip: HubContextActionStripView
     private val itemDetailView: HubItemDetailView
+    private val smsConversationView: HubSmsConversationView
     private val contactXRayView: HubContactXRayView
     private val folderPickerView: HubFolderPickerView
     private val attachmentBrowserView: HubAttachmentBrowserView
@@ -228,8 +249,23 @@ class HubPageView @JvmOverloads constructor(
     private var pendingMarkReadOnReplyClose: HubItem? = null
     private val locallyReadOverlayIds = HashSet<String>()
 
+    // BB10 10.3 Post-Detail / Post-External-Launch 3-Second Animated Inline Row Triage State
+    private var lastOpenedDetailItemId: String? = null
+    private var suppressPostReturnOnSheetSwap: Boolean = false
+    private var pendingExternalReturnItemId: String? = null
+    private var hasHostPausedSinceExternalOpen: Boolean = false
+    private var activeHubDialog: AlertDialog? = null
+    private val postReturnTimeoutRunnable = Runnable {
+        dismissPostReturnRowActions(animate = true)
+    }
+    private val clearStaleExternalOpenRunnable = Runnable {
+        if (!hasHostPausedSinceExternalOpen) {
+            pendingExternalReturnItemId = null
+        }
+    }
+
     private var topInsetPx: Int = 0
-    private var bottomInsetPx: Int = 0
+    private var navBarBottomInsetPx: Int = 0
     private var imeBottomInsetPx: Int = 0
 
     // BB10 Flow curtain-reveal overlay state (driven by BB10FlowPageTransformer)
@@ -439,6 +475,9 @@ class HubPageView @JvmOverloads constructor(
                     false
                 }
             }
+            setOnFocusChangeListener { _, _ ->
+                syncBottomBarState()
+            }
         }
         remoteSearchBtn = TextView(context).apply {
             text = context.getString(R.string.hub_search_remote_btn)
@@ -607,12 +646,14 @@ class HubPageView @JvmOverloads constructor(
             onPinchToUnread = {
                 val (targetFilter, toastRes) = resolvePinchTargetFilterAndToast()
                 if (latestState.activeFilter != targetFilter) {
+                    dismissPostReturnRowActions(animate = false)
                     callbacks?.onFilterChanged(targetFilter)
                     Toast.makeText(context, toastRes, Toast.LENGTH_SHORT).show()
                 }
             }
             onPinchToAll = {
                 if (latestState.activeFilter != HubFilter.All) {
+                    dismissPostReturnRowActions(animate = false)
                     callbacks?.onFilterChanged(HubFilter.All)
                 }
             }
@@ -640,7 +681,16 @@ class HubPageView @JvmOverloads constructor(
 
             addOnScrollListener(
                 object : RecyclerView.OnScrollListener() {
+                    override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                        if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                            dismissPostReturnRowActions(animate = false)
+                        }
+                    }
+
                     override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                        if (abs(dy) > 4 && this@HubPageView.adapter?.activePostReturnItemId != null) {
+                            dismissPostReturnRowActions(animate = false)
+                        }
                         if (dy > 4 && calendarPeekView.isExpanded) {
                             calendarPeekView.collapse()
                             syncCalendarChevronIcon()
@@ -792,6 +842,7 @@ class HubPageView @JvmOverloads constructor(
         bottomActionBar = HubBottomActionBarView(context).apply {
             listener = object : HubBottomActionBarView.Listener {
                 override fun onDrawerClicked() {
+                    dismissPostReturnRowActions(animate = false)
                     if (instantReplyOverlay.isShowing) instantReplyOverlay.close()
                     if (overflowDrawer.isOpen) overflowDrawer.close()
                     if (contextStrip.isOpen) contextStrip.close()
@@ -799,6 +850,7 @@ class HubPageView @JvmOverloads constructor(
                 }
 
                 override fun onPriorityClicked() {
+                    dismissPostReturnRowActions(animate = false)
                     val nextFilter = if (latestState.activeFilter == HubFilter.Priority) {
                         HubFilter.All
                     } else {
@@ -808,14 +860,17 @@ class HubPageView @JvmOverloads constructor(
                 }
 
                 override fun onComposeClicked() {
+                    dismissPostReturnRowActions(animate = false)
                     callbacks?.onComposeClicked()
                 }
 
                 override fun onSearchClicked() {
+                    dismissPostReturnRowActions(animate = false)
                     if (isSearchOpen) closeSearchBar() else openSearchBar()
                 }
 
                 override fun onOverflowClicked() {
+                    dismissPostReturnRowActions(animate = false)
                     if (instantReplyOverlay.isShowing) instantReplyOverlay.close()
                     if (filterDrawer.isOpen) filterDrawer.close()
                     if (contextStrip.isOpen) contextStrip.close()
@@ -874,8 +929,12 @@ class HubPageView @JvmOverloads constructor(
         // 10. Left Push-Transition Account & Category Drawer (Screenshot 2)
         filterDrawer = HubFilterDrawerView(context).apply {
             onFilterSelected = { filter ->
+                dismissPostReturnRowActions(animate = false)
                 exitMultiSelectMode()
                 callbacks?.onFilterChanged(filter)
+            }
+            onAppPackageLongPressed = { packageName, userId, appName ->
+                showCleanAppPackageRecordsDialog(packageName, userId, appName)
             }
             onOpenAttachmentsClicked = { openAttachmentBrowser() }
             onOpenMailAccountsClicked = { openMailAccountSetup() }
@@ -907,7 +966,7 @@ class HubPageView @JvmOverloads constructor(
         }
         addView(contextStrip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        // 13. Full-Screen Slide-In BB10 Notification & Message Detail Viewer
+        // 13. Full-Screen Slide-In BB10 Notification & Email Single-Message Reader (zero-EditText)
         itemDetailView = HubItemDetailView(context).apply {
             callbacks = object : HubItemDetailView.Callbacks {
                 override fun onOpenTargetApp(item: HubItem) {
@@ -946,32 +1005,105 @@ class HubPageView @JvmOverloads constructor(
                     this@HubPageView.callbacks?.onDetailSecurityStateChanged(disallowScreenshot)
                 }
 
-                override suspend fun loadSmsThreadHistory(item: HubItem): List<SmsThreadBubble> {
-                    return this@HubPageView.callbacks?.loadSmsThreadHistory(item).orEmpty()
+                override fun onDelete(item: HubItem) {
+                    if (lastOpenedDetailItemId == item.id) {
+                        lastOpenedDetailItemId = null
+                    }
+                    this@HubPageView.callbacks?.onDeleteItem(item)
+                    showUndoDeleteBar()
+                }
+
+                override fun onClosed() {
+                    handleDetailOrSmsSheetClosed()
+                }
+            }
+        }
+        addView(itemDetailView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        // 13b. Built-In BB10 SMS / MMS Conversation Client Page
+        smsConversationView = HubSmsConversationView(context).apply {
+            callbacks = object : HubSmsConversationView.Callbacks {
+                override suspend fun resolveSmsConversationInfo(item: HubItem): SmsConversationHeaderInfo {
+                    return this@HubPageView.callbacks?.resolveSmsConversationInfo(item)
+                        ?: SmsConversationHeaderInfo(
+                            threadId = item.smsThreadId,
+                            rawAddress = item.replyAddress.ifBlank { item.senderAddress },
+                            displayName = item.title,
+                        )
+                }
+
+                override suspend fun resolveSmsConversationInfoByAddress(address: String): SmsConversationHeaderInfo {
+                    return this@HubPageView.callbacks?.resolveSmsConversationInfoByAddress(address)
+                        ?: SmsConversationHeaderInfo(
+                            threadId = -1L,
+                            rawAddress = address,
+                            displayName = address,
+                        )
+                }
+
+                override suspend fun loadSmsThreadHistory(
+                    threadId: Long,
+                    address: String?,
+                    fallbackItem: HubItem?,
+                ): List<SmsThreadBubble> {
+                    return this@HubPageView.callbacks
+                        ?.loadSmsThreadHistory(threadId, address, fallbackItem)
+                        .orEmpty()
                 }
 
                 override fun onSendSmsDirect(address: String, body: String): Boolean {
                     return this@HubPageView.callbacks?.onSendSmsDirect(address, body) ?: false
                 }
 
+                override fun onSendInlineReply(item: HubItem, replyText: String): Boolean {
+                    return this@HubPageView.callbacks?.onSendInlineReply(item, replyText) ?: false
+                }
+
+                override fun onCallNumber(number: String?) {
+                    this@HubPageView.callbacks?.onCallNumber(number)
+                }
+
+                override fun onOpenContactXRay(item: HubItem) {
+                    openContactXRayForItem(item)
+                }
+
+                override fun onToggleFlag(item: HubItem) {
+                    this@HubPageView.callbacks?.onToggleFlag(item)
+                }
+
                 override fun onDelete(item: HubItem) {
+                    if (lastOpenedDetailItemId == item.id) {
+                        lastOpenedDetailItemId = null
+                    }
                     this@HubPageView.callbacks?.onDeleteItem(item)
                     showUndoDeleteBar()
                 }
 
+                override fun onCopyTextForUser(userId: Int, label: String, text: String) {
+                    this@HubPageView.callbacks?.onCopyTextForUser(userId, label, text)
+                }
+
+                override fun onDetailSecurityStateChanged(disallowScreenshot: Boolean) {
+                    this@HubPageView.callbacks?.onDetailSecurityStateChanged(disallowScreenshot)
+                }
+
                 override fun onClosed() {
-                    notifyBackTargetStateChanged()
+                    handleDetailOrSmsSheetClosed()
                 }
             }
         }
-        addView(itemDetailView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(smsConversationView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // 14. Phase 2 Contact X-Ray Overlay (透视往来)
         contactXRayView = HubContactXRayView(context).apply {
-            onClosed = { notifyBackTargetStateChanged() }
+            onClosed = {
+                syncBottomBarState()
+                notifyBackTargetStateChanged()
+            }
             onCallNumber = { phone -> callbacks?.onCallNumber(phone) }
             onComposeSms = { phone ->
-                openRichComposeNew(defaultTo = phone, preferSms = true)
+                close()
+                openDirectSmsConversation(rawAddress = phone, displayName = null, focusInputOnOpen = true)
             }
             onComposeEmail = { email ->
                 if (MailHubController.getInstance(context).getAccounts().isNotEmpty()) {
@@ -999,7 +1131,10 @@ class HubPageView @JvmOverloads constructor(
 
         // 15. Phase 2 Smart Folder Filing Overlay (I)
         folderPickerView = HubFolderPickerView(context).apply {
-            onClosed = { notifyBackTargetStateChanged() }
+            onClosed = {
+                syncBottomBarState()
+                notifyBackTargetStateChanged()
+            }
             onFolderFiled = { _, _ ->
                 if (itemDetailView.isShowing) {
                     itemDetailView.close()
@@ -1010,13 +1145,19 @@ class HubPageView @JvmOverloads constructor(
 
         // 16. Phase 2 Global Attachment Browser Overlay (A)
         attachmentBrowserView = HubAttachmentBrowserView(context).apply {
-            onClosed = { notifyBackTargetStateChanged() }
+            onClosed = {
+                syncBottomBarState()
+                notifyBackTargetStateChanged()
+            }
         }
         addView(attachmentBrowserView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // 17. Phase 2 Unified Rich Compose Overlay (Account Color-Coded Email + Direct SMS)
         richComposeView = HubRichComposeView(context).apply {
-            onClosed = { notifyBackTargetStateChanged() }
+            onClosed = {
+                syncBottomBarState()
+                notifyBackTargetStateChanged()
+            }
             onSendSms = { address, body ->
                 callbacks?.onSendSmsDirect(address, body) ?: false
             }
@@ -1037,6 +1178,7 @@ class HubPageView @JvmOverloads constructor(
             hostActivityProvider = { callbacks?.getHostActivity() }
             onClosed = {
                 filterDrawer.refreshDynamicEntries()
+                syncBottomBarState()
                 notifyBackTargetStateChanged()
             }
             onAccountsChanged = {
@@ -1087,6 +1229,7 @@ class HubPageView @JvmOverloads constructor(
                 iconLoader = loader,
                 listener = object : HubTimelineAdapter.RowListener {
                     override fun onItemClicked(item: HubItem) {
+                        dismissPostReturnRowActions(animate = false)
                         if (multiSelectMode) {
                             toggleItemMultiSelected(item.id)
                         } else {
@@ -1095,6 +1238,7 @@ class HubPageView @JvmOverloads constructor(
                     }
 
                     override fun onItemLongPressStarted(item: HubItem, rawY: Float) {
+                        dismissPostReturnRowActions(animate = false)
                         if (multiSelectMode) {
                             toggleItemMultiSelected(item.id)
                             return
@@ -1111,6 +1255,7 @@ class HubPageView @JvmOverloads constructor(
                     }
 
                     override fun onInlineReplyOrOtpClicked(item: HubItem) {
+                        dismissPostReturnRowActions(animate = false)
                         val otp = item.otpCode?.takeIf { it.isNotEmpty() }
                         if (otp != null) {
                             if (HubWorkProfileGuard.isWorkProfileLockedOrQuiet(context, item.userId) ||
@@ -1139,6 +1284,7 @@ class HubPageView @JvmOverloads constructor(
                     }
 
                     override fun onInlineDeleteClicked(item: HubItem) {
+                        dismissPostReturnRowActions(animate = false)
                         callbacks?.onDeleteItem(item)
                         showUndoDeleteBar()
                     }
@@ -1148,14 +1294,17 @@ class HubPageView @JvmOverloads constructor(
                     }
 
                     override fun onInlineToggleFlagClicked(item: HubItem) {
+                        dismissPostReturnRowActions(animate = false)
                         callbacks?.onToggleFlag(item)
                     }
 
                     override fun onInlineFileFolderClicked(item: HubItem) {
+                        dismissPostReturnRowActions(animate = false)
                         openFileActionForItem(item)
                     }
 
                     override fun onInlineCalendarRsvpClicked(item: HubItem) {
+                        dismissPostReturnRowActions(animate = false)
                         showInlineCalendarRsvpPopup(item)
                     }
 
@@ -1179,7 +1328,43 @@ class HubPageView @JvmOverloads constructor(
         ensureUiScope()
         adapter?.refreshRelativeTimestamps()
         callbacks?.onDrawerOpenedSeen()
+        syncBottomBarState()
         notifyBackTargetStateChanged()
+    }
+
+    fun onHostPaused() {
+        mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
+        if (pendingExternalReturnItemId != null) {
+            hasHostPausedSinceExternalOpen = true
+        }
+    }
+
+    fun onHostResumedOnHub() {
+        mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
+        syncBottomBarState()
+        val extId = pendingExternalReturnItemId
+        if (extId != null && hasHostPausedSinceExternalOpen) {
+            pendingExternalReturnItemId = null
+            hasHostPausedSinceExternalOpen = false
+            if (!multiSelectMode && !hasOpenOverlayOrDrawer && isAttachedToWindow) {
+                activatePostReturnRowActions(extId)
+            }
+        }
+    }
+
+    fun recordExternalItemOpened(itemId: String) {
+        if (itemId.isEmpty()) return
+        mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
+        dismissPostReturnRowActions(animate = false)
+        pendingExternalReturnItemId = itemId
+        hasHostPausedSinceExternalOpen = false
+        mainHandler.postDelayed(clearStaleExternalOpenRunnable, EXTERNAL_OPEN_PAUSE_TIMEOUT_MS)
+    }
+
+    fun onSmsProviderChanged() {
+        if (smsConversationView.isShowing) {
+            smsConversationView.onSmsProviderChanged()
+        }
     }
 
     fun refreshIcons() {
@@ -1189,18 +1374,26 @@ class HubPageView @JvmOverloads constructor(
 
     fun onHubPageHidden() {
         callbacks?.onDrawerOpenedSeen()
+        mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
+        dismissActiveHubDialog()
+        lastOpenedDetailItemId = null
+        pendingExternalReturnItemId = null
+        hasHostPausedSinceExternalOpen = false
+        dismissPostReturnRowActions(animate = false)
         if (mailAccountSetupView.isShowing) mailAccountSetupView.close()
         if (richComposeView.isShowing) richComposeView.close()
         if (attachmentBrowserView.isShowing) attachmentBrowserView.close()
         if (folderPickerView.isShowing) folderPickerView.close()
         if (contactXRayView.isShowing) contactXRayView.close()
         if (instantReplyOverlay.isShowing) instantReplyOverlay.close()
+        if (smsConversationView.isShowing) smsConversationView.close()
         if (itemDetailView.isShowing) itemDetailView.close()
         if (contextStrip.isOpen) contextStrip.close()
         if (overflowDrawer.isOpen) overflowDrawer.close()
         if (filterDrawer.isOpen) filterDrawer.close()
         if (isSearchOpen) closeSearchBar()
         if (multiSelectMode) exitMultiSelectMode()
+        syncBottomBarState()
         notifyBackTargetStateChanged()
     }
 
@@ -1271,6 +1464,14 @@ class HubPageView @JvmOverloads constructor(
                 }
             }
         }
+        if (smsConversationView.isShowing) {
+            val activeSms = smsConversationView.activeConversationItem
+            if (activeSms != null) {
+                state.items.firstOrNull { it.id == activeSms.id }?.let { fresh ->
+                    smsConversationView.updateActiveItemInPlace(fresh)
+                }
+            }
+        }
 
         if (state.items.isEmpty()) {
             emptyStateView.visibility = VISIBLE
@@ -1296,9 +1497,84 @@ class HubPageView @JvmOverloads constructor(
 
     fun openItemDetail(item: HubItem, canOpenExternal: Boolean) {
         val loader = iconLoader ?: return
+        mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
+        dismissPostReturnRowActions(animate = false)
+        pendingExternalReturnItemId = null
+        hasHostPausedSinceExternalOpen = false
         closeTransientPopupsExcept(keepDrawer = false)
-        itemDetailView.showItem(item, canOpenExternal, loader)
+        lastOpenedDetailItemId = item.id
+
+        if (isSmsConversationItem(item)) {
+            if (itemDetailView.isShowing) {
+                suppressPostReturnOnSheetSwap = true
+                itemDetailView.close()
+                suppressPostReturnOnSheetSwap = false
+            }
+            smsConversationView.showConversation(item)
+        } else {
+            if (smsConversationView.isShowing) {
+                suppressPostReturnOnSheetSwap = true
+                smsConversationView.close()
+                suppressPostReturnOnSheetSwap = false
+            }
+            itemDetailView.showItem(item, canOpenExternal, loader)
+        }
+        syncBottomBarState()
         notifyBackTargetStateChanged()
+    }
+
+    fun openDirectSmsConversation(
+        rawAddress: String,
+        displayName: String? = null,
+        focusInputOnOpen: Boolean = true,
+    ) {
+        val cleanAddr = rawAddress.trim()
+        if (cleanAddr.isEmpty()) return
+        dismissPostReturnRowActions(animate = false)
+        closeTransientPopupsExcept(keepDrawer = false)
+        if (itemDetailView.isShowing) {
+            suppressPostReturnOnSheetSwap = true
+            itemDetailView.close()
+            suppressPostReturnOnSheetSwap = false
+        }
+        smsConversationView.openDirectCompose(
+            rawAddress = cleanAddr,
+            displayName = displayName,
+            focusInputOnOpen = focusInputOnOpen,
+        )
+        syncBottomBarState()
+        notifyBackTargetStateChanged()
+    }
+
+    private fun isSmsConversationItem(item: HubItem): Boolean {
+        if (item.userId != Process.myUserHandle().identifier) return false
+        return item.category == HubCategory.SMS ||
+            item.source == HubSource.SMS ||
+            item.source == HubSource.MMS
+    }
+
+    private fun handleDetailOrSmsSheetClosed() {
+        syncBottomBarState()
+        notifyBackTargetStateChanged()
+        if (suppressPostReturnOnSheetSwap) return
+        if (itemDetailView.isShowing || smsConversationView.isShowing) return
+        val returnedId = lastOpenedDetailItemId
+        lastOpenedDetailItemId = null
+        if (returnedId != null && !multiSelectMode && isAttachedToWindow && !hasOpenOverlayOrDrawer) {
+            activatePostReturnRowActions(returnedId)
+        }
+    }
+
+    private fun activatePostReturnRowActions(itemId: String) {
+        mainHandler.removeCallbacks(postReturnTimeoutRunnable)
+        if (adapter?.activatePostReturnActions(itemId) == true) {
+            mainHandler.postDelayed(postReturnTimeoutRunnable, POST_RETURN_ACTIONS_DURATION_MS)
+        }
+    }
+
+    private fun dismissPostReturnRowActions(animate: Boolean) {
+        mainHandler.removeCallbacks(postReturnTimeoutRunnable)
+        adapter?.clearPostReturnActions(animate = animate)
     }
 
     fun openInstantReply(item: HubItem) {
@@ -1387,6 +1663,7 @@ class HubPageView @JvmOverloads constructor(
             folderPickerView.isShowing ||
             contactXRayView.isShowing ||
             instantReplyOverlay.isShowing ||
+            smsConversationView.isShowing ||
             itemDetailView.isShowing ||
             contextStrip.isOpen ||
             overflowDrawer.isOpen ||
@@ -1402,6 +1679,7 @@ class HubPageView @JvmOverloads constructor(
             folderPickerView.isShowing ||
             contactXRayView.isShowing ||
             instantReplyOverlay.isShowing ||
+            smsConversationView.isShowing ||
             itemDetailView.isShowing ||
             contextStrip.isOpen ||
             overflowDrawer.isOpen ||
@@ -1424,7 +1702,9 @@ class HubPageView @JvmOverloads constructor(
     }
 
     fun onPredictiveBackStarted(@Suppress("UNUSED_PARAMETER") swipeEdge: Int) {
-        // Prepare active secondary sheet for live edge-back progression if applicable
+        if (smsConversationView.isShowing) {
+            smsConversationView.onPredictiveBackStarted()
+        }
     }
 
     fun onPredictiveBackProgressed(
@@ -1438,6 +1718,7 @@ class HubPageView @JvmOverloads constructor(
             folderPickerView.isShowing -> folderPickerView.onPredictiveBackProgressed(progress)
             contactXRayView.isShowing -> contactXRayView.onPredictiveBackProgressed(progress)
             instantReplyOverlay.isShowing -> instantReplyOverlay.onPredictiveBackProgressed(progress)
+            smsConversationView.isShowing -> smsConversationView.onPredictiveBackProgressed(progress)
             itemDetailView.isShowing -> itemDetailView.onPredictiveBackProgressed(progress)
             contextStrip.isOpen -> contextStrip.onPredictiveBackProgressed(progress)
             overflowDrawer.isOpen -> overflowDrawer.onPredictiveBackProgressed(progress)
@@ -1456,6 +1737,7 @@ class HubPageView @JvmOverloads constructor(
             folderPickerView.isShowing -> folderPickerView.onPredictiveBackCancelled()
             contactXRayView.isShowing -> contactXRayView.onPredictiveBackCancelled()
             instantReplyOverlay.isShowing -> instantReplyOverlay.onPredictiveBackCancelled()
+            smsConversationView.isShowing -> smsConversationView.onPredictiveBackCancelled()
             itemDetailView.isShowing -> itemDetailView.onPredictiveBackCancelled()
             contextStrip.isOpen -> contextStrip.onPredictiveBackCancelled()
             overflowDrawer.isOpen -> overflowDrawer.onPredictiveBackCancelled()
@@ -1482,7 +1764,7 @@ class HubPageView @JvmOverloads constructor(
 
         val focused = rootView?.findFocus() ?: findFocus()
         if (focused is EditText ||
-            itemDetailView.isSmsInputFocused ||
+            smsConversationView.isComposeInputFocused ||
             instantReplyOverlay.isShowing ||
             richComposeView.isShowing ||
             mailAccountSetupView.isShowing ||
@@ -1497,20 +1779,27 @@ class HubPageView @JvmOverloads constructor(
         // Handle Space (Page Down) & ALT_LEFT + Space / Shift + Space (Page Up on P26 30-key kbd!)
         if (keyCode == KeyEvent.KEYCODE_SPACE && !event.isCtrlPressed && !event.isMetaPressed) {
             val pageUp = event.isAltPressed || event.isShiftPressed
-            if (itemDetailView.isShowing) {
-                itemDetailView.scrollPage(up = pageUp)
-            } else {
-                if (overflowDrawer.isOpen) overflowDrawer.close()
-                if (filterDrawer.isOpen) filterDrawer.close()
-                scrollTimelinePage(up = pageUp)
+            when {
+                smsConversationView.isShowing -> smsConversationView.scrollPage(up = pageUp)
+                itemDetailView.isShowing -> itemDetailView.scrollPage(up = pageUp)
+                else -> {
+                    if (overflowDrawer.isOpen) overflowDrawer.close()
+                    if (filterDrawer.isOpen) filterDrawer.close()
+                    scrollTimelinePage(up = pageUp)
+                }
             }
             return true
         }
 
         if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
 
-        val detailShowing = itemDetailView.isShowing
-        val detailItem = itemDetailView.activeDetailItem
+        val smsShowing = smsConversationView.isShowing
+        val detailShowing = itemDetailView.isShowing || smsShowing
+        val detailItem = if (smsShowing) {
+            smsConversationView.activeConversationItem
+        } else {
+            itemDetailView.activeDetailItem
+        }
 
         return when (keyCode) {
             KeyEvent.KEYCODE_T -> {
@@ -1536,9 +1825,16 @@ class HubPageView @JvmOverloads constructor(
                 if (detailShowing && detailItem != null) {
                     val nextRead = !detailItem.isRead
                     callbacks?.onToggleRead(detailItem)
-                    itemDetailView.updateActiveItemInPlace(
-                        detailItem.copy(isRead = nextRead, isUnseen = false, userMarkedUnread = !nextRead),
+                    val updated = detailItem.copy(
+                        isRead = nextRead,
+                        isUnseen = false,
+                        userMarkedUnread = !nextRead,
                     )
+                    if (smsShowing) {
+                        smsConversationView.updateActiveItemInPlace(updated)
+                    } else {
+                        itemDetailView.updateActiveItemInPlace(updated)
+                    }
                 } else {
                     val focusedItem = resolveFocusedMessageItem()
                     if (focusedItem != null) {
@@ -1553,6 +1849,9 @@ class HubPageView @JvmOverloads constructor(
             }
             KeyEvent.KEYCODE_R -> {
                 closeDrawersIfOpen()
+                if (smsShowing) {
+                    return smsConversationView.focusReplyInput(showSoftInput = true)
+                }
                 val target = if (detailShowing) detailItem else resolveFocusedOrTopVisibleItem()
                 if (target != null) {
                     openReplyForItem(target, replyAll = false, closeDetailIfInstantOverlay = true)
@@ -1563,6 +1862,9 @@ class HubPageView @JvmOverloads constructor(
             }
             KeyEvent.KEYCODE_L -> {
                 closeDrawersIfOpen()
+                if (smsShowing) {
+                    return smsConversationView.focusReplyInput(showSoftInput = true)
+                }
                 val target = if (detailShowing) detailItem else resolveFocusedOrTopVisibleItem()
                 if (target != null) {
                     openReplyForItem(target, replyAll = true, closeDetailIfInstantOverlay = true)
@@ -1586,8 +1888,11 @@ class HubPageView @JvmOverloads constructor(
                 val target = if (detailShowing) detailItem else resolveFocusedOrTopVisibleItem()
                 if (target != null) {
                     callbacks?.onToggleFlag(target)
-                    if (detailShowing) {
-                        itemDetailView.updateActiveItemInPlace(target.copy(isFlagged = !target.isFlagged))
+                    val next = target.copy(isFlagged = !target.isFlagged)
+                    if (smsShowing) {
+                        smsConversationView.updateActiveItemInPlace(next)
+                    } else if (itemDetailView.isShowing) {
+                        itemDetailView.updateActiveItemInPlace(next)
                     }
                     true
                 } else {
@@ -1633,7 +1938,8 @@ class HubPageView @JvmOverloads constructor(
                 true
             }
             KeyEvent.KEYCODE_S -> {
-                if (detailShowing) itemDetailView.close()
+                if (smsConversationView.isShowing) smsConversationView.close()
+                if (itemDetailView.isShowing) itemDetailView.close()
                 closeDrawersIfOpen()
                 openSearchBar()
                 true
@@ -1643,12 +1949,20 @@ class HubPageView @JvmOverloads constructor(
             KeyEvent.KEYCODE_FORWARD_DEL,
             -> {
                 if (detailShowing && detailItem != null) {
+                    if (lastOpenedDetailItemId == detailItem.id) {
+                        lastOpenedDetailItemId = null
+                    }
                     callbacks?.onDeleteItem(detailItem)
                     showUndoDeleteBar()
-                    itemDetailView.close()
+                    if (smsShowing) {
+                        smsConversationView.close()
+                    } else {
+                        itemDetailView.close()
+                    }
                     true
                 } else {
                     val (focusedPos, focusedItem) = resolveFocusedPositionAndItem() ?: return false
+                    dismissPostReturnRowActions(animate = false)
                     callbacks?.onDeleteItem(focusedItem)
                     showUndoDeleteBar()
                     recyclerView.post {
@@ -1665,9 +1979,13 @@ class HubPageView @JvmOverloads constructor(
         }
     }
 
-    fun applySystemInsets(topInset: Int, bottomInset: Int, imeBottomInset: Int = imeBottomInsetPx) {
+    fun applySystemInsets(
+        topInset: Int,
+        navBottomInset: Int,
+        imeBottomInset: Int = imeBottomInsetPx,
+    ) {
         topInsetPx = topInset.coerceAtLeast(0)
-        bottomInsetPx = bottomInset.coerceAtLeast(0)
+        navBarBottomInsetPx = navBottomInset.coerceAtLeast(0)
         imeBottomInsetPx = imeBottomInset.coerceAtLeast(0)
 
         statusBarSpacer.layoutParams = statusBarSpacer.layoutParams.apply {
@@ -1675,19 +1993,22 @@ class HubPageView @JvmOverloads constructor(
         }
         header.setPadding(dp(14f), dp(8f), dp(6f), dp(8f))
 
-        val effectiveBottom = max(bottomInsetPx, imeBottomInsetPx)
-        bottomActionBar.applyBottomInset(effectiveBottom)
-        multiSelectBatchBar.setPadding(0, 0, 0, effectiveBottom)
-        filterDrawer.applySystemInsets(topInsetPx, bottomInsetPx)
-        overflowDrawer.applySystemInsets(topInsetPx, bottomInsetPx)
-        contextStrip.applySystemInsets(topInsetPx, effectiveBottom)
-        instantReplyOverlay.applySystemInsets(topInsetPx, bottomInsetPx, imeBottomInsetPx)
-        itemDetailView.applySystemInsets(topInsetPx, bottomInsetPx, imeBottomInsetPx)
-        contactXRayView.applySystemInsets(topInsetPx, effectiveBottom)
-        folderPickerView.applySystemInsets(topInsetPx, effectiveBottom)
-        attachmentBrowserView.applySystemInsets(topInsetPx, effectiveBottom)
-        richComposeView.applySystemInsets(topInsetPx, effectiveBottom)
-        mailAccountSetupView.applySystemInsets(topInsetPx, effectiveBottom)
+        // Strictly isolate HubBottomActionBarView & Multi-Select strip to navigationBars() bottom
+        // inset (NEVER imeBottomInsetPx!) so SMS/overlay keyboards can never leave the bar elevated!
+        bottomActionBar.applyBottomInset(navBarBottomInsetPx)
+        multiSelectBatchBar.setPadding(0, 0, 0, navBarBottomInsetPx)
+        filterDrawer.applySystemInsets(topInsetPx, navBarBottomInsetPx)
+        overflowDrawer.applySystemInsets(topInsetPx, navBarBottomInsetPx)
+        contextStrip.applySystemInsets(topInsetPx, navBarBottomInsetPx)
+        instantReplyOverlay.applySystemInsets(topInsetPx, navBarBottomInsetPx, imeBottomInsetPx)
+        smsConversationView.applySystemInsets(topInsetPx, navBarBottomInsetPx, imeBottomInsetPx)
+        itemDetailView.applySystemInsets(topInsetPx, navBarBottomInsetPx, imeBottomInsetPx)
+        contactXRayView.applySystemInsets(topInsetPx, navBarBottomInsetPx)
+        val composeEffectiveBottom = max(navBarBottomInsetPx, imeBottomInsetPx)
+        folderPickerView.applySystemInsets(topInsetPx, composeEffectiveBottom)
+        attachmentBrowserView.applySystemInsets(topInsetPx, composeEffectiveBottom)
+        richComposeView.applySystemInsets(topInsetPx, composeEffectiveBottom)
+        mailAccountSetupView.applySystemInsets(topInsetPx, composeEffectiveBottom)
 
         syncBottomBarState()
     }
@@ -1733,6 +2054,10 @@ class HubPageView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(hideUndoRunnable)
+        mainHandler.removeCallbacks(postReturnTimeoutRunnable)
+        mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
+        dismissActiveHubDialog()
+        adapter?.clearPostReturnActions(animate = false)
         uiScope.cancel()
         super.onDetachedFromWindow()
     }
@@ -1768,6 +2093,10 @@ class HubPageView @JvmOverloads constructor(
             instantReplyOverlay.close()
             return true
         }
+        if (smsConversationView.isShowing) {
+            smsConversationView.close()
+            return true
+        }
         if (itemDetailView.isShowing) {
             itemDetailView.close()
             return true
@@ -1798,6 +2127,7 @@ class HubPageView @JvmOverloads constructor(
             return true
         }
         if (latestState.activeFilter != HubFilter.All) {
+            dismissPostReturnRowActions(animate = false)
             callbacks?.onFilterChanged(HubFilter.All)
             return true
         }
@@ -1902,7 +2232,19 @@ class HubPageView @JvmOverloads constructor(
                 callbacks?.onCallNumber(item.contactAddress)
             }
             HubContextActionStripView.ContextAction.SendSms -> {
-                callbacks?.onSendSms(item.contactAddress)
+                val addr = item.contactAddress?.trim().orEmpty()
+                if (addr.isNotEmpty() &&
+                    item.userId == Process.myUserHandle().identifier &&
+                    addr.any { it.isDigit() }
+                ) {
+                    openDirectSmsConversation(
+                        rawAddress = addr,
+                        displayName = item.title,
+                        focusInputOnOpen = true,
+                    )
+                } else {
+                    callbacks?.onSendSms(item.contactAddress)
+                }
             }
             HubContextActionStripView.ContextAction.AddContact -> {
                 callbacks?.onContactAction(item, viewExisting = false)
@@ -1963,6 +2305,7 @@ class HubPageView @JvmOverloads constructor(
     }
 
     private fun enterMultiSelectMode(preselectedItem: HubItem?) {
+        dismissPostReturnRowActions(animate = false)
         closeTransientPopupsExcept(keepDrawer = false)
         multiSelectMode = true
         selectedIds.clear()
@@ -1998,6 +2341,7 @@ class HubPageView @JvmOverloads constructor(
     }
 
     private fun openSearchBar() {
+        dismissPostReturnRowActions(animate = false)
         closeTransientPopupsExcept(keepDrawer = false)
         if (!isSearchOpen) {
             isSearchOpen = true
@@ -2074,17 +2418,46 @@ class HubPageView @JvmOverloads constructor(
         )
     }
 
+    private fun isAnySecondarySheetShowing(): Boolean {
+        return smsConversationView.isShowing ||
+            itemDetailView.isShowing ||
+            mailAccountSetupView.isShowing ||
+            richComposeView.isShowing ||
+            attachmentBrowserView.isShowing ||
+            folderPickerView.isShowing ||
+            contactXRayView.isShowing
+    }
+
     private fun syncBottomBarState() {
-        val compact = imeBottomInsetPx > 0 || instantReplyOverlay.isShowing || isSearchOpen
+        val secondarySheetOpen = isAnySecondarySheetShowing()
+        val mainTimelineSearchImeOpen = !secondarySheetOpen &&
+            isSearchOpen &&
+            searchInput.hasFocus() &&
+            imeBottomInsetPx > navBarBottomInsetPx
+        val mainTimelineReplyOpen = !secondarySheetOpen && instantReplyOverlay.isShowing
+        val mainTimelineReplyImeOpen = mainTimelineReplyOpen && imeBottomInsetPx > navBarBottomInsetPx
+        val compact = !secondarySheetOpen && (mainTimelineReplyOpen || mainTimelineSearchImeOpen)
+
+        bottomActionBar.applyBottomInset(navBarBottomInsetPx)
         bottomActionBar.setMultiSelectMode(multiSelectMode, selectedIds.size)
         bottomActionBar.setCompactMode(compact)
+        if ((mainTimelineSearchImeOpen || mainTimelineReplyImeOpen) && !multiSelectMode) {
+            bottomActionBar.translationY =
+                -(imeBottomInsetPx - navBarBottomInsetPx).coerceAtLeast(0).toFloat()
+        } else {
+            bottomActionBar.resetRestingPosition()
+        }
         syncMultiSelectBatchBarState()
 
-        val effectiveBottom = max(bottomInsetPx, imeBottomInsetPx)
-        val listBottomPad = if (compact && !multiSelectMode) {
-            effectiveBottom + dp(50f)
+        val timelineBottomInset = if (mainTimelineSearchImeOpen || mainTimelineReplyOpen) {
+            max(navBarBottomInsetPx, imeBottomInsetPx)
         } else {
-            bottomActionBar.barStripHeightPx + effectiveBottom + dp(18f)
+            navBarBottomInsetPx
+        }
+        val listBottomPad = if (compact && !multiSelectMode) {
+            timelineBottomInset + dp(50f)
+        } else {
+            bottomActionBar.barStripHeightPx + navBarBottomInsetPx + dp(18f)
         }
         recyclerView.setPadding(0, 0, 0, listBottomPad)
         emptyStateView.setPadding(dp(32f), dp(32f), dp(32f), listBottomPad)
@@ -2092,12 +2465,22 @@ class HubPageView @JvmOverloads constructor(
     }
 
     private fun updateUndoBarBottomMargin() {
-        val effectiveBottom = max(bottomInsetPx, imeBottomInsetPx)
-        val compact = imeBottomInsetPx > 0 || instantReplyOverlay.isShowing || isSearchOpen
+        val secondarySheetOpen = isAnySecondarySheetShowing()
+        val mainTimelineSearchImeOpen = !secondarySheetOpen &&
+            isSearchOpen &&
+            searchInput.hasFocus() &&
+            imeBottomInsetPx > navBarBottomInsetPx
+        val mainTimelineReplyOpen = !secondarySheetOpen && instantReplyOverlay.isShowing
+        val compact = !secondarySheetOpen && (mainTimelineReplyOpen || mainTimelineSearchImeOpen)
+        val effectiveBottom = if (mainTimelineSearchImeOpen || mainTimelineReplyOpen) {
+            max(navBarBottomInsetPx, imeBottomInsetPx)
+        } else {
+            navBarBottomInsetPx
+        }
         val barTopClearance = when {
-            multiSelectMode -> bottomActionBar.barStripHeightPx + effectiveBottom + dp(8f)
+            multiSelectMode -> bottomActionBar.barStripHeightPx + navBarBottomInsetPx + dp(8f)
             compact -> effectiveBottom + dp(48f)
-            else -> bottomActionBar.barStripHeightPx + bottomActionBar.topOverhangPx + effectiveBottom + dp(6f)
+            else -> bottomActionBar.barStripHeightPx + bottomActionBar.topOverhangPx + navBarBottomInsetPx + dp(6f)
         }
         (undoBar.layoutParams as? LayoutParams)?.let { lp ->
             if (lp.bottomMargin != barTopClearance) {
@@ -2194,8 +2577,11 @@ class HubPageView @JvmOverloads constructor(
     }
 
     private fun navigateDetailRelative(delta: Int) {
-        val active = itemDetailView.activeDetailItem ?: return
-        val loader = iconLoader ?: return
+        val active = if (smsConversationView.isShowing) {
+            smsConversationView.activeConversationItem
+        } else {
+            itemDetailView.activeDetailItem
+        } ?: return
         val items = latestState.items
         val idx = items.indexOfFirst { it.id == active.id }
         if (idx < 0) return
@@ -2205,10 +2591,9 @@ class HubPageView @JvmOverloads constructor(
         if (!nextItem.isRead) {
             callbacks?.onMarkItemsRead(listOf(nextItem), true)
         }
-        itemDetailView.showItem(
+        openItemDetail(
             nextItem.copy(isRead = true, isUnseen = false),
             callbacks?.canLaunchPackageExternally(nextItem) == true,
-            loader,
         )
     }
 
@@ -2231,6 +2616,13 @@ class HubPageView @JvmOverloads constructor(
             notifyBackTargetStateChanged()
             return
         }
+        if (isSmsConversationItem(item)) {
+            if (!smsConversationView.isShowing || smsConversationView.activeConversationItem?.id != item.id) {
+                openItemDetail(item, callbacks?.canLaunchPackageExternally(item) == true)
+            }
+            smsConversationView.focusReplyInput(showSoftInput = true)
+            return
+        }
         if (item.canInlineReply && !replyAll) {
             if (closeDetailIfInstantOverlay && itemDetailView.isShowing) {
                 itemDetailView.close()
@@ -2245,12 +2637,21 @@ class HubPageView @JvmOverloads constructor(
             openInstantReply(item)
             return
         }
-        if (item.source == HubSource.SMS ||
-            item.source == HubSource.MMS ||
-            !item.contactAddress.isNullOrBlank()
-        ) {
-            richComposeView.openFromHubItem(item, HubRichComposeView.ComposeMode.REPLY)
-            notifyBackTargetStateChanged()
+        if (!item.contactAddress.isNullOrBlank()) {
+            val addr = item.contactAddress.trim()
+            if (!addr.contains('@') &&
+                item.userId == Process.myUserHandle().identifier &&
+                addr.any { it.isDigit() }
+            ) {
+                openDirectSmsConversation(
+                    rawAddress = addr,
+                    displayName = item.title,
+                    focusInputOnOpen = true,
+                )
+            } else if (addr.contains('@')) {
+                richComposeView.openFromHubItem(item, HubRichComposeView.ComposeMode.REPLY)
+                notifyBackTargetStateChanged()
+            }
         }
     }
 
@@ -2322,26 +2723,80 @@ class HubPageView @JvmOverloads constructor(
         }
     }
 
+    private fun dismissActiveHubDialog() {
+        activeHubDialog?.takeIf { it.isShowing }?.dismiss()
+        activeHubDialog = null
+    }
+
+    private fun showTrackedHubDialog(builder: AlertDialog.Builder) {
+        dismissActiveHubDialog()
+        val dialog = builder.create()
+        dialog.setOnDismissListener {
+            if (activeHubDialog === dialog) {
+                activeHubDialog = null
+            }
+        }
+        activeHubDialog = dialog
+        dialog.show()
+    }
+
+    private fun showCleanAppPackageRecordsDialog(
+        packageName: String,
+        userId: Int,
+        appName: String,
+    ) {
+        val displayApp = appName.ifBlank { packageName }
+        val options = arrayOf(
+            context.getString(R.string.hub_drawer_clean_app_records),
+        )
+        showTrackedHubDialog(
+            AlertDialog.Builder(context)
+                .setTitle(displayApp)
+                .setItems(options) { _, which ->
+                    if (which == 0) {
+                        showTrackedHubDialog(
+                            AlertDialog.Builder(context)
+                                .setTitle(displayApp)
+                                .setMessage(
+                                    context.getString(R.string.hub_drawer_clean_app_confirm, displayApp),
+                                )
+                                .setPositiveButton(R.string.hub_uninstall_prompt_clean) { _, _ ->
+                                    filterDrawer.close()
+                                    callbacks?.onDeleteItemsByPackage(packageName, userId, displayApp)
+                                }
+                                .setNegativeButton(R.string.action_cancel, null),
+                        )
+                    }
+                }
+                .setNegativeButton(R.string.action_cancel, null),
+        )
+    }
+
     private fun showStickyDateHeaderActionsDialog(cutoffTimestampMs: Long, label: String) {
         if (cutoffTimestampMs <= 0L) return
         val options = arrayOf(
             context.getString(R.string.hub_menu_mark_prior_read),
             context.getString(R.string.hub_menu_delete_prior),
         )
-        AlertDialog.Builder(context)
-            .setTitle(label)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> callbacks?.onMarkPriorRead(cutoffTimestampMs)
-                    1 -> {
-                        callbacks?.onDeletePrior(cutoffTimestampMs)
-                        showUndoDeleteBar()
-                        Toast.makeText(context, R.string.hub_toast_prior_deleted, Toast.LENGTH_SHORT).show()
+        showTrackedHubDialog(
+            AlertDialog.Builder(context)
+                .setTitle(label)
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> callbacks?.onMarkPriorRead(cutoffTimestampMs)
+                        1 -> {
+                            callbacks?.onDeletePrior(cutoffTimestampMs)
+                            showUndoDeleteBar()
+                            Toast.makeText(
+                                context,
+                                R.string.hub_toast_prior_deleted,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     }
                 }
-            }
-            .setNegativeButton(R.string.action_cancel, null)
-            .show()
+                .setNegativeButton(R.string.action_cancel, null),
+        )
     }
 
     private fun showInlineCalendarRsvpPopup(item: HubItem) {
@@ -2360,21 +2815,26 @@ class HubPageView @JvmOverloads constructor(
             "? " + context.getString(R.string.hub_calendar_rsvp_tentative),
             "✕ " + context.getString(R.string.hub_calendar_rsvp_decline),
         )
-        AlertDialog.Builder(context)
-            .setTitle(matchedEvent.title.ifBlank { item.title })
-            .setItems(options) { _, which ->
-                val status = when (which) {
-                    0 -> CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED
-                    1 -> CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE
-                    else -> CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED
-                }
-                val updated = callbacks?.onCalendarRsvp(matchedEvent.eventId, status) == true
-                callbacks?.onMarkItemsRead(listOf(item), true)
-                if (updated) {
-                    Toast.makeText(context, R.string.hub_toast_rsvp_updated, Toast.LENGTH_SHORT).show()
-                }
-            }
-            .show()
+        showTrackedHubDialog(
+            AlertDialog.Builder(context)
+                .setTitle(matchedEvent.title.ifBlank { item.title })
+                .setItems(options) { _, which ->
+                    val status = when (which) {
+                        0 -> CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED
+                        1 -> CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE
+                        else -> CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED
+                    }
+                    val updated = callbacks?.onCalendarRsvp(matchedEvent.eventId, status) == true
+                    callbacks?.onMarkItemsRead(listOf(item), true)
+                    if (updated) {
+                        Toast.makeText(
+                            context,
+                            R.string.hub_toast_rsvp_updated,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+        )
     }
 
     private fun triggerRemoteServerSearch() {
@@ -3129,6 +3589,8 @@ class HubPageView @JvmOverloads constructor(
 
     companion object {
         private const val UNDO_BAR_DURATION_MS = 4500L
+        private const val POST_RETURN_ACTIONS_DURATION_MS = 3000L
+        private const val EXTERNAL_OPEN_PAUSE_TIMEOUT_MS = 2500L
         private const val COLOR_UNDO_BAR_BG = 0xFF262626.toInt()
         private const val COLOR_UNDO_BAR_BORDER = 0xFF3A3A3A.toInt()
         private const val COLOR_UNDO_BAR_DIVIDER = 0xFF444444.toInt()

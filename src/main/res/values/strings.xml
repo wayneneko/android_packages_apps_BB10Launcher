@@ -70,6 +70,14 @@
     <string name="hub_sms_input_hint">Send SMS directly…</string>
     <string name="hub_sms_sent_toast">SMS sent</string>
     <string name="hub_sms_failed_toast">Failed to send SMS</string>
+    <string name="hub_sms_no_recipient_toast">No valid phone number to reply to</string>
+    <string name="hub_uninstall_prompt_title">Clean up uninstalled app history</string>
+    <string name="hub_uninstall_prompt_message">“%1$s” has been uninstalled. Also clean up %2$d remaining history items in BlackBerry Hub?</string>
+    <string name="hub_uninstall_prompt_clean">Clean Up</string>
+    <string name="hub_uninstall_prompt_keep">Keep</string>
+    <string name="hub_uninstall_clean_done_toast">Cleaned up “%1$s” history in Hub</string>
+    <string name="hub_drawer_clean_app_records">Clear this app\'s history in Hub</string>
+    <string name="hub_drawer_clean_app_confirm">Clear all BlackBerry Hub history for “%1$s”?</string>
     <string name="hub_detail_smime_verified">S/MIME Signed (Unverified)</string>
     <string name="hub_detail_openpgp_armored">OpenPGP Message</string>
     <string name="hub_detail_decrypt_openkeychain">OpenKeychain</string>

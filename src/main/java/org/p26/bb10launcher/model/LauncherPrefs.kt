@@ -252,6 +252,47 @@ class LauncherPrefs(context: Context) {
         hubMutedPackages = hubMutedPackages - packageName
     }
 
+    /**
+     * Profile-qualified package keys (`"packageName#userId"`) of uninstalled apps whose legacy Hub
+     * items the user explicitly chose to keep (`保留`).
+     */
+    var keptUninstalledHubPackages: Set<String>
+        @Synchronized get() = getPrefsOrNull()
+            ?.getStringSet(KEY_HUB_KEPT_UNINSTALLED_PACKAGES, emptySet())
+            ?.toSet()
+            ?: emptySet()
+        @Synchronized set(value) {
+            getPrefsOrNull()?.edit()?.putStringSet(KEY_HUB_KEPT_UNINSTALLED_PACKAGES, value.toSet())?.apply()
+        }
+
+    @Synchronized
+    fun addKeptUninstalledHubPackage(packageName: String, userId: Int) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        keptUninstalledHubPackages = keptUninstalledHubPackages + makeHubPackageUserKey(clean, userId)
+    }
+
+    @Synchronized
+    fun addKeptUninstalledHubPackage(packageUserKey: String) {
+        val clean = packageUserKey.trim()
+        if (clean.isEmpty()) return
+        keptUninstalledHubPackages = keptUninstalledHubPackages + clean
+    }
+
+    @Synchronized
+    fun removeKeptUninstalledHubPackage(packageName: String, userId: Int) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        keptUninstalledHubPackages = keptUninstalledHubPackages - makeHubPackageUserKey(clean, userId)
+    }
+
+    @Synchronized
+    fun removeKeptUninstalledHubPackage(packageUserKey: String) {
+        val clean = packageUserKey.trim()
+        if (clean.isEmpty()) return
+        keptUninstalledHubPackages = keptUninstalledHubPackages - clean
+    }
+
     /** BB10 Hub Display & Actions: collapse multi-message conversations into a single row with count pill. */
     var hubConversationView: Boolean
         get() = getPrefsOrNull()?.getBoolean(KEY_HUB_CONVERSATION_VIEW, true) ?: true
@@ -356,6 +397,7 @@ class LauncherPrefs(context: Context) {
         const val KEY_HUB_INCLUDE_CALLS = "hub_include_calls"
         const val KEY_HUB_INCLUDE_CALENDAR = "hub_include_calendar"
         const val KEY_HUB_MUTED_PACKAGES = "hub_muted_packages"
+        const val KEY_HUB_KEPT_UNINSTALLED_PACKAGES = "hub_kept_uninstalled_packages"
         const val KEY_HUB_CONVERSATION_VIEW = "hub_conversation_view"
         const val KEY_HUB_PREVIEW_LINES = "hub_preview_lines"
         const val KEY_HUB_SENDER_FIRST = "hub_sender_first"
@@ -380,5 +422,7 @@ class LauncherPrefs(context: Context) {
         )
 
         fun makeTaskLockKey(packageName: String, userId: Int): String = "$packageName#$userId"
+
+        fun makeHubPackageUserKey(packageName: String, userId: Int): String = "${packageName.trim()}#$userId"
     }
 }

@@ -19,6 +19,7 @@ import android.provider.ContactsContract
 import android.provider.Telephony
 import android.provider.VoicemailContract
 import android.telecom.TelecomManager
+import android.telephony.PhoneNumberUtils
 import android.telephony.SmsManager
 import android.util.Log
 import android.util.LruCache
@@ -45,6 +46,16 @@ class HubProviderSync(private val context: Context) {
         val displayName: String,
         val photoUri: String? = null,
         val lookupKey: String? = null,
+    )
+
+    data class DirectSmsMmsRow(
+        val rowId: Long,
+        val isMms: Boolean,
+        val threadId: Long,
+        val address: String,
+        val body: String,
+        val timestampMs: Long,
+        val isIncoming: Boolean,
     )
 
     private val phoneContactCache = object : LruCache<String, ResolvedContactInfo>(256) {}
@@ -113,11 +124,14 @@ class HubProviderSync(private val context: Context) {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 projection,
-                "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.TYPE} IN (?, ?)",
+                "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.TYPE} IN (?, ?, ?, ?, ?)",
                 arrayOf(
                     cutoffMs.toString(),
                     Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
                     Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_OUTBOX.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_QUEUED.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_FAILED.toString(),
                 ),
                 "${Telephony.Sms.DATE} DESC",
             )?.use { cursor ->
@@ -125,7 +139,10 @@ class HubProviderSync(private val context: Context) {
                 while (cursor.moveToNext() && count < MAX_SMS_ROWS) {
                     val rowId = cursor.getLong(0)
                     val threadId = cursor.getLong(1)
-                    val address = cursor.getString(2).orEmpty().trim()
+                    val rawAddress = HubDeduplicator.stripBidiMarks(cursor.getString(2))
+                    val address = rawAddress.ifEmpty {
+                        if (threadId > 0L) resolveAddressForThreadId(threadId) else ""
+                    }
                     val body = cursor.getString(3).orEmpty().trim()
                     val dateMs = cursor.getLong(4)
                     val isReadFlag = cursor.getInt(5) != 0
@@ -188,11 +205,12 @@ class HubProviderSync(private val context: Context) {
             context.contentResolver.query(
                 Telephony.Mms.CONTENT_URI,
                 projection,
-                "${Telephony.Mms.DATE} >= ? AND ${Telephony.Mms.MESSAGE_BOX} IN (?, ?)",
+                "${Telephony.Mms.DATE} >= ? AND ${Telephony.Mms.MESSAGE_BOX} IN (?, ?, ?)",
                 arrayOf(
                     cutoffSec.toString(),
                     Telephony.Mms.MESSAGE_BOX_INBOX.toString(),
                     Telephony.Mms.MESSAGE_BOX_SENT.toString(),
+                    Telephony.Mms.MESSAGE_BOX_OUTBOX.toString(),
                 ),
                 "${Telephony.Mms.DATE} DESC",
             )?.use { cursor ->
@@ -202,12 +220,12 @@ class HubProviderSync(private val context: Context) {
                     val threadId = cursor.getLong(1)
                     val rawSubject = cursor.getString(2).orEmpty().trim()
                     val subjectCharset = cursor.getInt(3)
-                    val dateMs = cursor.getLong(4) * 1000L
+                    val dateMs = normalizeMmsTimestampMs(cursor.getLong(4))
                     val isReadFlag = cursor.getInt(5) != 0
                     val msgBox = cursor.getInt(6)
 
                     val isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX
-                    val address = queryMmsAddress(rowId, isIncoming)
+                    val address = queryMmsAddress(rowId, threadId, isIncoming)
                     val contact = resolvePhoneContact(address)
                     val displayName = contact?.displayName?.takeIf { it.isNotEmpty() }
                         ?: address.ifEmpty { context.getString(R.string.hub_unknown_sender) }
@@ -257,42 +275,522 @@ class HubProviderSync(private val context: Context) {
     }
 
     /**
+     * Resolves `thread_id`, `address`, and decoded `body` directly from `Telephony.Sms` or
+     * `Telephony.Mms` by `_id` when [itemId] starts with `"sms:"` or `"mms:"`.
+     */
+    fun querySmsOrMmsRowById(itemId: String): DirectSmsMmsRow? {
+        if (!hasPermission(Manifest.permission.READ_SMS)) return null
+
+        HubDatabaseHelper.parseSmsRowId(itemId)?.let { smsId ->
+            try {
+                context.contentResolver.query(
+                    ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId),
+                    arrayOf(
+                        Telephony.Sms._ID,
+                        Telephony.Sms.THREAD_ID,
+                        Telephony.Sms.ADDRESS,
+                        Telephony.Sms.BODY,
+                        Telephony.Sms.DATE,
+                        Telephony.Sms.TYPE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val rowId = cursor.getLong(0)
+                        val tid = cursor.getLong(1)
+                        val rawAddr = HubDeduplicator.stripBidiMarks(cursor.getString(2))
+                        val addr = rawAddr.ifEmpty {
+                            if (tid > 0L) resolveAddressForThreadId(tid) else ""
+                        }
+                        val body = cursor.getString(3).orEmpty().trim()
+                        val dateMs = cursor.getLong(4)
+                        val type = cursor.getInt(5)
+                        return DirectSmsMmsRow(
+                            rowId = rowId,
+                            isMms = false,
+                            threadId = tid,
+                            address = addr,
+                            body = body,
+                            timestampMs = dateMs,
+                            isIncoming = type == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Direct Telephony.Sms row lookup failed for $itemId", e)
+            }
+            return null
+        }
+
+        HubDatabaseHelper.parseMmsRowId(itemId)?.let { mmsId ->
+            try {
+                context.contentResolver.query(
+                    ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, mmsId),
+                    arrayOf(
+                        Telephony.Mms._ID,
+                        Telephony.Mms.THREAD_ID,
+                        Telephony.Mms.SUBJECT,
+                        Telephony.Mms.SUBJECT_CHARSET,
+                        Telephony.Mms.DATE,
+                        Telephony.Mms.MESSAGE_BOX,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val rowId = cursor.getLong(0)
+                        val tid = cursor.getLong(1)
+                        val subj = decodeMmsSubject(cursor.getString(2).orEmpty().trim(), cursor.getInt(3))
+                        val dateMs = normalizeMmsTimestampMs(cursor.getLong(4))
+                        val msgBox = cursor.getInt(5)
+                        val isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX
+                        val addr = queryMmsAddress(rowId, tid, isIncoming)
+                        val (textPart, _) = queryMmsTextAndMediaFlag(rowId)
+                        val body = textPart.ifEmpty { subj }
+                            .ifEmpty { context.getString(R.string.hub_mms_attachment) }
+                        return DirectSmsMmsRow(
+                            rowId = rowId,
+                            isMms = true,
+                            threadId = tid,
+                            address = addr,
+                            body = body,
+                            timestampMs = dateMs,
+                            isIncoming = isIncoming,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Direct Telephony.Mms row lookup failed for $itemId", e)
+            }
+            return null
+        }
+
+        return null
+    }
+
+    /**
      * Loads chronological SMS/MMS bubble history for inline conversation rendering inside
      * `HubItemDetailView` (sorted oldest first -> newest last).
      */
+    @JvmOverloads
     fun querySmsThreadHistory(
         threadId: Long,
         address: String?,
+        fallbackItem: HubItem? = null,
         maxMessages: Int = MAX_THREAD_BUBBLES,
     ): List<SmsThreadBubble> {
         if (!hasPermission(Manifest.permission.READ_SMS)) return emptyList()
-        val normalizedTarget = HubDeduplicator.normalizePhoneDigits(address)
-        if (threadId <= 0L && normalizedTarget.isEmpty() && address.isNullOrBlank()) {
+
+        var effectiveThreadId = threadId
+        var effectiveAddress = HubDeduplicator.stripBidiMarks(address)
+        val directRows = ArrayList<DirectSmsMmsRow>(2)
+
+        // 1. If item id starts with "sms:" or "mms:" and threadId <= 0 (or address missing),
+        //    resolve thread_id, address, and body directly from Telephony.Sms / Telephony.Mms by _id!
+        if (fallbackItem != null) {
+            val candidateIds = buildList {
+                add(fallbackItem.id)
+                for (gid in fallbackItem.groupedItemIds) {
+                    if (gid != fallbackItem.id) add(gid)
+                }
+            }
+            for (cid in candidateIds) {
+                if (!cid.startsWith("sms:") && !cid.startsWith("mms:")) continue
+                if (effectiveThreadId > 0L && effectiveAddress.isNotEmpty() && directRows.isNotEmpty()) {
+                    break
+                }
+                val direct = querySmsOrMmsRowById(cid) ?: continue
+                directRows.add(direct)
+                if (effectiveThreadId <= 0L && direct.threadId > 0L) {
+                    effectiveThreadId = direct.threadId
+                }
+                if (effectiveAddress.isEmpty() && direct.address.isNotEmpty()) {
+                    effectiveAddress = direct.address
+                }
+            }
+            if (effectiveAddress.isEmpty()) {
+                effectiveAddress = HubDeduplicator.stripBidiMarks(fallbackItem.contactAddress)
+            }
+        }
+
+        // 2. Collect candidate phone/shortcode addresses & resolve matching thread_ids when threadId <= 0
+        val candidateAddresses = collectCandidateSmsAddresses(effectiveAddress, fallbackItem)
+        val targetThreadIds = LinkedHashSet<Long>()
+        if (effectiveThreadId > 0L) {
+            targetThreadIds.add(effectiveThreadId)
+        }
+        if (targetThreadIds.isEmpty() && candidateAddresses.isNotEmpty()) {
+            targetThreadIds.addAll(resolveSmsThreadIdsForAddresses(candidateAddresses))
+        }
+
+        if (targetThreadIds.isEmpty() && candidateAddresses.isEmpty() && directRows.isEmpty()) {
             return emptyList()
         }
 
-        val bubbles = ArrayList<SmsThreadBubble>(maxMessages)
+        val bubblesById = LinkedHashMap<Long, SmsThreadBubble>(maxMessages)
 
-        // 1. SMS messages in thread (or matching normalized phone address)
-        try {
-            val selection: String
-            val selectionArgs: Array<String>
-            if (threadId > 0L) {
-                selection = "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.TYPE} IN (?, ?, ?, ?)"
-                selectionArgs = arrayOf(
-                    threadId.toString(),
+        // 3. Query BOTH Telephony.Sms.CONTENT_URI AND Telephony.Mms.CONTENT_URI for resolved thread_id(s)
+        if (targetThreadIds.isNotEmpty()) {
+            val threadPlaceholders = targetThreadIds.joinToString(",") { "?" }
+            val threadArgs = targetThreadIds.map { it.toString() }
+
+            // 3a. SMS messages in thread(s)
+            try {
+                val smsArgs = (threadArgs + listOf(
                     Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
                     Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
                     Telephony.Sms.MESSAGE_TYPE_OUTBOX.toString(),
                     Telephony.Sms.MESSAGE_TYPE_QUEUED.toString(),
-                )
-            } else {
-                selection = "${Telephony.Sms.TYPE} IN (?, ?)"
-                selectionArgs = arrayOf(
-                    Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
-                    Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_FAILED.toString(),
+                )).toTypedArray()
+
+                context.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    arrayOf(
+                        Telephony.Sms._ID,
+                        Telephony.Sms.BODY,
+                        Telephony.Sms.DATE,
+                        Telephony.Sms.TYPE,
+                    ),
+                    "${Telephony.Sms.THREAD_ID} IN ($threadPlaceholders) AND ${Telephony.Sms.TYPE} IN (?, ?, ?, ?, ?)",
+                    smsArgs,
+                    "${Telephony.Sms.DATE} DESC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext() && bubblesById.size < maxMessages) {
+                        val rowId = cursor.getLong(0)
+                        val body = cursor.getString(1).orEmpty().trim()
+                            .ifEmpty { context.getString(R.string.hub_empty_message) }
+                        val dateMs = cursor.getLong(2)
+                        val type = cursor.getInt(3)
+                        bubblesById[rowId] = SmsThreadBubble(
+                            id = rowId,
+                            body = body,
+                            timestampMs = dateMs,
+                            isIncoming = type == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed querying SMS thread history (threads=$targetThreadIds)", e)
+            }
+
+            // 3b. MMS messages in same thread(s)
+            try {
+                val mmsLimit = minOf(maxMessages, 35)
+                val mmsArgs = (threadArgs + listOf(
+                    Telephony.Mms.MESSAGE_BOX_INBOX.toString(),
+                    Telephony.Mms.MESSAGE_BOX_SENT.toString(),
+                    Telephony.Mms.MESSAGE_BOX_OUTBOX.toString(),
+                )).toTypedArray()
+
+                context.contentResolver.query(
+                    Telephony.Mms.CONTENT_URI,
+                    arrayOf(
+                        Telephony.Mms._ID,
+                        Telephony.Mms.SUBJECT,
+                        Telephony.Mms.SUBJECT_CHARSET,
+                        Telephony.Mms.DATE,
+                        Telephony.Mms.MESSAGE_BOX,
+                    ),
+                    "${Telephony.Mms.THREAD_ID} IN ($threadPlaceholders) AND ${Telephony.Mms.MESSAGE_BOX} IN (?, ?, ?)",
+                    mmsArgs,
+                    "${Telephony.Mms.DATE} DESC",
+                )?.use { cursor ->
+                    var count = 0
+                    while (cursor.moveToNext() && count < mmsLimit) {
+                        count++
+                        val mmsId = cursor.getLong(0)
+                        val subj = decodeMmsSubject(cursor.getString(1).orEmpty().trim(), cursor.getInt(2))
+                        val dateMs = normalizeMmsTimestampMs(cursor.getLong(3))
+                        val msgBox = cursor.getInt(4)
+                        val (textPart, _) = queryMmsTextAndMediaFlag(mmsId)
+                        val body = textPart.ifEmpty { subj }
+                            .ifEmpty { context.getString(R.string.hub_mms_attachment) }
+                        bubblesById[-mmsId] = SmsThreadBubble(
+                            id = -mmsId,
+                            body = body,
+                            timestampMs = dateMs,
+                            isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX,
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Failed merging MMS into thread history", e)
+            }
+        }
+
+        // 4. Address-matched fallback query when threadId lookup yielded no provider rows
+        //    (e.g., getOrCreateThreadId allocated an empty thread or provider rows had thread_id <= 0)
+        if (bubblesById.isEmpty() && candidateAddresses.isNotEmpty()) {
+            querySmsAndMmsByAddressMatch(candidateAddresses, maxMessages, bubblesById)
+        }
+
+        // 5. Guarantee any directly resolved _id rows are present in the returned thread bubbles
+        for (direct in directRows) {
+            val bubbleKey = if (direct.isMms) -direct.rowId else direct.rowId
+            if (!bubblesById.containsKey(bubbleKey)) {
+                bubblesById[bubbleKey] = SmsThreadBubble(
+                    id = bubbleKey,
+                    body = direct.body.ifBlank { context.getString(R.string.hub_empty_message) },
+                    timestampMs = direct.timestampMs,
+                    isIncoming = direct.isIncoming,
                 )
             }
+        }
+
+        if (bubblesById.isEmpty()) return emptyList()
+
+        return bubblesById.values
+            .sortedByDescending { it.timestampMs }
+            .take(maxMessages)
+            .asReversed()
+    }
+
+    /**
+     * Resolves canonical `(threadId, rawAddress, displayName, contactPhotoUri)` for Hub's built-in
+     * SMS conversation page (`HubSmsConversationView`), handling `sms:<id>`/`mms:<id>` row lookup,
+     * contact display-name reverse lookup, and phone-to-contact enrichment without ever overwriting
+     * [SmsConversationHeaderInfo.rawAddress] with a display name.
+     */
+    fun resolveSmsConversationInfo(
+        threadId: Long,
+        address: String?,
+        fallbackItem: HubItem? = null,
+    ): SmsConversationHeaderInfo {
+        var effectiveThreadId = threadId
+        var effectiveAddress = HubDeduplicator.stripBidiMarks(address)
+            .takeIf { HubDeduplicator.isRawAddressNotDisplayName(it) || it.any { ch -> ch.isDigit() } }
+            .orEmpty()
+
+        if (fallbackItem != null) {
+            val candidateIds = buildList {
+                add(fallbackItem.id)
+                for (gid in fallbackItem.groupedItemIds) {
+                    if (gid != fallbackItem.id) add(gid)
+                }
+            }
+            for (cid in candidateIds) {
+                if (!cid.startsWith("sms:") && !cid.startsWith("mms:")) continue
+                if (effectiveThreadId > 0L && effectiveAddress.isNotEmpty()) break
+                val direct = querySmsOrMmsRowById(cid) ?: continue
+                if (effectiveThreadId <= 0L && direct.threadId > 0L) {
+                    effectiveThreadId = direct.threadId
+                }
+                if (effectiveAddress.isEmpty() && direct.address.isNotEmpty()) {
+                    effectiveAddress = direct.address
+                }
+            }
+            if (effectiveAddress.isEmpty()) {
+                val itemAddr = HubDeduplicator.stripBidiMarks(fallbackItem.contactAddress)
+                if (itemAddr.isNotEmpty() &&
+                    (HubDeduplicator.isRawAddressNotDisplayName(itemAddr) || itemAddr.any { it.isDigit() })
+                ) {
+                    effectiveAddress = itemAddr
+                } else {
+                    HubDeduplicator.extractStrictPhoneOrShortcodeAddress(fallbackItem.subText)?.let {
+                        effectiveAddress = it
+                    }
+                    if (effectiveAddress.isEmpty()) {
+                        HubDeduplicator.extractStrictPhoneOrShortcodeAddress(fallbackItem.title)?.let {
+                            effectiveAddress = it
+                        }
+                    }
+                }
+            }
+        }
+
+        if (effectiveAddress.isEmpty() && effectiveThreadId > 0L && hasPermission(Manifest.permission.READ_SMS)) {
+            effectiveAddress = resolveAddressForThreadId(effectiveThreadId)
+        }
+
+        val candidates = collectCandidateSmsAddresses(
+            rawAddress = effectiveAddress.ifEmpty { HubDeduplicator.stripBidiMarks(address) },
+            fallbackItem = fallbackItem,
+        )
+        if (effectiveAddress.isEmpty()) {
+            effectiveAddress = candidates.firstOrNull { it.any { ch -> ch.isDigit() } }
+                ?: candidates.firstOrNull().orEmpty()
+        }
+        if (effectiveThreadId <= 0L && candidates.isNotEmpty() && hasPermission(Manifest.permission.READ_SMS)) {
+            effectiveThreadId = resolveSmsThreadIdsForAddresses(candidates).firstOrNull() ?: -1L
+        }
+
+        val contact = if (effectiveAddress.isNotEmpty()) resolvePhoneContact(effectiveAddress) else null
+        val fallbackTitle = fallbackItem?.title?.let(HubDeduplicator::stripBidiMarks)
+            ?.takeIf { it.isNotEmpty() && it != fallbackItem.appName }
+        val displayName = contact?.displayName?.takeIf { it.isNotEmpty() }
+            ?: fallbackTitle?.takeIf { it != effectiveAddress }
+            ?: effectiveAddress.ifEmpty { context.getString(R.string.hub_unknown_sender) }
+
+        return SmsConversationHeaderInfo(
+            threadId = effectiveThreadId,
+            rawAddress = effectiveAddress,
+            displayName = displayName,
+            contactPhotoUri = contact?.photoUri ?: fallbackItem?.contactPhotoUri,
+        )
+    }
+
+    private fun collectCandidateSmsAddresses(
+        rawAddress: String,
+        fallbackItem: HubItem?,
+    ): LinkedHashSet<String> {
+        val candidates = LinkedHashSet<String>()
+
+        fun addOrResolveAddress(raw: String?) {
+            val cleaned = HubDeduplicator.stripBidiMarks(raw)
+            if (cleaned.isEmpty()) return
+            if (cleaned.any { it.isDigit() }) {
+                candidates.add(cleaned)
+                HubDeduplicator.extractStrictPhoneOrShortcodeAddress(cleaned)?.let { candidates.add(it) }
+                return
+            }
+            // Alphanumeric shortcode without whitespace vs human contact display name
+            val looksAlphanumericSender = !cleaned.contains(' ') &&
+                cleaned.length in 3..16 &&
+                cleaned.all { it.code < 128 && (it.isLetterOrDigit() || it in "-_.") }
+            if (looksAlphanumericSender) {
+                candidates.add(cleaned)
+            }
+            if (hasPermission(Manifest.permission.READ_CONTACTS)) {
+                candidates.addAll(lookupContactPhonesByDisplayName(cleaned))
+            }
+        }
+
+        addOrResolveAddress(rawAddress)
+        if (candidates.isEmpty() && fallbackItem != null) {
+            HubDeduplicator.extractStrictPhoneOrShortcodeAddress(fallbackItem.subText)?.let {
+                candidates.add(it)
+            }
+            HubDeduplicator.extractStrictPhoneOrShortcodeAddress(fallbackItem.title)?.let {
+                candidates.add(it)
+            }
+            if (candidates.isEmpty() &&
+                fallbackItem.title.isNotBlank() &&
+                fallbackItem.title != fallbackItem.appName
+            ) {
+                addOrResolveAddress(fallbackItem.title)
+            }
+        }
+        return candidates
+    }
+
+    private fun lookupContactPhonesByDisplayName(displayName: String): List<String> {
+        if (displayName.isBlank() || !hasPermission(Manifest.permission.READ_CONTACTS)) {
+            return emptyList()
+        }
+        val phones = ArrayList<String>(4)
+        try {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} = ?",
+                arrayOf(displayName.trim()),
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val num = HubDeduplicator.stripBidiMarks(cursor.getString(0))
+                    if (num.isNotEmpty()) phones.add(num)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return phones
+    }
+
+    @Suppress("DEPRECATION")
+    private fun smsAddressesMatch(a: String?, b: String?): Boolean {
+        val cleanA = HubDeduplicator.stripBidiMarks(a)
+        val cleanB = HubDeduplicator.stripBidiMarks(b)
+        if (cleanA.isEmpty() || cleanB.isEmpty()) return false
+        if (cleanA.equals(cleanB, ignoreCase = true)) return true
+        if (runCatching { PhoneNumberUtils.compare(context, cleanA, cleanB) }.getOrDefault(false)) {
+            return true
+        }
+        return HubDeduplicator.phoneAddressesMatch(cleanA, cleanB)
+    }
+
+    private fun buildAddressSqlPreFilter(candidates: Set<String>): Pair<String, Array<String>> {
+        val clauses = ArrayList<String>(candidates.size * 2)
+        val args = ArrayList<String>(candidates.size * 2)
+        for (cand in candidates) {
+            clauses.add("LOWER(${Telephony.Sms.ADDRESS}) = LOWER(?)")
+            args.add(cand)
+            val digits = cand.filter { it in '0'..'9' }
+            if (digits.length >= 7) {
+                val tail7 = digits.takeLast(7)
+                clauses.add("${Telephony.Sms.ADDRESS} LIKE ?")
+                args.add("%$tail7")
+            } else if (digits.length in 3..6) {
+                clauses.add("${Telephony.Sms.ADDRESS} LIKE ?")
+                args.add("%$digits")
+            }
+        }
+        return clauses.joinToString(" OR ") to args.toTypedArray()
+    }
+
+    private fun resolveSmsThreadIdsForAddresses(candidates: Set<String>): LinkedHashSet<Long> {
+        val threadIds = LinkedHashSet<Long>()
+        if (candidates.isEmpty()) return threadIds
+
+        // First search existing SMS rows using SQL suffix/equality pre-filter + PhoneNumberUtils/trailing-digit verification
+        try {
+            val (whereSql, whereArgs) = buildAddressSqlPreFilter(candidates)
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS),
+                whereSql,
+                whereArgs,
+                "${Telephony.Sms.DATE} DESC",
+            )?.use { cursor ->
+                var scanned = 0
+                while (cursor.moveToNext() && scanned < 500) {
+                    scanned++
+                    val tid = cursor.getLong(0)
+                    if (tid <= 0L) continue
+                    val rowAddr = cursor.getString(1)
+                    if (candidates.any { cand -> smsAddressesMatch(rowAddr, cand) }) {
+                        threadIds.add(tid)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "SMS thread_id SQL lookup by address skipped", e)
+        }
+
+        // Next try Telephony.Threads.getOrCreateThreadId for genuine dialable/shortcode addresses
+        if (threadIds.isEmpty()) {
+            for (cand in candidates) {
+                if (cand.count { it in '0'..'9' } >= 3) {
+                    val tid = runCatching {
+                        Telephony.Threads.getOrCreateThreadId(context, cand)
+                    }.getOrDefault(-1L)
+                    if (tid > 0L) {
+                        threadIds.add(tid)
+                    }
+                }
+            }
+        }
+        return threadIds
+    }
+
+    private fun querySmsAndMmsByAddressMatch(
+        candidates: Set<String>,
+        maxMessages: Int,
+        outBubbles: MutableMap<Long, SmsThreadBubble>,
+    ) {
+        try {
+            val (addrClause, addrArgs) = buildAddressSqlPreFilter(candidates)
+            val selection = "($addrClause) AND ${Telephony.Sms.TYPE} IN (?, ?, ?, ?, ?)"
+            val selectionArgs = (addrArgs.toList() + listOf(
+                Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
+                Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
+                Telephony.Sms.MESSAGE_TYPE_OUTBOX.toString(),
+                Telephony.Sms.MESSAGE_TYPE_QUEUED.toString(),
+                Telephony.Sms.MESSAGE_TYPE_FAILED.toString(),
+            )).toTypedArray()
 
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
@@ -307,84 +805,74 @@ class HubProviderSync(private val context: Context) {
                 selectionArgs,
                 "${Telephony.Sms.DATE} DESC",
             )?.use { cursor ->
-                var scanned = 0
-                while (cursor.moveToNext() && bubbles.size < maxMessages && scanned < 400) {
-                    scanned++
-                    if (threadId <= 0L) {
-                        val rowAddr = cursor.getString(4).orEmpty().trim()
-                        val rowDigits = HubDeduplicator.normalizePhoneDigits(rowAddr)
-                        val addrMatches = (normalizedTarget.length >= 7 && rowDigits == normalizedTarget) ||
-                            rowAddr.equals(address?.trim(), ignoreCase = true)
-                        if (!addrMatches) continue
-                    }
+                while (cursor.moveToNext() && outBubbles.size < maxMessages) {
+                    val rowAddr = cursor.getString(4)
+                    if (candidates.none { cand -> smsAddressesMatch(rowAddr, cand) }) continue
                     val rowId = cursor.getLong(0)
                     val body = cursor.getString(1).orEmpty().trim()
                         .ifEmpty { context.getString(R.string.hub_empty_message) }
                     val dateMs = cursor.getLong(2)
                     val type = cursor.getInt(3)
-                    bubbles.add(
-                        SmsThreadBubble(
-                            id = rowId,
-                            body = body,
-                            timestampMs = dateMs,
-                            isIncoming = type == Telephony.Sms.MESSAGE_TYPE_INBOX,
-                        ),
+                    outBubbles[rowId] = SmsThreadBubble(
+                        id = rowId,
+                        body = body,
+                        timestampMs = dateMs,
+                        isIncoming = type == Telephony.Sms.MESSAGE_TYPE_INBOX,
                     )
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed querying SMS thread history (threadId=$threadId)", e)
+            Log.w(TAG, "Fallback SMS address-match query failed", e)
         }
 
-        // 2. MMS messages in same thread
-        if (threadId > 0L) {
-            try {
-                context.contentResolver.query(
-                    Telephony.Mms.CONTENT_URI,
-                    arrayOf(
-                        Telephony.Mms._ID,
-                        Telephony.Mms.SUBJECT,
-                        Telephony.Mms.SUBJECT_CHARSET,
-                        Telephony.Mms.DATE,
-                        Telephony.Mms.MESSAGE_BOX,
-                    ),
-                    "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.MESSAGE_BOX} IN (?, ?)",
-                    arrayOf(
-                        threadId.toString(),
-                        Telephony.Mms.MESSAGE_BOX_INBOX.toString(),
-                        Telephony.Mms.MESSAGE_BOX_SENT.toString(),
-                    ),
-                    "${Telephony.Mms.DATE} DESC",
-                )?.use { cursor ->
-                    var count = 0
-                    while (cursor.moveToNext() && count < 25) {
-                        count++
-                        val mmsId = cursor.getLong(0)
-                        val subj = decodeMmsSubject(cursor.getString(1).orEmpty().trim(), cursor.getInt(2))
-                        val dateMs = cursor.getLong(3) * 1000L
-                        val msgBox = cursor.getInt(4)
-                        val (textPart, _) = queryMmsTextAndMediaFlag(mmsId)
-                        val body = textPart.ifEmpty { subj }
-                            .ifEmpty { context.getString(R.string.hub_mms_attachment) }
-                        bubbles.add(
-                            SmsThreadBubble(
-                                id = -mmsId,
-                                body = body,
-                                timestampMs = dateMs,
-                                isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX,
-                            ),
-                        )
+        // Also scan recent MMS rows in case the thread only contains MMS messages
+        val discoveredMmsThreadIds = LinkedHashSet<Long>()
+        try {
+            context.contentResolver.query(
+                Telephony.Mms.CONTENT_URI,
+                arrayOf(
+                    Telephony.Mms._ID,
+                    Telephony.Mms.THREAD_ID,
+                    Telephony.Mms.SUBJECT,
+                    Telephony.Mms.SUBJECT_CHARSET,
+                    Telephony.Mms.DATE,
+                    Telephony.Mms.MESSAGE_BOX,
+                ),
+                "${Telephony.Mms.MESSAGE_BOX} IN (?, ?, ?)",
+                arrayOf(
+                    Telephony.Mms.MESSAGE_BOX_INBOX.toString(),
+                    Telephony.Mms.MESSAGE_BOX_SENT.toString(),
+                    Telephony.Mms.MESSAGE_BOX_OUTBOX.toString(),
+                ),
+                "${Telephony.Mms.DATE} DESC",
+            )?.use { cursor ->
+                var scanned = 0
+                while (cursor.moveToNext() && scanned < MAX_MMS_ROWS) {
+                    scanned++
+                    val mmsId = cursor.getLong(0)
+                    val mmsThreadId = cursor.getLong(1)
+                    val msgBox = cursor.getInt(5)
+                    val isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX
+                    val mmsAddr = queryMmsAddress(mmsId, 0L, isIncoming)
+                    if (mmsAddr.isEmpty() || candidates.none { cand -> smsAddressesMatch(mmsAddr, cand) }) {
+                        continue
                     }
+                    if (mmsThreadId > 0L) discoveredMmsThreadIds.add(mmsThreadId)
+                    val subj = decodeMmsSubject(cursor.getString(2).orEmpty().trim(), cursor.getInt(3))
+                    val dateMs = normalizeMmsTimestampMs(cursor.getLong(4))
+                    val (textPart, _) = queryMmsTextAndMediaFlag(mmsId)
+                    val body = textPart.ifEmpty { subj }
+                        .ifEmpty { context.getString(R.string.hub_mms_attachment) }
+                    outBubbles[-mmsId] = SmsThreadBubble(
+                        id = -mmsId,
+                        body = body,
+                        timestampMs = dateMs,
+                        isIncoming = isIncoming,
+                    )
                 }
-            } catch (e: Exception) {
-                Log.d(TAG, "Failed merging MMS into thread history", e)
             }
+        } catch (_: Exception) {
         }
-
-        return bubbles
-            .sortedByDescending { it.timestampMs }
-            .take(maxMessages)
-            .asReversed()
     }
 
     /**
@@ -1477,17 +1965,26 @@ class HubProviderSync(private val context: Context) {
         return utc.timeInMillis
     }
 
-    private fun decodeMmsSubject(rawSubject: String, charsetMibEnum: Int): String {
-        if (rawSubject.isEmpty() || charsetMibEnum == 0 || charsetMibEnum == MIB_US_ASCII) {
-            return rawSubject
-        }
-        val charset = when (charsetMibEnum) {
-            MIB_UTF_8 -> Charsets.UTF_8
+    private fun normalizeMmsTimestampMs(rawDate: Long): Long {
+        return if (rawDate in 1L..99_999_999_999L) rawDate * 1000L else rawDate
+    }
+
+    private fun resolveMmsCharset(charsetMibEnum: Int): Charset {
+        return when (charsetMibEnum) {
+            MIB_US_ASCII -> Charsets.US_ASCII
+            MIB_UTF_8, 0 -> Charsets.UTF_8
             MIB_UTF_16 -> Charsets.UTF_16
             MIB_GBK, MIB_GB2312 -> runCatching { Charset.forName("GBK") }.getOrDefault(Charsets.UTF_8)
             MIB_BIG5 -> runCatching { Charset.forName("Big5") }.getOrDefault(Charsets.UTF_8)
             else -> Charsets.UTF_8
         }
+    }
+
+    private fun decodeMmsSubject(rawSubject: String, charsetMibEnum: Int): String {
+        if (rawSubject.isEmpty() || charsetMibEnum == 0 || charsetMibEnum == MIB_US_ASCII) {
+            return rawSubject
+        }
+        val charset = resolveMmsCharset(charsetMibEnum)
         return try {
             String(rawSubject.toByteArray(Charsets.ISO_8859_1), charset).trim()
         } catch (_: Exception) {
@@ -1495,56 +1992,107 @@ class HubProviderSync(private val context: Context) {
         }
     }
 
-    private fun queryMmsAddress(mmsId: Long, isIncoming: Boolean): String {
+    private fun resolveAddressForThreadId(threadId: Long): String {
+        if (threadId <= 0L) return ""
+        try {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS),
+                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.ADDRESS} IS NOT NULL",
+                arrayOf(threadId.toString()),
+                "${Telephony.Sms.DATE} DESC",
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val addr = HubDeduplicator.stripBidiMarks(cursor.getString(0))
+                    if (addr.isNotEmpty()) return addr
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return ""
+    }
+
+    private fun queryMmsAddress(mmsId: Long, threadId: Long, isIncoming: Boolean): String {
         val uri = Uri.parse("content://mms/$mmsId/addr")
         val targetType = if (isIncoming) 137 else 151
-        return try {
+        var fallbackAnyAddr = ""
+        try {
             context.contentResolver.query(
                 uri,
                 arrayOf("address", "type"),
-                "type = ?",
-                arrayOf(targetType.toString()),
+                null,
+                null,
                 null,
             )?.use { c ->
                 while (c.moveToNext()) {
-                    val addr = c.getString(0).orEmpty().trim()
-                    if (addr.isNotEmpty() && !addr.equals("insert-address-token", ignoreCase = true)) {
+                    val addr = HubDeduplicator.stripBidiMarks(c.getString(0))
+                    if (addr.isEmpty() || addr.equals("insert-address-token", ignoreCase = true)) {
+                        continue
+                    }
+                    val addrType = c.getInt(1)
+                    if (addrType == targetType) {
                         return addr
                     }
+                    if (fallbackAnyAddr.isEmpty()) {
+                        fallbackAnyAddr = addr
+                    }
                 }
-                ""
-            } ?: ""
+            }
         } catch (_: Exception) {
-            ""
         }
+        if (fallbackAnyAddr.isNotEmpty()) return fallbackAnyAddr
+        return if (threadId > 0L) resolveAddressForThreadId(threadId) else ""
     }
 
     private fun queryMmsTextAndMediaFlag(mmsId: Long): Pair<String, Boolean> {
         val uri = Uri.parse("content://mms/part")
-        var textSnippet = ""
+        val textParts = ArrayList<String>(2)
         var hasMedia = false
         try {
             context.contentResolver.query(
                 uri,
-                arrayOf("ct", "text"),
+                arrayOf("_id", "ct", "_data", "text", "chset"),
                 "mid = ?",
                 arrayOf(mmsId.toString()),
-                null,
+                "_id ASC",
             )?.use { c ->
                 while (c.moveToNext()) {
-                    val ct = c.getString(0).orEmpty().trim().lowercase(Locale.ROOT)
-                    if (ct == "text/plain") {
-                        if (textSnippet.isEmpty()) {
-                            textSnippet = c.getString(1).orEmpty().trim()
+                    val partId = c.getLong(0)
+                    val ct = c.getString(1).orEmpty().trim().lowercase(Locale.ROOT)
+                    if (ct.startsWith("text/plain")) {
+                        val dataPath = c.getString(2)
+                        val inlineText = c.getString(3).orEmpty().trim()
+                        val chset = if (c.isNull(4)) MIB_UTF_8 else c.getInt(4)
+                        val resolvedPartText = if (inlineText.isNotEmpty()) {
+                            inlineText
+                        } else if (!dataPath.isNullOrBlank() && partId > 0L) {
+                            readMmsPartStreamText(partId, chset)
+                        } else {
+                            ""
                         }
-                    } else if (ct.isNotEmpty() && ct != "application/smil") {
+                        if (resolvedPartText.isNotEmpty()) {
+                            textParts.add(resolvedPartText)
+                        }
+                    } else if (ct.isNotEmpty() && !ct.startsWith("application/smil")) {
                         hasMedia = true
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return textSnippet to hasMedia
+        return textParts.joinToString("\n").trim() to hasMedia
+    }
+
+    private fun readMmsPartStreamText(partId: Long, charsetMibEnum: Int): String {
+        val partUri = Uri.parse("content://mms/part/$partId")
+        return try {
+            val bytes = context.contentResolver.openInputStream(partUri)?.use { it.readBytes() }
+                ?: return ""
+            if (bytes.isEmpty()) return ""
+            String(bytes, resolveMmsCharset(charsetMibEnum)).trim()
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun resolveAppLabel(packageName: String, fallback: String): String {

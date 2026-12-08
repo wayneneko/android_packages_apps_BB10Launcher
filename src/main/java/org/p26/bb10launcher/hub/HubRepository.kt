@@ -17,7 +17,9 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
@@ -36,6 +38,7 @@ import android.service.notification.NotificationListenerService
 import android.text.format.DateFormat
 import android.util.Log
 import android.util.LruCache
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +58,7 @@ import org.p26.bb10launcher.util.IconLoader
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Single source of truth for the native built-in BlackBerry Hub (Phase 1 + Phase 2).
@@ -103,6 +107,14 @@ class HubRepository(
 
     private val _uiState = MutableStateFlow(HubUiState())
     val uiState: StateFlow<HubUiState> = _uiState.asStateFlow()
+
+    private val _pendingUninstallPrompts =
+        MutableStateFlow<List<UninstalledHubPackagePrompt>>(emptyList())
+    val pendingUninstallPrompts: StateFlow<List<UninstalledHubPackagePrompt>> =
+        _pendingUninstallPrompts.asStateFlow()
+
+    private val _smsProviderGeneration = MutableStateFlow(0L)
+    val smsProviderGeneration: StateFlow<Long> = _smsProviderGeneration.asStateFlow()
 
     @Volatile
     var defaultSmsPackage: String = providerSync.getDefaultSmsPackage()
@@ -184,10 +196,16 @@ class HubRepository(
     )
 
     private val smsObserver = object : ContentObserver(mainHandler) {
-        override fun onChange(selfChange: Boolean) = scheduleProviderRefresh(350L)
+        override fun onChange(selfChange: Boolean) {
+            _smsProviderGeneration.value = _smsProviderGeneration.value + 1L
+            scheduleProviderRefresh(350L)
+        }
     }
     private val mmsObserver = object : ContentObserver(mainHandler) {
-        override fun onChange(selfChange: Boolean) = scheduleProviderRefresh(350L)
+        override fun onChange(selfChange: Boolean) {
+            _smsProviderGeneration.value = _smsProviderGeneration.value + 1L
+            scheduleProviderRefresh(350L)
+        }
     }
     private val callObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) = scheduleProviderRefresh(350L)
@@ -221,11 +239,22 @@ class HubRepository(
     private val profileStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (!modeEnabled) return
+            val action = intent?.action
             scope.launch {
                 if (!modeEnabled) return@launch
                 fusedDirty = true
                 refreshCalendarLocked()
                 rebuildAndEmitLocked()
+                if (action == Intent.ACTION_USER_UNLOCKED ||
+                    action == Intent.ACTION_MANAGED_PROFILE_AVAILABLE ||
+                    action == Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE ||
+                    action == "android.intent.action.PROFILE_AVAILABLE" ||
+                    action == "android.intent.action.PROFILE_UNAVAILABLE" ||
+                    action == "android.intent.action.PROFILE_ACCESSIBLE" ||
+                    action == "android.intent.action.PROFILE_INACCESSIBLE"
+                ) {
+                    reconcileUninstalledPackagesLocked()
+                }
             }
         }
     }
@@ -300,6 +329,7 @@ class HubRepository(
                 refreshCalendarLocked()
                 pruneLocked()
                 rebuildAndEmitLocked()
+                reconcileUninstalledPackagesLocked()
             }
         } else {
             hibernate()
@@ -339,6 +369,7 @@ class HubRepository(
         syncObservers()
         scheduleProviderRefresh(120L)
         scheduleCalendarRefresh(180L)
+        reconcileUninstalledPackagesAsync()
     }
 
     /**
@@ -396,6 +427,7 @@ class HubRepository(
             runCatching { externalMailBridge?.onRefreshAll() }
             pruneLocked()
             rebuildAndEmitLocked()
+            reconcileUninstalledPackagesLocked()
         }
     }
 
@@ -432,6 +464,7 @@ class HubRepository(
             pruneLocked()
             fusedDirty = true
             rebuildAndEmitLocked()
+            reconcileUninstalledPackagesLocked()
         }
     }
 
@@ -559,6 +592,7 @@ class HubRepository(
         val found = cachedFusedAll.firstOrNull { it.id == id || id in it.groupedItemIds }
             ?: cachedRawEvaluatedAll.firstOrNull { it.id == id }
             ?: _uiState.value.items.firstOrNull { it.id == id }
+            ?: db.findItemById(id)
         return found?.let { sanitizeItemForProfileDlp(it) }
     }
 
@@ -991,6 +1025,152 @@ class HubRepository(
         }
     }
 
+    /**
+     * Hard-deletes all Hub rows for `(packageName, userId)` from `bb10_hub_v1.db`, clears its
+     * `keptUninstalledHubPackages` entry, resets `activeFilter` to [HubFilter.All] if it was
+     * filtering that package, and rebuilds/emits [HubUiState] immediately so the app vanishes
+     * from the Hub left sidebar and timeline.
+     */
+    fun deleteItemsByPackage(packageName: String, userId: Int) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        prefs.removeKeptUninstalledHubPackage(cleanPkg, userId)
+        _pendingUninstallPrompts.value = _pendingUninstallPrompts.value.filterNot {
+            it.packageName == cleanPkg && it.userId == userId
+        }
+        scope.launch {
+            val removedSbnKeys = db.deleteItemsByPackage(cleanPkg, userId)
+            if (removedSbnKeys.isNotEmpty()) {
+                val service = HubNotificationListenerService.getInstance()
+                for (key in removedSbnKeys) {
+                    val handle = liveHandles.remove(key)
+                    cachedContentIntents.remove(key)
+                    if (handle == null || handle.isClearable) {
+                        service?.cancelKeySafely(key)
+                    }
+                }
+            }
+            val currentByPkg = activeFilter as? HubFilter.ByPackage
+            if (currentByPkg != null &&
+                currentByPkg.packageName == cleanPkg &&
+                currentByPkg.userId == userId
+            ) {
+                activeFilter = HubFilter.All
+            }
+            fusedDirty = true
+            if (modeEnabled) {
+                rebuildAndEmitLocked()
+            }
+            reconcileUninstalledPackagesLocked()
+        }
+    }
+
+    /**
+     * Records `"$packageName#$userId"` in [LauncherPrefs.keptUninstalledHubPackages] when the user
+     * chooses "保留 / Keep" and dismisses the prompt from [pendingUninstallPrompts].
+     */
+    fun keepUninstalledPackageItems(packageName: String, userId: Int) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        prefs.addKeptUninstalledHubPackage(cleanPkg, userId)
+        _pendingUninstallPrompts.value = _pendingUninstallPrompts.value.filterNot {
+            it.packageName == cleanPkg && it.userId == userId
+        }
+    }
+
+    /**
+     * Invoked on live package removal (`ACTION_PACKAGE_REMOVED` with `!EXTRA_REPLACING` or
+     * `LauncherApps.Callback.onPackageRemoved`): clears any prior "Keep" exemption so fresh
+     * uninstalls always prompt, then reconciles cached Hub packages asynchronously.
+     */
+    fun onPackageUninstalled(packageName: String, userId: Int) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        prefs.removeKeptUninstalledHubPackage(cleanPkg, userId)
+        reconcileUninstalledPackagesAsync()
+    }
+
+    /**
+     * Asynchronously checks all distinct `(packageName, userId)` entries cached in `bb10_hub_v1.db`
+     * against `PackageManager.getPackageInfoAsUser(..., PackageInfoFlags.of(0L), userId)` and emits
+     * any uninstalled apps with `itemCount > 0` (not marked kept) to [pendingUninstallPrompts].
+     */
+    fun reconcileUninstalledPackagesAsync() {
+        scope.launch {
+            reconcileUninstalledPackagesLocked()
+        }
+    }
+
+    private fun reconcileUninstalledPackagesLocked() {
+        val um = context.getSystemService(UserManager::class.java)
+        if (um != null && !um.isUserUnlocked) {
+            return
+        }
+
+        val summaries = db.queryDistinctPackageSummaries()
+        if (summaries.isEmpty()) {
+            if (_pendingUninstallPrompts.value.isNotEmpty()) {
+                _pendingUninstallPrompts.value = emptyList()
+            }
+            return
+        }
+
+        val keptKeys = prefs.keptUninstalledHubPackages
+        val prompts = ArrayList<UninstalledHubPackagePrompt>()
+        val appCtx = context.applicationContext
+        val myPkg = context.packageName
+
+        for (summary in summaries) {
+            val pkg = summary.packageName.trim()
+            if (pkg.isEmpty() || summary.itemCount <= 0) continue
+            if (pkg == myPkg || pkg in INTERNAL_OR_SYSTEM_HUB_PACKAGES) continue
+            if (HubWorkProfileGuard.isWorkProfileLockedOrQuiet(appCtx, summary.userId)) continue
+
+            val pkgUserKey = LauncherPrefs.makeHubPackageUserKey(pkg, summary.userId)
+            val installed = isPackageInstalledInUser(pkg, summary.userId)
+            if (installed) {
+                if (pkgUserKey in keptKeys) {
+                    prefs.removeKeptUninstalledHubPackage(pkgUserKey)
+                }
+                continue
+            }
+            if (pkgUserKey !in keptKeys) {
+                prompts.add(
+                    UninstalledHubPackagePrompt(
+                        packageName = pkg,
+                        userId = summary.userId,
+                        appLabel = summary.appLabel.ifBlank { pkg },
+                        itemCount = summary.itemCount,
+                    ),
+                )
+            }
+        }
+
+        _pendingUninstallPrompts.value = prompts
+    }
+
+    private fun isPackageInstalledInUser(packageName: String, userId: Int): Boolean {
+        return try {
+            val flags = PackageManager.PackageInfoFlags.of(
+                PackageManager.MATCH_UNINSTALLED_PACKAGES.toLong() or
+                    PackageManager.MATCH_ARCHIVED_PACKAGES,
+            )
+            val pi = context.packageManager.getPackageInfoAsUser(
+                packageName,
+                flags,
+                userId,
+            )
+            val appInfo = pi.applicationInfo
+            appInfo != null &&
+                ((appInfo.flags and ApplicationInfo.FLAG_INSTALLED) != 0 || appInfo.isArchived)
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Package install check inconclusive for $packageName#$userId", e)
+            true
+        }
+    }
+
     fun clearHistory() {
         scope.launch {
             pendingDeleteCommitJob?.cancel()
@@ -999,6 +1179,7 @@ class HubRepository(
             pendingHiddenMailKeys.clear()
             recentDeletedFingerprints.clear()
             cachedContentIntents.evictAll()
+            _pendingUninstallPrompts.value = emptyList()
             prefs.hubClearedBeforeMs = System.currentTimeMillis()
             if (activeFilter is HubFilter.ByPackage) {
                 activeFilter = HubFilter.All
@@ -1009,15 +1190,187 @@ class HubRepository(
                 syncLiveSnapshotsLocked(service.extractAllActiveSnapshots())
             }
             rebuildAndEmitLocked()
+            reconcileUninstalledPackagesLocked()
         }
     }
 
     /**
-     * Loads inline multi-bubble SMS/MMS conversation history for `HubItemDetailView`.
+     * Resolves canonical header metadata (`threadId`, `rawAddress`, `displayName`, `contactPhotoUri`)
+     * for Hub's built-in SMS conversation view (`HubSmsConversationView`).
      */
-    suspend fun loadSmsThreadHistory(threadId: Long, address: String?): List<SmsThreadBubble> {
+    suspend fun resolveSmsConversationInfo(
+        threadId: Long,
+        address: String?,
+        fallbackItem: HubItem? = null,
+    ): SmsConversationHeaderInfo {
         return withContext(Dispatchers.IO) {
-            providerSync.querySmsThreadHistory(threadId, address)
+            val myUserId = Process.myUserHandle().identifier
+            if (fallbackItem != null && fallbackItem.userId != myUserId) {
+                val rawAddr = HubDeduplicator.stripBidiMarks(fallbackItem.contactAddress ?: address)
+                    .takeIf { HubDeduplicator.isRawAddressNotDisplayName(it) || it.any { ch -> ch.isDigit() } }
+                    .orEmpty()
+                val title = fallbackItem.title.ifBlank {
+                    rawAddr.ifEmpty { context.getString(R.string.hub_unknown_sender) }
+                }
+                return@withContext SmsConversationHeaderInfo(
+                    threadId = -1L,
+                    rawAddress = rawAddr,
+                    displayName = title,
+                    contactPhotoUri = fallbackItem.contactPhotoUri,
+                )
+            }
+            val resolvedFallback = resolveFallbackSmsItem(threadId, address, fallbackItem)
+            providerSync.resolveSmsConversationInfo(threadId, address, resolvedFallback)
+        }
+    }
+
+    suspend fun resolveSmsConversationInfo(item: HubItem): SmsConversationHeaderInfo {
+        return resolveSmsConversationInfo(item.threadId, item.contactAddress, item)
+    }
+
+    /**
+     * Loads inline multi-bubble SMS/MMS conversation history for Hub's built-in SMS conversation
+     * view, resolving direct `sms:<id>`/`mms:<id>` rows, merging both `Telephony.Sms` and
+     * `Telephony.Mms` parts, matching normalized phone numbers/shortcodes, and synthesizing a
+     * guaranteed fallback bubble when provider query returns empty (e.g. RCS / notification-only).
+     */
+    suspend fun loadSmsThreadHistory(
+        threadId: Long,
+        address: String?,
+        fallbackItem: HubItem? = null,
+    ): List<SmsThreadBubble> {
+        return withContext(Dispatchers.IO) {
+            val myUserId = Process.myUserHandle().identifier
+            val resolvedFallback = resolveFallbackSmsItem(threadId, address, fallbackItem)
+            if (resolvedFallback != null && resolveProfileDlpState(resolvedFallback.userId).isLockedOrQuiet) {
+                return@withContext emptyList()
+            }
+            if ((fallbackItem != null && fallbackItem.userId != myUserId) ||
+                (resolvedFallback != null && resolvedFallback.userId != myUserId)
+            ) {
+                return@withContext if (resolvedFallback != null) {
+                    synthesizeFallbackSmsBubbles(resolvedFallback)
+                } else {
+                    emptyList()
+                }
+            }
+
+            val providerBubbles = providerSync.querySmsThreadHistory(
+                threadId = threadId,
+                address = address,
+                fallbackItem = resolvedFallback,
+            )
+
+            if (providerBubbles.isNotEmpty()) {
+                if (resolvedFallback != null && resolvedFallback.source == HubSource.NOTIFICATION) {
+                    val notifBubble = synthesizeSingleBubbleFromItem(resolvedFallback)
+                    if (notifBubble != null) {
+                        val alreadyPresent = providerBubbles.any { b ->
+                            abs(b.timestampMs - notifBubble.timestampMs) <= 60_000L &&
+                                (b.body.equals(notifBubble.body, ignoreCase = true) ||
+                                    b.body.contains(notifBubble.body) ||
+                                    notifBubble.body.contains(b.body))
+                        }
+                        if (!alreadyPresent) {
+                            return@withContext (providerBubbles + notifBubble)
+                                .sortedBy { it.timestampMs }
+                        }
+                    }
+                }
+                return@withContext providerBubbles
+            }
+
+            if (resolvedFallback != null) {
+                return@withContext synthesizeFallbackSmsBubbles(resolvedFallback)
+            }
+            emptyList()
+        }
+    }
+
+    suspend fun loadSmsThreadHistory(item: HubItem): List<SmsThreadBubble> {
+        return loadSmsThreadHistory(item.threadId, item.contactAddress, item)
+    }
+
+    private fun resolveFallbackSmsItem(
+        threadId: Long,
+        address: String?,
+        fallbackItem: HubItem?,
+    ): HubItem? {
+        val myUserId = Process.myUserHandle().identifier
+        if (fallbackItem != null) {
+            if (fallbackItem.userId != myUserId) return fallbackItem
+            val cached = findItemById(fallbackItem.id)
+            if (cached == null || cached.userId != myUserId) return fallbackItem
+            return fallbackItem.copy(
+                body = fallbackItem.body.ifBlank { cached.body },
+                fullBody = fallbackItem.fullBody.ifBlank { cached.fullBody }.ifBlank { fallbackItem.body },
+                contactAddress = fallbackItem.contactAddress?.takeIf { it.isNotBlank() }
+                    ?: cached.contactAddress,
+                threadId = if (fallbackItem.threadId > 0L) fallbackItem.threadId else cached.threadId,
+                groupedItemIds = fallbackItem.groupedItemIds.ifEmpty { cached.groupedItemIds },
+            )
+        }
+        val cleanAddr = HubDeduplicator.stripBidiMarks(address)
+        if (threadId <= 0L && cleanAddr.isEmpty()) return null
+
+        val pool = cachedFusedAll.ifEmpty { cachedRawEvaluatedAll }
+        return pool.firstOrNull { item ->
+            if (item.userId != myUserId) return@firstOrNull false
+            val isSms = item.source == HubSource.SMS ||
+                item.source == HubSource.MMS ||
+                item.category == HubCategory.SMS
+            if (!isSms) return@firstOrNull false
+            if (threadId > 0L && item.threadId == threadId) return@firstOrNull true
+            if (cleanAddr.isNotEmpty() && !item.contactAddress.isNullOrBlank() &&
+                HubDeduplicator.phoneAddressesMatch(item.contactAddress, cleanAddr)
+            ) {
+                return@firstOrNull true
+            }
+            false
+        }
+    }
+
+    private fun synthesizeFallbackSmsBubbles(targetItem: HubItem): List<SmsThreadBubble> {
+        if (targetItem.groupedItemIds.size > 1) {
+            val idSet = targetItem.groupedItemIds.toHashSet()
+            val members = cachedRawEvaluatedAll
+                .filter { it.id in idSet }
+                .sortedBy { it.timestampMs }
+            if (members.isNotEmpty()) {
+                val bubbles = members.mapNotNull { synthesizeSingleBubbleFromItem(it) }
+                if (bubbles.isNotEmpty()) return bubbles
+            }
+        }
+        return listOfNotNull(synthesizeSingleBubbleFromItem(targetItem))
+    }
+
+    private fun synthesizeSingleBubbleFromItem(item: HubItem): SmsThreadBubble? {
+        val cleanBody = cleanSynthesizedSmsBody(item)
+        val syntheticId = HubDatabaseHelper.parseSmsRowId(item.id)
+            ?: HubDatabaseHelper.parseMmsRowId(item.id)?.let { -it }
+            ?: -(item.id.hashCode().toLong().and(0x7FFF_FFFFL).coerceAtLeast(1L))
+        return SmsThreadBubble(
+            id = syntheticId,
+            body = cleanBody,
+            timestampMs = item.timestampMs,
+            isIncoming = item.isIncoming,
+        )
+    }
+
+    private fun cleanSynthesizedSmsBody(item: HubItem): String {
+        var raw = item.fullBody.ifBlank { item.body }.trim()
+        if (!item.isIncoming && raw.isNotEmpty()) {
+            val sampleSent = context.getString(R.string.hub_sent_prefix, "\u0000")
+            val markerIdx = sampleSent.indexOf('\u0000')
+            if (markerIdx > 0) {
+                val prefix = sampleSent.substring(0, markerIdx)
+                if (raw.startsWith(prefix)) {
+                    raw = raw.substring(prefix.length).trim()
+                }
+            }
+        }
+        return raw.ifBlank {
+            item.body.trim().ifBlank { context.getString(R.string.hub_empty_message) }
         }
     }
 
@@ -1027,24 +1380,36 @@ class HubRepository(
      * asynchronously on [scope] (`Dispatchers.IO`) so UI never blocks on Binder IPC.
      */
     fun sendSmsDirect(address: String, body: String): Boolean {
-        val cleanAddr = address.trim()
+        val cleanAddr = HubDeduplicator.stripBidiMarks(address)
         val cleanBody = body.trim()
-        if (cleanAddr.isEmpty() || cleanBody.isEmpty()) return false
+        if (cleanAddr.isEmpty() || !cleanAddr.any { it.isDigit() } || cleanBody.isEmpty()) {
+            return false
+        }
         if (!providerSync.hasPermission(Manifest.permission.SEND_SMS)) return false
 
         scope.launch {
             val sent = providerSync.sendSmsDirect(cleanAddr, cleanBody)
-            if (sent) {
-                delay(220L)
-                if (modeEnabled) {
-                    syncAllProvidersLocked(markNewUnreadAsUnseen = false)
-                    rebuildAndEmitLocked()
+            if (!sent) {
+                mainHandler.post {
+                    Toast.makeText(
+                        context.applicationContext,
+                        R.string.hub_sms_failed_toast,
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
-                delay(950L)
-                if (modeEnabled) {
-                    syncAllProvidersLocked(markNewUnreadAsUnseen = false)
-                    rebuildAndEmitLocked()
-                }
+                return@launch
+            }
+            delay(220L)
+            _smsProviderGeneration.value = _smsProviderGeneration.value + 1L
+            if (modeEnabled) {
+                syncAllProvidersLocked(markNewUnreadAsUnseen = false)
+                rebuildAndEmitLocked()
+            }
+            delay(950L)
+            _smsProviderGeneration.value = _smsProviderGeneration.value + 1L
+            if (modeEnabled) {
+                syncAllProvidersLocked(markNewUnreadAsUnseen = false)
+                rebuildAndEmitLocked()
             }
         }
         return true
@@ -1225,12 +1590,12 @@ class HubRepository(
      * 5. [HubOpenOutcome.ShowInHubDetail] — opens the native BB10 In-Hub Detail Viewer!
      */
     fun openItem(activityContext: Context, item: HubItem): HubOpenOutcome {
-        // Native Phase 2 emails & Phase 1 inline SMS bubble threads open directly inside Hub!
-        if (item.isNativeMail ||
-            item.isVoicemail ||
-            item.source == HubSource.SMS ||
-            item.source == HubSource.MMS
-        ) {
+        // Native Phase 2 emails, Voicemails, & primary-user built-in BB10 SMS conversations open directly inside Hub!
+        val isPrimaryUserSms = item.userId == Process.myUserHandle().identifier &&
+            (item.source == HubSource.SMS ||
+                item.source == HubSource.MMS ||
+                item.category == HubCategory.SMS)
+        if (item.isNativeMail || item.isVoicemail || isPrimaryUserSms) {
             markRead(item, read = true)
             return HubOpenOutcome.ShowInHubDetail(item.copy(isRead = true, isUnseen = false))
         }
@@ -2131,14 +2496,21 @@ class HubRepository(
     private fun enrichDbRowContactAndDuration(item: HubItem, hasContactsPerm: Boolean): HubItem {
         var photo = item.contactPhotoUri
         var title = item.title
-        if (hasContactsPerm && !item.contactAddress.isNullOrBlank()) {
-            val info = providerSync.resolveContactByAddress(item.contactAddress)
+        var subText = item.subText
+        val rawAddr = item.contactAddress?.let(HubDeduplicator::stripBidiMarks)?.takeIf { it.isNotEmpty() }
+        if (hasContactsPerm && !rawAddr.isNullOrBlank()) {
+            val info = providerSync.resolveContactByAddress(rawAddr)
             if (info != null) {
                 if (photo == null) photo = info.photoUri
-                if ((title.isBlank() || title == item.contactAddress || title.contains('@')) &&
+                if ((title.isBlank() ||
+                        HubDeduplicator.stripBidiMarks(title) == rawAddr ||
+                        title.contains('@')) &&
                     info.displayName.isNotEmpty()
                 ) {
                     title = info.displayName
+                }
+                if (subText.isBlank() && title != rawAddr && !rawAddr.contains('@')) {
+                    subText = rawAddr
                 }
             }
         }
@@ -2147,8 +2519,19 @@ class HubRepository(
         } else {
             item.formattedCallDuration
         }
-        return if (photo != item.contactPhotoUri || title != item.title || formattedDur != item.formattedCallDuration) {
-            item.copy(title = title, contactPhotoUri = photo, formattedCallDuration = formattedDur)
+        return if (photo != item.contactPhotoUri ||
+            title != item.title ||
+            subText != item.subText ||
+            rawAddr != item.contactAddress ||
+            formattedDur != item.formattedCallDuration
+        ) {
+            item.copy(
+                title = title,
+                subText = subText,
+                contactAddress = rawAddr,
+                contactPhotoUri = photo,
+                formattedCallDuration = formattedDur,
+            )
         } else {
             item
         }
@@ -2504,5 +2887,19 @@ class HubRepository(
         private const val SELF_REPLY_ECHO_TTL_MS = 20_000L
         private const val DELETED_FINGERPRINT_TTL_MS = 10_000L
         private const val UNDO_COMMIT_DELAY_MS = 5_800L
+
+        private val INTERNAL_OR_SYSTEM_HUB_PACKAGES = setOf(
+            "org.p26.bb10launcher",
+            "android",
+            "com.android.systemui",
+            "com.android.phone",
+            "com.android.server.telecom",
+            "com.android.mms",
+            "com.android.mms.service",
+            "com.android.bluetooth",
+            "com.android.providers.telephony",
+            "com.android.contacts",
+            "com.android.providers.calendar",
+        )
     }
 }
