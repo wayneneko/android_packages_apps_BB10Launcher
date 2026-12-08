@@ -668,8 +668,14 @@ class HubPageView @JvmOverloads constructor(
                     stickyHeaderDecoration?.findTappedStickyCutoff(localX, localY, this)
                 }
             }
-            onStickyHeaderLongPressed = { cutoffTs, label ->
-                showStickyDateHeaderActionsDialog(cutoffTs, label)
+            onStickyHeaderLongPressed = { cutoffTs, label, rawX, rawY ->
+                openDateHeaderContextMenu(
+                    cutoffTimestampMs = cutoffTs,
+                    label = label,
+                    headerStableId = null,
+                    rawX = rawX,
+                    rawY = rawY,
+                )
             }
             canPullCalendar = { latestState.calendarEnabled && !calendarPeekView.isExpanded }
             onPullDownCalendarStart = {
@@ -953,7 +959,7 @@ class HubPageView @JvmOverloads constructor(
         }
         addView(overflowDrawer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        // 12. Right-Edge Press-and-Hold Continuous Slide-to-Peek Context Strip (Video 00:34-00:58)
+        // 12. Right-Edge Dual-Mode BB10 Context Menu (PEEK_STRIP -> SCRUB_ITEM / EXPANDED_FULL_MENU)
         contextStrip = HubContextActionStripView(context).apply {
             priorityRuleLookup = { item -> callbacks?.getSenderPriorityRule(item) }
             onDismissed = {
@@ -962,6 +968,9 @@ class HubPageView @JvmOverloads constructor(
             }
             onActionTriggered = { item, action ->
                 handleContextStripAction(item, action)
+            }
+            onDateHeaderActionTriggered = { cutoffTs, action ->
+                handleDateHeaderContextAction(cutoffTs, action)
             }
         }
         addView(contextStrip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -1238,17 +1247,34 @@ class HubPageView @JvmOverloads constructor(
                     }
 
                     override fun onItemLongPressStarted(item: HubItem, rawY: Float) {
+                        onItemLongPressStarted(item, recyclerView.lastTouchRawX, rawY)
+                    }
+
+                    override fun onItemLongPressStarted(item: HubItem, rawX: Float, rawY: Float) {
                         dismissPostReturnRowActions(animate = false)
                         if (multiSelectMode) {
                             toggleItemMultiSelected(item.id)
                             return
                         }
-                        if (!recyclerView.isTouchCurrentlyDown) {
+                        if (!recyclerView.isTouchCurrentlyDown || contextStrip.isOpen) {
+                            return
+                        }
+                        val stickyHit = recyclerView.activeStickyHeaderCandidate
+                        if (stickyHit != null) {
+                            openDateHeaderContextMenu(
+                                cutoffTimestampMs = stickyHit.first,
+                                label = stickyHit.second,
+                                headerStableId = null,
+                                rawX = rawX,
+                                rawY = rawY,
+                            )
                             return
                         }
                         closeTransientPopupsExcept(keepDrawer = false)
                         adapter?.setHighlightedItemId(item.id)
-                        contextStrip.showForItem(item, rawY)
+                        val effectiveRawX = if (rawX > 0f) rawX else recyclerView.lastTouchRawX
+                        val effectiveRawY = if (rawY > 0f) rawY else recyclerView.lastTouchRawY
+                        contextStrip.showForItem(item, effectiveRawX, effectiveRawY)
                         contextStrip.requestFocus()
                         recyclerView.engagePressHoldContextMode()
                         notifyBackTargetStateChanged()
@@ -1308,9 +1334,30 @@ class HubPageView @JvmOverloads constructor(
                         showInlineCalendarRsvpPopup(item)
                     }
 
-                    override fun onDateHeaderLongPressed(cutoffTimestampMs: Long, label: String) {
-                        if (!multiSelectMode && cutoffTimestampMs > 0L) {
-                            showStickyDateHeaderActionsDialog(cutoffTimestampMs, label)
+                    override fun onDateHeaderLongPressed(
+                        headerStableId: String,
+                        cutoffTimestampMs: Long,
+                        label: String,
+                        rawX: Float,
+                        rawY: Float,
+                    ) {
+                        val stickyHit = recyclerView.activeStickyHeaderCandidate
+                        if (stickyHit != null) {
+                            openDateHeaderContextMenu(
+                                cutoffTimestampMs = stickyHit.first,
+                                label = stickyHit.second,
+                                headerStableId = null,
+                                rawX = rawX,
+                                rawY = rawY,
+                            )
+                        } else {
+                            openDateHeaderContextMenu(
+                                cutoffTimestampMs = cutoffTimestampMs,
+                                label = label,
+                                headerStableId = headerStableId,
+                                rawX = rawX,
+                                rawY = rawY,
+                            )
                         }
                     }
                 },
@@ -1568,7 +1615,10 @@ class HubPageView @JvmOverloads constructor(
     private fun activatePostReturnRowActions(itemId: String) {
         mainHandler.removeCallbacks(postReturnTimeoutRunnable)
         if (adapter?.activatePostReturnActions(itemId) == true) {
-            mainHandler.postDelayed(postReturnTimeoutRunnable, POST_RETURN_ACTIONS_DURATION_MS)
+            mainHandler.postDelayed(
+                postReturnTimeoutRunnable,
+                POST_RETURN_ACTIONS_HOLD_MS + HubTimelineAdapter.POST_RETURN_ANIM_DURATION_MS,
+            )
         }
     }
 
@@ -1748,6 +1798,14 @@ class HubPageView @JvmOverloads constructor(
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         trackDiagonalResetHubGesture(ev)
         return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (contextStrip.isOpen && !contextStrip.hasFocus()) {
+            contextStrip.requestFocus()
+            return contextStrip.dispatchKeyEvent(event)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /**
@@ -2057,6 +2115,10 @@ class HubPageView @JvmOverloads constructor(
         mainHandler.removeCallbacks(postReturnTimeoutRunnable)
         mainHandler.removeCallbacks(clearStaleExternalOpenRunnable)
         dismissActiveHubDialog()
+        if (contextStrip.isOpen) {
+            contextStrip.close()
+        }
+        adapter?.setHighlightedItemId(null)
         adapter?.clearPostReturnActions(animate = false)
         uiScope.cancel()
         super.onDetachedFromWindow()
@@ -2265,6 +2327,34 @@ class HubPageView @JvmOverloads constructor(
                 callbacks?.onDeleteItem(item)
                 showUndoDeleteBar()
             }
+            is HubContextActionStripView.ContextAction.MarkPriorRead -> {
+                handleDateHeaderContextAction(action.cutoffTimestampMs, action)
+            }
+            is HubContextActionStripView.ContextAction.DeletePrior -> {
+                handleDateHeaderContextAction(action.cutoffTimestampMs, action)
+            }
+        }
+    }
+
+    private fun handleDateHeaderContextAction(
+        cutoffTimestampMs: Long,
+        action: HubContextActionStripView.ContextAction,
+    ) {
+        if (cutoffTimestampMs <= 0L) return
+        when (action) {
+            is HubContextActionStripView.ContextAction.MarkPriorRead -> {
+                callbacks?.onMarkPriorRead(action.cutoffTimestampMs)
+            }
+            is HubContextActionStripView.ContextAction.DeletePrior -> {
+                callbacks?.onDeletePrior(action.cutoffTimestampMs)
+                showUndoDeleteBar()
+                Toast.makeText(
+                    context,
+                    R.string.hub_toast_prior_deleted,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            else -> Unit
         }
     }
 
@@ -2772,31 +2862,32 @@ class HubPageView @JvmOverloads constructor(
         )
     }
 
-    private fun showStickyDateHeaderActionsDialog(cutoffTimestampMs: Long, label: String) {
-        if (cutoffTimestampMs <= 0L) return
-        val options = arrayOf(
-            context.getString(R.string.hub_menu_mark_prior_read),
-            context.getString(R.string.hub_menu_delete_prior),
+    private fun openDateHeaderContextMenu(
+        cutoffTimestampMs: Long,
+        label: String,
+        headerStableId: String?,
+        rawX: Float,
+        rawY: Float,
+    ) {
+        dismissPostReturnRowActions(animate = false)
+        if (multiSelectMode || cutoffTimestampMs <= 0L) return
+        if (!recyclerView.isTouchCurrentlyDown || contextStrip.isOpen) return
+        closeTransientPopupsExcept(keepDrawer = false)
+        val resolvedHighlightId = headerStableId
+            ?: adapter?.findDateHeaderStableId(cutoffTimestampMs, label)
+        adapter?.setHighlightedItemId(resolvedHighlightId)
+        val effectiveRawX = if (rawX > 0f) rawX else recyclerView.lastTouchRawX
+        val effectiveRawY = if (rawY > 0f) rawY else recyclerView.lastTouchRawY
+        contextStrip.showForDateHeader(
+            cutoffTimestampMs = cutoffTimestampMs,
+            label = label,
+            highlightId = resolvedHighlightId,
+            initialRawX = effectiveRawX,
+            initialRawY = effectiveRawY,
         )
-        showTrackedHubDialog(
-            AlertDialog.Builder(context)
-                .setTitle(label)
-                .setItems(options) { _, which ->
-                    when (which) {
-                        0 -> callbacks?.onMarkPriorRead(cutoffTimestampMs)
-                        1 -> {
-                            callbacks?.onDeletePrior(cutoffTimestampMs)
-                            showUndoDeleteBar()
-                            Toast.makeText(
-                                context,
-                                R.string.hub_toast_prior_deleted,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                }
-                .setNegativeButton(R.string.action_cancel, null),
-        )
+        contextStrip.requestFocus()
+        recyclerView.engagePressHoldContextMode()
+        notifyBackTargetStateChanged()
     }
 
     private fun showInlineCalendarRsvpPopup(item: HubItem) {
@@ -3170,7 +3261,7 @@ class HubPageView @JvmOverloads constructor(
         var onForwardContextGesture: ((Float, Float, Int) -> Boolean)? = null
 
         var findStickyHeaderHit: ((Float, Float) -> Pair<Long, String>?)? = null
-        var onStickyHeaderLongPressed: ((Long, String) -> Unit)? = null
+        var onStickyHeaderLongPressed: ((Long, String, Float, Float) -> Unit)? = null
 
         var canPullCalendar: () -> Boolean = { true }
         var onPullDownCalendarStart: (() -> Unit)? = null
@@ -3185,20 +3276,31 @@ class HubPageView @JvmOverloads constructor(
         private var downLocalY = 0f
         private var downRawX = 0f
         private var downRawY = 0f
+        var lastTouchRawX: Float = 0f
+            private set
+        var lastTouchRawY: Float = 0f
+            private set
         private var drawerDragOriginRawX = 0f
         private var gestureMode = MODE_UNDECIDED
         private var currentPullPx = 0f
         private var needsSuperCancelForHold = false
         private var stickyTapCandidate: Pair<Long, String>? = null
-        private var stickyLongPressFired = false
+        val activeStickyHeaderCandidate: Pair<Long, String>?
+            get() = stickyTapCandidate
         private val stickyLongPressHandler = Handler(Looper.getMainLooper())
         private val stickyLongPressRunnable = Runnable {
             val hit = stickyTapCandidate ?: return@Runnable
-            if (gestureMode == MODE_UNDECIDED && isTouchCurrentlyDown) {
-                stickyLongPressFired = true
+            if ((gestureMode == MODE_UNDECIDED || gestureMode == MODE_VERTICAL_SCROLL) &&
+                isTouchCurrentlyDown
+            ) {
                 stickyTapCandidate = null
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                onStickyHeaderLongPressed?.invoke(hit.first, hit.second)
+                onStickyHeaderLongPressed?.invoke(
+                    hit.first,
+                    hit.second,
+                    lastTouchRawX,
+                    lastTouchRawY,
+                )
             }
         }
         var isTouchCurrentlyDown: Boolean = false
@@ -3254,22 +3356,10 @@ class HubPageView @JvmOverloads constructor(
         override fun dispatchTouchEvent(e: MotionEvent): Boolean {
             val action = e.actionMasked
 
-            // Guard Zinwa P26 capacitive keyboard scroll ("touch_kbd") so diagonal finger flicks
-            // across physical keys scroll the vertical list cleanly without pulling horizontal drawers!
-            if (isFromCapacitiveTouchKeyboard(e)) {
-                cancelStickyLongPressTimer()
-                stickyTapCandidate = null
-                gestureMode = MODE_VERTICAL_SCROLL
-                parent?.requestDisallowInterceptTouchEvent(true)
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    isTouchCurrentlyDown = false
-                    gestureMode = MODE_UNDECIDED
-                }
-                return super.dispatchTouchEvent(e)
-            }
-
-            // 1. Active Press-and-Hold continuous slide-to-peek forwarding (Video 00:34-00:58)
-            if (gestureMode == MODE_CONTEXT_HOLD) {
+            // 1. Active Press-and-Hold continuous slide-to-peek forwarding (protected from P26 touch_kbd)
+            if (gestureMode == MODE_CONTEXT_HOLD && !isFromCapacitiveTouchKeyboard(e)) {
+                lastTouchRawX = e.rawX
+                lastTouchRawY = e.rawY
                 parent?.requestDisallowInterceptTouchEvent(true)
                 if (needsSuperCancelForHold) {
                     needsSuperCancelForHold = false
@@ -3287,6 +3377,24 @@ class HubPageView @JvmOverloads constructor(
                     }
                 }
                 return true
+            }
+
+            // Guard Zinwa P26 capacitive keyboard scroll ("touch_kbd") so diagonal finger flicks
+            // across physical keys scroll the vertical list cleanly without pulling horizontal drawers
+            // or clobbering an active touchscreen MODE_CONTEXT_HOLD / open context menu!
+            if (isFromCapacitiveTouchKeyboard(e)) {
+                if (gestureMode == MODE_CONTEXT_HOLD || isContextStripOpen()) {
+                    return true
+                }
+                cancelStickyLongPressTimer()
+                stickyTapCandidate = null
+                gestureMode = MODE_VERTICAL_SCROLL
+                parent?.requestDisallowInterceptTouchEvent(true)
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    isTouchCurrentlyDown = false
+                    gestureMode = MODE_UNDECIDED
+                }
+                return super.dispatchTouchEvent(e)
             }
 
             // 2. Two-Finger Pinch-to-Filter immediately locks MODE_PINCH (fixing Video 00:22-00:27)
@@ -3323,11 +3431,12 @@ class HubPageView @JvmOverloads constructor(
                     downLocalY = e.y
                     downRawX = e.rawX
                     downRawY = e.rawY
+                    lastTouchRawX = e.rawX
+                    lastTouchRawY = e.rawY
                     drawerDragOriginRawX = e.rawX
                     gestureMode = MODE_UNDECIDED
                     currentPullPx = 0f
                     needsSuperCancelForHold = false
-                    stickyLongPressFired = false
                     cancelStickyLongPressTimer()
                     stickyTapCandidate = findStickyHeaderHit?.invoke(e.x, e.y)
                     if (stickyTapCandidate != null) {
@@ -3342,6 +3451,8 @@ class HubPageView @JvmOverloads constructor(
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    lastTouchRawX = e.rawX
+                    lastTouchRawY = e.rawY
                     trackRawVelocity(e)
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
@@ -3351,9 +3462,6 @@ class HubPageView @JvmOverloads constructor(
                     if (stickyTapCandidate != null && (adx > touchSlop || ady > touchSlop)) {
                         cancelStickyLongPressTimer()
                         stickyTapCandidate = null
-                    }
-                    if (stickyLongPressFired) {
-                        return true
                     }
 
                     if (gestureMode == MODE_UNDECIDED && (adx > earlySlop || ady > earlySlop)) {
@@ -3423,19 +3531,12 @@ class HubPageView @JvmOverloads constructor(
                 }
 
                 MotionEvent.ACTION_UP -> {
+                    lastTouchRawX = e.rawX
+                    lastTouchRawY = e.rawY
                     isTouchCurrentlyDown = false
                     cancelStickyLongPressTimer()
                     trackRawVelocity(e)
-                    val longPressedSticky = stickyLongPressFired
-                    stickyLongPressFired = false
                     stickyTapCandidate = null
-
-                    if (longPressedSticky) {
-                        recycleRawVelocityTracker()
-                        cancelSuperTouchStream(e)
-                        parent?.requestDisallowInterceptTouchEvent(false)
-                        return true
-                    }
 
                     if (gestureMode == MODE_MULTISELECT_BACK) {
                         rawVelocityTracker?.computeCurrentVelocity(1000)
@@ -3474,7 +3575,6 @@ class HubPageView @JvmOverloads constructor(
                 MotionEvent.ACTION_CANCEL -> {
                     isTouchCurrentlyDown = false
                     cancelStickyLongPressTimer()
-                    stickyLongPressFired = false
                     stickyTapCandidate = null
                     recycleRawVelocityTracker()
                     if (gestureMode == MODE_DRAWER_RIGHT) {
@@ -3589,7 +3689,7 @@ class HubPageView @JvmOverloads constructor(
 
     companion object {
         private const val UNDO_BAR_DURATION_MS = 4500L
-        private const val POST_RETURN_ACTIONS_DURATION_MS = 3000L
+        private const val POST_RETURN_ACTIONS_HOLD_MS = 3000L
         private const val EXTERNAL_OPEN_PAUSE_TIMEOUT_MS = 2500L
         private const val COLOR_UNDO_BAR_BG = 0xFF262626.toInt()
         private const val COLOR_UNDO_BAR_BORDER = 0xFF3A3A3A.toInt()

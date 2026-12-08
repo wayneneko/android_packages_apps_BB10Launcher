@@ -8,22 +8,29 @@ package org.p26.bb10launcher.ui.hub
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.StateSet
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
-import android.view.animation.DecelerateInterpolator
+import android.view.ViewConfiguration
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.hub.HubCategory
 import org.p26.bb10launcher.hub.HubItem
 import org.p26.bb10launcher.hub.HubSource
 import org.p26.bb10launcher.hub.HubWorkProfileGuard
@@ -34,29 +41,38 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Authentic BlackBerry 10 OS 10.3 Press-and-Hold Right-Edge Context Action Strip with
- * Continuous Vertical Slide-to-Peek Tooltip Labels (`Video 00:34 - 00:58`).
+ * Authentic Dual-Mode BlackBerry 10 OS 10.3 Right-Edge Context Menu (`PEEK_STRIP`, `SCRUB_ITEM`,
+ * and `EXPANDED_FULL_MENU`), working uniformly for both Hub message rows and date section headers:
  *
- * Visual & Interaction Contract:
- * - Full-height `56dp` dark strip (`R.color.bb10_hub_context_strip_bg`, `1px #333842` left border)
- *   anchored on `Gravity.END`, sliding in from `translationX = +stripWidth -> 0f` in `160ms`.
- * - Contextual actions built dynamically for the active [HubItem] using `22dp` white
- *   [HubCategoryIcons] glyphs; `Delete` (`TRASH`) is always anchored at the bottom slot while
- *   contextual actions stack cleanly in the upper/middle vertical column.
- * - During [handleContinuousGesture]: once the user's finger moves into the right ~45% of the
- *   screen (or slides vertically `>= 12dp` after holding), highlights the slot containing `rawY`
- *   in `#0092CC`, fires [HapticFeedbackConstants.CLOCK_TICK] on slot transitions, and renders a
- *   floating `#FF16181C` tooltip tab (`[Icon]  Action Label`, white bold `13.5sp`, `2dp` radius,
- *   `1px #3A404B` border) protruding immediately to the left of the hovered slot (`y`-centered).
- * - On `ACTION_UP`: triggers the hovered slot immediately and closes; if `hoveredIndex == -1`
- *   (stationary long-press + release), keeps the strip open so the user can tap/scrub any strip
- *   slot directly or tap outside on the left area to dismiss.
+ * 1. [MenuMode.PEEK_STRIP] (Initial Long-Press Hold):
+ *    Slides in ONLY the narrow `58dp` dark vertical icon strip (`hoveredIndex = -1`, no premature
+ *    floating callout pill) while recording `(longPressRawX, longPressRawY)`.
+ * 2. [MenuMode.SCRUB_ITEM] (Hold + Move Finger onto Right Strip):
+ *    Entered only when the user moves onto the right strip zone (`localX >= width - 76dp`; if the
+ *    hold started inside that right `76dp` zone, requires movement `hypot(dx, dy) >= touchSlop`
+ *    first). Highlights the hovered slot in `#0092CC`, fires [HapticFeedbackConstants.CLOCK_TICK],
+ *    and pops out the crisp leftward-protruding BB10 item callout pill (`弹出具体菜单项`). Dragging
+ *    left off the strip (`localX < width - 96dp`) hides the callout; releasing over a hovered slot
+ *    executes it and closes.
+ * 3. [MenuMode.EXPANDED_FULL_MENU] (Immediate Release After Long-Press Without Entering Strip):
+ *    When `ACTION_UP` arrives in [MenuMode.PEEK_STRIP] with total drift `< 36dp`, expands smoothly
+ *    from the `58dp` strip out to `~58%` screen width (`260ms`) with a `#66000000` left dim scrim,
+ *    header (`title/sender` or `date label` + `2dp #0092CC` accent rule), and full clickable action
+ *    list (`localized action label` + `right-aligned action icon`). Supports item tap, scrim tap,
+ *    `1:1` horizontal swipe-right dismiss, and Android predictive gesture-back.
  */
 class HubContextActionStripView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0,
 ) : FrameLayout(context, attrs, defStyleAttr) {
+
+    enum class MenuMode {
+        CLOSED,
+        PEEK_STRIP,
+        SCRUB_ITEM,
+        EXPANDED_FULL_MENU,
+    }
 
     sealed class ContextAction {
         data object ToggleRead : ContextAction()
@@ -74,6 +90,31 @@ class HubContextActionStripView @JvmOverloads constructor(
         data object MuteApp : ContextAction()
         data object SelectMore : ContextAction()
         data object Delete : ContextAction()
+        data class MarkPriorRead(val cutoffTimestampMs: Long) : ContextAction()
+        data class DeletePrior(val cutoffTimestampMs: Long) : ContextAction()
+    }
+
+    private sealed class MenuTarget {
+        abstract val highlightId: String?
+        abstract val headerTitle: String
+        abstract val headerSubtitle: String?
+
+        data class Message(
+            val item: HubItem,
+            override val headerTitle: String,
+            override val headerSubtitle: String?,
+        ) : MenuTarget() {
+            override val highlightId: String = item.id
+        }
+
+        data class DateSection(
+            val cutoffTimestampMs: Long,
+            val label: String,
+            override val highlightId: String?,
+        ) : MenuTarget() {
+            override val headerTitle: String = label
+            override val headerSubtitle: String? = null
+        }
     }
 
     private data class ActionSlotSpec(
@@ -91,28 +132,51 @@ class HubContextActionStripView @JvmOverloads constructor(
     )
 
     var onActionTriggered: ((HubItem, ContextAction) -> Unit)? = null
+    var onDateHeaderActionTriggered: ((Long, ContextAction) -> Unit)? = null
     var onDismissed: (() -> Unit)? = null
     var priorityRuleLookup: ((HubItem) -> Boolean?)? = null
 
-    var isOpen: Boolean = false
+    var mode: MenuMode = MenuMode.CLOSED
         private set
 
+    val isOpen: Boolean
+        get() = mode != MenuMode.CLOSED
+
     val activeItemId: String?
-        get() = if (isOpen) activeItem?.id else null
+        get() = if (isOpen) activeTarget?.highlightId else null
 
     private val d: Float = resources.displayMetrics.density
-    private val decelerate = DecelerateInterpolator()
+    private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val flingCloseVelocityPxPerSec: Float = 520f * d
+    private val enterInterpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+    private val exitInterpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
-    private val stripWidthPx: Int = dp(56f)
+    private val stripWidthPx: Int = dp(58f)
+    private val stripEnterZoneWidthPx: Float = 76f * d
+    private val stripScrubZoneWidthPx: Float = 96f * d
+    private val expandReleaseMaxDriftPx: Float = 36f * d
+    private val shadowWidthPx: Int = dp(12f)
     private val glyphSizePx: Int = dp(22f)
     private val tooltipIconSizePx: Int = dp(20f)
     private val idealSlotHeightPx: Int = dp(52f)
     private val minSlotHeightPx: Int = dp(30f)
-    private val verticalActivateSlopPx: Float = 12f * d
-    private val rightZoneJitterSlopPx: Float = 6f * d
     private val hitEdgeGracePx: Float = 8f * d
+    private val expandedRowMinHeightPx: Int = dp(48f)
+
+    private var currentExpandedWidthPx: Int = computeExpandedWidthPx(resources.displayMetrics.widthPixels)
 
     private val accentColor: Int = ContextCompat.getColor(context, R.color.bb10_accent)
+    private val panelBgColor: Int = ContextCompat.getColor(context, R.color.bb10_hub_context_strip_bg)
+
+    private val dimScrimView: View
+    private val expandedDrawerSheet: LinearLayout
+    private val expandedPanel: LinearLayout
+    private val expandedPanelContent: LinearLayout
+    private val expandedHeaderTitleView: TextView
+    private val expandedHeaderSubtitleView: TextView
+    private val expandedScrollView: ScrollView
+    private val expandedListContainer: LinearLayout
+    private val expandedRowViews = ArrayList<View>(14)
 
     private val stripPanel: FrameLayout
     private val slotsContainer: FrameLayout
@@ -124,18 +188,23 @@ class HubContextActionStripView @JvmOverloads constructor(
     private val dividerViews = ArrayList<View>(14)
     private val screenLoc = IntArray(2)
 
-    private var activeItem: HubItem? = null
+    private var activeTarget: MenuTarget? = null
     private var topInsetPx: Int = 0
     private var bottomInsetPx: Int = 0
     private var hoveredIndex: Int = -1
 
-    // Continuous gesture & post-release open-strip touch tracking
-    private var initialHoldRawY: Float = 0f
-    private var firstMoveRawX: Float = Float.NaN
-    private var startedInRightZone: Boolean = false
-    private var slidePeekEngaged: Boolean = false
-    private var downOutsideStripWhileOpen: Boolean = false
-    private var trackingDirectStripTouch: Boolean = false
+    // Hold-to-scrub & release-to-expand state
+    private var longPressRawX: Float = Float.NaN
+    private var longPressRawY: Float = 0f
+    private var startedInStripZone: Boolean = false
+
+    // Expanded drawer 1:1 rightward swipe-dismiss tracking
+    private var velocityTracker: VelocityTracker? = null
+    private var drawerTouchDownX: Float = 0f
+    private var drawerTouchDownY: Float = 0f
+    private var drawerLastTouchX: Float = 0f
+    private var drawerLastTouchY: Float = 0f
+    private var isDraggingExpandedRight: Boolean = false
 
     init {
         visibility = GONE
@@ -145,20 +214,154 @@ class HubContextActionStripView @JvmOverloads constructor(
         isFocusable = true
         isFocusableInTouchMode = true
 
-        // 1. Floating Slide-to-Peek Tooltip Tab protruding immediately to the left of the strip
+        // 1. Subtle #66000000 left-side dim scrim for EXPANDED_FULL_MENU
+        dimScrimView = View(context).apply {
+            setBackgroundColor(EXPANDED_SCRIM_COLOR)
+            alpha = 0f
+            visibility = GONE
+            isClickable = true
+            isFocusable = false
+            setOnClickListener {
+                if (mode == MenuMode.EXPANDED_FULL_MENU) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    close()
+                }
+            }
+        }
+        addView(
+            dimScrimView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
+
+        // 2. Expanded ~58% Width BB10 Right Context Menu Drawer (Mode 3: EXPANDED_FULL_MENU)
+        expandedDrawerSheet = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = GONE
+            elevation = 10f * d
+            isClickable = false
+            translationX = (currentExpandedWidthPx + shadowWidthPx).toFloat()
+        }
+        val leftDropShadow = View(context).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0x00000000, 0x22000000, 0x62000000),
+            )
+            isClickable = false
+        }
+        expandedDrawerSheet.addView(
+            leftDropShadow,
+            LinearLayout.LayoutParams(shadowWidthPx, LinearLayout.LayoutParams.MATCH_PARENT),
+        )
+
+        expandedPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(EXPANDED_DRAWER_BG_COLOR)
+            isClickable = true
+        }
+        val expandedLeftBorder = View(context).apply {
+            setBackgroundColor(STRIP_LEFT_BORDER_COLOR)
+        }
+        expandedPanel.addView(
+            expandedLeftBorder,
+            LinearLayout.LayoutParams(1, LinearLayout.LayoutParams.MATCH_PARENT),
+        )
+
+        expandedPanelContent = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        val headerBlock = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(14f), dp(16f), dp(11f))
+        }
+        expandedHeaderTitleView = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+        }
+        expandedHeaderSubtitleView = TextView(context).apply {
+            setTextColor(EXPANDED_HEADER_SUBTITLE_COLOR)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            visibility = GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(3f)
+            }
+        }
+        headerBlock.addView(expandedHeaderTitleView)
+        headerBlock.addView(expandedHeaderSubtitleView)
+        expandedPanelContent.addView(
+            headerBlock,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val headerAccentRule = View(context).apply {
+            setBackgroundColor(accentColor)
+        }
+        expandedPanelContent.addView(
+            headerAccentRule,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                max(2, dp(2f)),
+            ),
+        )
+
+        expandedScrollView = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+        }
+        expandedListContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        expandedScrollView.addView(
+            expandedListContainer,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+        expandedPanelContent.addView(
+            expandedScrollView,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        expandedPanel.addView(expandedPanelContent)
+        expandedDrawerSheet.addView(
+            expandedPanel,
+            LinearLayout.LayoutParams(currentExpandedWidthPx, LinearLayout.LayoutParams.MATCH_PARENT),
+        )
+        addView(
+            expandedDrawerSheet,
+            LayoutParams(
+                currentExpandedWidthPx + shadowWidthPx,
+                LayoutParams.MATCH_PARENT,
+                Gravity.END,
+            ),
+        )
+
+        // 3. Floating Specific Item Callout Pill (Mode 2: SCRUB_ITEM — "弹出具体菜单项")
         val tooltipBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 2f * d
+            cornerRadius = 2.5f * d
             setColor(TOOLTIP_BG_COLOR)
-            setStroke(1, TOOLTIP_BORDER_COLOR)
+            setStroke(max(1, dp(1f)), accentColor)
         }
         tooltipCard = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = tooltipBg
-            elevation = 10f * d
-            minimumHeight = dp(40f)
-            setPadding(dp(12f), dp(9f), dp(14f), dp(9f))
+            elevation = 12f * d
+            minimumHeight = dp(42f)
+            setPadding(dp(12f), 0, 0, 0)
             visibility = GONE
             isClickable = false
             isFocusable = false
@@ -166,16 +369,23 @@ class HubContextActionStripView @JvmOverloads constructor(
         tooltipIconView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(tooltipIconSizePx, tooltipIconSizePx).apply {
+                topMargin = dp(9f)
+                bottomMargin = dp(9f)
                 marginEnd = dp(10f)
             }
         }
         tooltipLabelView = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            setPadding(0, dp(9f), dp(13f), dp(9f))
+        }
+        val tooltipRightAccentBar = View(context).apply {
+            setBackgroundColor(accentColor)
+            layoutParams = LinearLayout.LayoutParams(max(3, dp(3f)), LinearLayout.LayoutParams.MATCH_PARENT)
         }
         tooltipCard.addView(tooltipIconView)
         tooltipCard.addView(
@@ -185,6 +395,7 @@ class HubContextActionStripView @JvmOverloads constructor(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ),
         )
+        tooltipCard.addView(tooltipRightAccentBar)
         addView(
             tooltipCard,
             LayoutParams(
@@ -193,14 +404,14 @@ class HubContextActionStripView @JvmOverloads constructor(
                 Gravity.TOP or Gravity.END,
             ).apply {
                 marginStart = dp(12f)
-                marginEnd = stripWidthPx
+                marginEnd = stripWidthPx + dp(4f)
             },
         )
 
-        // 2. Right-edge 56dp full-height dark strip with 1px #333842 left border
+        // 4. Narrow Right-Edge 58dp Dark Vertical Icon Strip (Mode 1: PEEK_STRIP & Mode 2: SCRUB_ITEM)
         stripPanel = FrameLayout(context).apply {
-            setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_context_strip_bg))
-            elevation = 8f * d
+            setBackgroundColor(panelBgColor)
+            elevation = 11f * d
             translationX = stripWidthPx.toFloat()
             isClickable = true
         }
@@ -227,49 +438,113 @@ class HubContextActionStripView @JvmOverloads constructor(
         )
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val totalW = MeasureSpec.getSize(widthMeasureSpec)
+        if (totalW > 0) {
+            syncExpandedDrawerWidth(totalW)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     fun applySystemInsets(topInset: Int, bottomInset: Int) {
         val clampedTop = topInset.coerceAtLeast(0)
         val clampedBottom = bottomInset.coerceAtLeast(0)
-        if (topInsetPx == clampedTop && bottomInsetPx == clampedBottom) return
+        val changed = topInsetPx != clampedTop || bottomInsetPx != clampedBottom
         topInsetPx = clampedTop
         bottomInsetPx = clampedBottom
-        if (slots.isNotEmpty()) {
+        expandedPanelContent.setPadding(0, topInsetPx, 0, bottomInsetPx)
+        if (changed && slots.isNotEmpty()) {
             relayoutSlotBounds()
-            if (hoveredIndex in slots.indices) {
+            if (mode == MenuMode.SCRUB_ITEM && hoveredIndex in slots.indices) {
                 alignTooltipToSlot(slots[hoveredIndex])
             }
         }
     }
 
     fun showForItem(item: HubItem, initialRawY: Float) {
-        val wasOpen = isOpen
-        activeItem = item
-        isOpen = true
+        showForItem(item, Float.NaN, initialRawY)
+    }
 
-        initialHoldRawY = initialRawY
-        firstMoveRawX = Float.NaN
-        startedInRightZone = false
-        slidePeekEngaged = false
-        downOutsideStripWhileOpen = false
-        trackingDirectStripTouch = false
+    fun showForItem(item: HubItem, initialRawX: Float, initialRawY: Float) {
+        val (title, subtitle) = resolveItemHeaderStrings(item)
+        showForTarget(
+            target = MenuTarget.Message(
+                item = item,
+                headerTitle = title,
+                headerSubtitle = subtitle,
+            ),
+            initialRawX = initialRawX,
+            initialRawY = initialRawY,
+        )
+    }
+
+    fun showForDateHeader(
+        cutoffTimestampMs: Long,
+        label: String,
+        highlightId: String?,
+        initialRawX: Float,
+        initialRawY: Float,
+    ) {
+        showForTarget(
+            target = MenuTarget.DateSection(
+                cutoffTimestampMs = cutoffTimestampMs,
+                label = label,
+                highlightId = highlightId,
+            ),
+            initialRawX = initialRawX,
+            initialRawY = initialRawY,
+        )
+    }
+
+    private fun showForTarget(
+        target: MenuTarget,
+        initialRawX: Float,
+        initialRawY: Float,
+    ) {
+        val wasStripAlreadyVisible =
+            (mode == MenuMode.PEEK_STRIP || mode == MenuMode.SCRUB_ITEM) &&
+                stripPanel.visibility == VISIBLE
+
+        cancelAllAnimations()
+        recycleVelocityTracker()
+        isDraggingExpandedRight = false
+
+        activeTarget = target
+        mode = MenuMode.PEEK_STRIP
+
+        longPressRawX = initialRawX
+        longPressRawY = initialRawY
+        if (!initialRawX.isNaN()) {
+            val viewW = currentViewWidth()
+            val (initLocalX, _) = resolveLocalCoords(initialRawX, initialRawY)
+            startedInStripZone = initLocalX >= viewW - stripEnterZoneWidthPx
+        } else {
+            startedInStripZone = false
+        }
+
         hoveredIndex = -1
         tooltipCard.visibility = GONE
+        dimScrimView.alpha = 0f
+        dimScrimView.visibility = GONE
+        expandedDrawerSheet.visibility = GONE
+        expandedDrawerSheet.translationX = expandedClosedTranslationX()
 
-        rebuildSlotsForItem(item)
+        syncExpandedDrawerWidth(currentViewWidth())
+        rebuildMenuForTarget(target)
         relayoutSlotBounds()
 
         visibility = VISIBLE
-        bringToFront()
 
-        stripPanel.animate().cancel()
-        if (!wasOpen) {
+        stripPanel.visibility = VISIBLE
+        stripPanel.alpha = 1f
+        if (!wasStripAlreadyVisible) {
             stripPanel.translationX = stripWidthPx.toFloat()
             tooltipCard.translationX = stripWidthPx.toFloat()
         }
         stripPanel.animate()
             .translationX(0f)
-            .setDuration(OPEN_DURATION_MS)
-            .setInterpolator(decelerate)
+            .setDuration(OPEN_STRIP_DURATION_MS)
+            .setInterpolator(enterInterpolator)
             .setUpdateListener {
                 tooltipCard.translationX = stripPanel.translationX
             }
@@ -281,82 +556,84 @@ class HubContextActionStripView @JvmOverloads constructor(
 
     fun handleContinuousGesture(rawX: Float, rawY: Float, actionMasked: Int): Boolean {
         if (!isOpen) return false
+        if (mode == MenuMode.EXPANDED_FULL_MENU) {
+            return false
+        }
 
         val viewWidth = currentViewWidth()
-        getLocationOnScreen(screenLoc)
-        val localX = rawX - screenLoc[0]
-        val localY = rawY - screenLoc[1]
+        val (localX, localY) = resolveLocalCoords(rawX, rawY)
 
         when (actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                initialHoldRawY = rawY
-                firstMoveRawX = rawX
-                trackingDirectStripTouch = localX >= viewWidth - stripWidthPx
-                if (trackingDirectStripTouch) {
-                    downOutsideStripWhileOpen = false
-                    slidePeekEngaged = true
-                    val hitIdx = findSlotIndexAtLocalY(localY)
-                    setHoveredSlot(hitIdx, playHaptic = true)
+                longPressRawX = rawX
+                longPressRawY = rawY
+                startedInStripZone = localX >= viewWidth - stripEnterZoneWidthPx
+                if (localX >= viewWidth - stripWidthPx) {
+                    mode = MenuMode.SCRUB_ITEM
+                    setHoveredSlot(findSlotIndexAtLocalY(localY), playHaptic = true)
                 } else {
-                    downOutsideStripWhileOpen = true
-                    startedInRightZone = localX >= viewWidth * RIGHT_ACTIVATE_FRACTION
-                    slidePeekEngaged = false
+                    mode = MenuMode.PEEK_STRIP
                     setHoveredSlot(-1, playHaptic = false)
                 }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (trackingDirectStripTouch) {
-                    if (localX < viewWidth - stripWidthPx * DIRECT_STRIP_CANCEL_MULTIPLIER) {
+                if (longPressRawX.isNaN()) {
+                    longPressRawX = rawX
+                    startedInStripZone = localX >= viewWidth - stripEnterZoneWidthPx
+                }
+
+                if (mode == MenuMode.PEEK_STRIP) {
+                    val dx = rawX - longPressRawX
+                    val dy = rawY - longPressRawY
+                    val drift = hypot(dx, dy)
+                    val inStripEnterZone = localX >= viewWidth - stripEnterZoneWidthPx
+                    val pullingAwayLeft =
+                        startedInStripZone && dx < -touchSlopPx * 0.5f && abs(dx) > abs(dy)
+                    if (inStripEnterZone && drift >= touchSlopPx && !pullingAwayLeft) {
+                        mode = MenuMode.SCRUB_ITEM
+                    }
+                }
+
+                if (mode == MenuMode.SCRUB_ITEM) {
+                    if (localX >= viewWidth - stripScrubZoneWidthPx) {
+                        val hitIdx = findSlotIndexAtLocalY(localY)
+                        setHoveredSlot(hitIdx, playHaptic = true)
+                    } else {
                         setHoveredSlot(-1, playHaptic = false)
-                    } else {
-                        setHoveredSlot(findSlotIndexAtLocalY(localY), playHaptic = true)
                     }
-                    return true
-                }
-
-                if (downOutsideStripWhileOpen) {
-                    if (localX >= viewWidth * RIGHT_ACTIVATE_FRACTION) {
-                        downOutsideStripWhileOpen = false
-                        slidePeekEngaged = true
-                    } else {
-                        return true
-                    }
-                }
-
-                if (firstMoveRawX.isNaN()) {
-                    firstMoveRawX = rawX
-                    startedInRightZone = localX >= viewWidth * RIGHT_ACTIVATE_FRACTION
-                }
-
-                if (!slidePeekEngaged) {
-                    val dyFromHold = abs(rawY - initialHoldRawY)
-                    val dxFromFirst = abs(rawX - firstMoveRawX)
-                    val inRightZone = localX >= viewWidth * RIGHT_ACTIVATE_FRACTION
-                    val enteredRightZone = inRightZone &&
-                        (!startedInRightZone || hypot(dxFromFirst, dyFromHold) >= rightZoneJitterSlopPx)
-                    val slidVertically = dyFromHold >= verticalActivateSlopPx
-                    if (enteredRightZone || slidVertically) {
-                        slidePeekEngaged = true
-                    }
-                }
-
-                if (slidePeekEngaged) {
-                    val hitIdx = findSlotIndexAtLocalY(localY)
-                    setHoveredSlot(hitIdx, playHaptic = true)
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
-                val selectedIdx = hoveredIndex
-                resetGestureState()
+                when (mode) {
+                    MenuMode.PEEK_STRIP -> {
+                        val originX = if (longPressRawX.isNaN()) rawX else longPressRawX
+                        val drift = hypot(rawX - originX, rawY - longPressRawY)
+                        if (drift < expandReleaseMaxDriftPx) {
+                            transitionToExpandedFullMenu()
+                        } else {
+                            close()
+                        }
+                    }
 
-                if (selectedIdx in slots.indices) {
-                    triggerSlot(slots[selectedIdx])
-                } else {
-                    close()
+                    MenuMode.SCRUB_ITEM -> {
+                        if (localX < viewWidth - stripScrubZoneWidthPx) {
+                            setHoveredSlot(-1, playHaptic = false)
+                        }
+                        val selectedIdx = hoveredIndex
+                        if (selectedIdx in slots.indices) {
+                            triggerAction(slots[selectedIdx].spec.action)
+                        } else {
+                            close()
+                        }
+                    }
+
+                    MenuMode.EXPANDED_FULL_MENU,
+                    MenuMode.CLOSED,
+                    -> Unit
                 }
                 return true
             }
@@ -369,68 +646,330 @@ class HubContextActionStripView @JvmOverloads constructor(
         return true
     }
 
-    fun close() {
-        if (!isOpen) return
-        isOpen = false
-        activeItem = null
+    private fun transitionToExpandedFullMenu() {
+        if (!isOpen || activeTarget == null) return
+        val viewW = currentViewWidth()
+        syncExpandedDrawerWidth(viewW)
+
+        val visibleStripW = (stripWidthPx - stripPanel.translationX)
+            .coerceIn(0f, stripWidthPx.toFloat())
+        val startTx = (currentExpandedWidthPx - visibleStripW).coerceAtLeast(0f)
+
         setHoveredSlot(-1, playHaptic = false)
         resetGestureState()
-        parent?.requestDisallowInterceptTouchEvent(false)
-        onDismissed?.invoke()
+        cancelAllAnimations()
 
-        stripPanel.animate().cancel()
+        mode = MenuMode.EXPANDED_FULL_MENU
+        expandedScrollView.scrollTo(0, 0)
+        if (!hasFocus()) {
+            requestFocus()
+        }
+
+        dimScrimView.alpha = 0f
+        dimScrimView.visibility = VISIBLE
+
+        expandedDrawerSheet.translationX = startTx
+        expandedPanelContent.alpha = 0f
+        expandedDrawerSheet.visibility = VISIBLE
+
+        expandedDrawerSheet.animate()
+            .translationX(0f)
+            .setDuration(EXPAND_FULL_MENU_DURATION_MS)
+            .setInterpolator(enterInterpolator)
+            .withEndAction(null)
+            .start()
+
+        expandedPanelContent.animate()
+            .alpha(1f)
+            .setStartDelay(25L)
+            .setDuration(EXPAND_FULL_MENU_DURATION_MS - 35L)
+            .setInterpolator(enterInterpolator)
+            .start()
+
+        dimScrimView.animate()
+            .alpha(1f)
+            .setDuration(EXPAND_FULL_MENU_DURATION_MS)
+            .setInterpolator(enterInterpolator)
+            .start()
+
         stripPanel.animate()
-            .translationX(stripWidthPx.toFloat())
-            .setDuration(CLOSE_DURATION_MS)
-            .setInterpolator(decelerate)
+            .alpha(0f)
+            .setDuration(140L)
+            .setInterpolator(enterInterpolator)
             .setUpdateListener(null)
             .withEndAction {
-                if (!isOpen) {
-                    visibility = GONE
+                if (mode == MenuMode.EXPANDED_FULL_MENU) {
+                    stripPanel.visibility = GONE
                 }
             }
             .start()
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isOpen) {
-            parent?.requestDisallowInterceptTouchEvent(true)
+    fun close() {
+        if (!isOpen) return
+        val closingMode = mode
+        mode = MenuMode.CLOSED
+        activeTarget = null
+        setHoveredSlot(-1, playHaptic = false)
+        resetGestureState()
+        isDraggingExpandedRight = false
+        recycleVelocityTracker()
+        parent?.requestDisallowInterceptTouchEvent(false)
+        cancelAllAnimations()
+        onDismissed?.invoke()
+
+        if (closingMode == MenuMode.EXPANDED_FULL_MENU) {
+            stripPanel.visibility = GONE
+            stripPanel.alpha = 0f
+            val targetTx = expandedClosedTranslationX()
+            val remainingFraction = if (targetTx > 0f) {
+                ((targetTx - expandedDrawerSheet.translationX) / targetTx).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+            val duration = (CLOSE_EXPANDED_DURATION_MS * remainingFraction)
+                .toLong()
+                .coerceIn(95L, CLOSE_EXPANDED_DURATION_MS)
+
+            dimScrimView.animate()
+                .alpha(0f)
+                .setDuration(duration)
+                .setInterpolator(exitInterpolator)
+                .start()
+
+            expandedDrawerSheet.animate()
+                .translationX(targetTx)
+                .setDuration(duration)
+                .setInterpolator(exitInterpolator)
+                .withEndAction {
+                    if (!isOpen) {
+                        resetClosedVisualsImmediate()
+                    }
+                }
+                .start()
+        } else {
+            expandedDrawerSheet.visibility = GONE
+            dimScrimView.visibility = GONE
+            stripPanel.animate()
+                .translationX(stripWidthPx.toFloat())
+                .setDuration(CLOSE_STRIP_DURATION_MS)
+                .setInterpolator(exitInterpolator)
+                .setUpdateListener(null)
+                .withEndAction {
+                    if (!isOpen) {
+                        resetClosedVisualsImmediate()
+                    }
+                }
+                .start()
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (!isOpen) return false
+        parent?.requestDisallowInterceptTouchEvent(true)
         return super.dispatchTouchEvent(ev)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (isOpen) return true
+        if (!isOpen) return super.onInterceptTouchEvent(ev)
+
+        if (mode == MenuMode.PEEK_STRIP || mode == MenuMode.SCRUB_ITEM) {
+            return true
+        }
+
+        // In EXPANDED_FULL_MENU, let taps & vertical scrolling flow to child rows / dimScrimView
+        // unless the user drags horizontally rightward to swipe-dismiss the drawer 1:1.
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetVelocityTracker(ev)
+                drawerTouchDownX = ev.x
+                drawerTouchDownY = ev.y
+                drawerLastTouchX = ev.x
+                drawerLastTouchY = ev.y
+                isDraggingExpandedRight = false
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
+                val dx = ev.x - drawerTouchDownX
+                val dy = ev.y - drawerTouchDownY
+                drawerLastTouchX = ev.x
+                drawerLastTouchY = ev.y
+                if (!isDraggingExpandedRight &&
+                    dx > touchSlopPx &&
+                    dx > abs(dy) * 1.1f
+                ) {
+                    isDraggingExpandedRight = true
+                    cancelAllAnimations()
+                    settleExpandedVisualLayerAfterCancel()
+                    return true
+                }
+            }
+
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+            -> {
+                isDraggingExpandedRight = false
+                recycleVelocityTracker()
+            }
+        }
         return super.onInterceptTouchEvent(ev)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isOpen) return false
-        return handleContinuousGesture(event.rawX, event.rawY, event.actionMasked)
+
+        if (mode == MenuMode.PEEK_STRIP || mode == MenuMode.SCRUB_ITEM) {
+            return handleContinuousGesture(event.rawX, event.rawY, event.actionMasked)
+        }
+
+        // Mode 3: EXPANDED_FULL_MENU 1:1 horizontal swipe-right dismiss
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetVelocityTracker(event)
+                drawerTouchDownX = event.x
+                drawerTouchDownY = event.y
+                drawerLastTouchX = event.x
+                drawerLastTouchY = event.y
+                isDraggingExpandedRight = false
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(event)
+                val stepDx = event.x - drawerLastTouchX
+                drawerLastTouchX = event.x
+                drawerLastTouchY = event.y
+
+                if (!isDraggingExpandedRight) {
+                    val dx = event.x - drawerTouchDownX
+                    val dy = event.y - drawerTouchDownY
+                    if (dx > touchSlopPx && dx > abs(dy) * 1.1f) {
+                        isDraggingExpandedRight = true
+                        cancelAllAnimations()
+                        settleExpandedVisualLayerAfterCancel()
+                    }
+                }
+
+                if (isDraggingExpandedRight) {
+                    val maxTx = expandedClosedTranslationX().coerceAtLeast(1f)
+                    val nextTx = (expandedDrawerSheet.translationX + stepDx).coerceIn(0f, maxTx)
+                    expandedDrawerSheet.translationX = nextTx
+                    dimScrimView.alpha = (1f - nextTx / maxTx).coerceIn(0f, 1f)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                recycleVelocityTracker()
+
+                if (isDraggingExpandedRight) {
+                    isDraggingExpandedRight = false
+                    val shouldClose = vx > flingCloseVelocityPxPerSec ||
+                        (vx >= -flingCloseVelocityPxPerSec &&
+                            expandedDrawerSheet.translationX > currentExpandedWidthPx * 0.25f)
+                    if (shouldClose) {
+                        close()
+                    } else {
+                        snapExpandedOpen()
+                    }
+                } else if (event.x < currentViewWidth() - currentExpandedWidthPx) {
+                    close()
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                recycleVelocityTracker()
+                if (isDraggingExpandedRight) {
+                    isDraggingExpandedRight = false
+                    if (expandedDrawerSheet.translationX > currentExpandedWidthPx * 0.5f) {
+                        close()
+                    } else {
+                        snapExpandedOpen()
+                    }
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     fun onPredictiveBackProgressed(progress: Float) {
         if (!isOpen) return
-        stripPanel.animate().cancel()
-        val tx = (progress.coerceIn(0f, 1f) * stripWidthPx * 0.65f).coerceIn(0f, stripWidthPx.toFloat())
-        stripPanel.translationX = tx
-        tooltipCard.translationX = tx
+        val clamped = progress.coerceIn(0f, 1f)
+        if (mode == MenuMode.EXPANDED_FULL_MENU) {
+            if (isDraggingExpandedRight) return
+            cancelAllAnimations()
+            settleExpandedVisualLayerAfterCancel()
+            val maxTx = expandedClosedTranslationX().coerceAtLeast(1f)
+            val tx = (clamped * maxTx * 0.65f).coerceIn(0f, maxTx)
+            expandedDrawerSheet.translationX = tx
+            dimScrimView.alpha = (1f - tx / maxTx).coerceIn(0f, 1f)
+        } else {
+            stripPanel.animate().cancel()
+            val tx = (clamped * stripWidthPx * 0.65f).coerceIn(0f, stripWidthPx.toFloat())
+            stripPanel.translationX = tx
+            tooltipCard.translationX = tx
+        }
     }
 
     fun onPredictiveBackCancelled() {
         if (!isOpen) return
-        stripPanel.animate().cancel()
-        stripPanel.animate()
-            .translationX(0f)
-            .setDuration(130L)
-            .setInterpolator(decelerate)
-            .setUpdateListener {
-                tooltipCard.translationX = stripPanel.translationX
+        if (mode == MenuMode.EXPANDED_FULL_MENU) {
+            if (!isDraggingExpandedRight) {
+                snapExpandedOpen()
             }
-            .withEndAction {
-                tooltipCard.translationX = 0f
-            }
-            .start()
+        } else {
+            stripPanel.animate().cancel()
+            stripPanel.animate()
+                .translationX(0f)
+                .setDuration(140L)
+                .setInterpolator(enterInterpolator)
+                .setUpdateListener {
+                    tooltipCard.translationX = stripPanel.translationX
+                }
+                .withEndAction {
+                    tooltipCard.translationX = 0f
+                }
+                .start()
+        }
+    }
+
+    override fun focusSearch(focused: View?, direction: Int): View {
+        val candidate = super.focusSearch(focused, direction)
+        if (!isOpen) {
+            return candidate ?: (focused ?: this)
+        }
+        if (candidate != null && isDescendantOfThis(candidate)) {
+            return candidate
+        }
+        return focused?.takeIf { isDescendantOfThis(it) }
+            ?: expandedRowViews.firstOrNull()?.takeIf { mode == MenuMode.EXPANDED_FULL_MENU }
+            ?: this
+    }
+
+    private fun isDescendantOfThis(view: View): Boolean {
+        var cur: View? = view
+        while (cur != null) {
+            if (cur === this) return true
+            cur = cur.parent as? View
+        }
+        return false
+    }
+
+    private fun ensureExpandedRowVisible(row: View) {
+        val viewportH = expandedScrollView.height
+        if (viewportH <= 0) return
+        val curY = expandedScrollView.scrollY
+        if (row.top < curY) {
+            expandedScrollView.smoothScrollTo(0, row.top)
+        } else if (row.bottom > curY + viewportH) {
+            expandedScrollView.smoothScrollTo(0, row.bottom - viewportH)
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -440,29 +979,81 @@ class HubContextActionStripView @JvmOverloads constructor(
                     close()
                     return true
                 }
+
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_TAB,
+                -> {
+                    return true
+                }
+
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (slots.isNotEmpty()) {
+                    if (mode == MenuMode.EXPANDED_FULL_MENU) {
+                        if (expandedRowViews.isNotEmpty()) {
+                            val currentFocused = findFocus()
+                            val curIdx = expandedRowViews.indexOf(currentFocused)
+                            val nextIdx = if (curIdx < 0) {
+                                0
+                            } else {
+                                (curIdx + 1).coerceAtMost(expandedRowViews.lastIndex)
+                            }
+                            expandedRowViews[nextIdx].let { target ->
+                                target.requestFocus()
+                                ensureExpandedRowVisible(target)
+                            }
+                        }
+                        return true
+                    } else if (slots.isNotEmpty()) {
+                        mode = MenuMode.SCRUB_ITEM
                         val next = (hoveredIndex + 1).coerceIn(0, slots.lastIndex)
                         setHoveredSlot(next, playHaptic = true)
                         return true
                     }
                 }
+
                 KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (slots.isNotEmpty()) {
+                    if (mode == MenuMode.EXPANDED_FULL_MENU) {
+                        if (expandedRowViews.isNotEmpty()) {
+                            val currentFocused = findFocus()
+                            val curIdx = expandedRowViews.indexOf(currentFocused)
+                            val prevIdx = if (curIdx < 0) {
+                                expandedRowViews.lastIndex
+                            } else {
+                                (curIdx - 1).coerceAtLeast(0)
+                            }
+                            expandedRowViews[prevIdx].let { target ->
+                                target.requestFocus()
+                                ensureExpandedRowVisible(target)
+                            }
+                        }
+                        return true
+                    } else if (slots.isNotEmpty()) {
+                        mode = MenuMode.SCRUB_ITEM
                         val prev = if (hoveredIndex <= 0) 0 else hoveredIndex - 1
                         setHoveredSlot(prev, playHaptic = true)
                         return true
                     }
                 }
+
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER,
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 -> {
-                    if (hoveredIndex in slots.indices) {
-                        triggerSlot(slots[hoveredIndex])
+                    if (mode != MenuMode.EXPANDED_FULL_MENU && hoveredIndex in slots.indices) {
+                        triggerAction(slots[hoveredIndex].spec.action)
                         return true
                     }
                 }
+            }
+        }
+        if (isOpen && event.action == KeyEvent.ACTION_UP) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_TAB,
+                -> return true
             }
         }
         return super.dispatchKeyEvent(event)
@@ -470,25 +1061,144 @@ class HubContextActionStripView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0 && slots.isNotEmpty()) {
-            relayoutSlotBounds()
-            if (hoveredIndex in slots.indices) {
-                alignTooltipToSlot(slots[hoveredIndex])
+        if (w > 0 && h > 0) {
+            syncExpandedDrawerWidth(w)
+            if (slots.isNotEmpty()) {
+                relayoutSlotBounds()
+                if (mode == MenuMode.SCRUB_ITEM && hoveredIndex in slots.indices) {
+                    alignTooltipToSlot(slots[hoveredIndex])
+                }
             }
         }
     }
 
     override fun onDetachedFromWindow() {
-        stripPanel.animate().cancel()
+        val wasOpen = isOpen
+        cancelAllAnimations()
+        recycleVelocityTracker()
+        isDraggingExpandedRight = false
+        setHoveredSlot(-1, playHaptic = false)
+        resetGestureState()
+        if (wasOpen) {
+            mode = MenuMode.CLOSED
+            activeTarget = null
+            parent?.requestDisallowInterceptTouchEvent(false)
+            onDismissed?.invoke()
+        }
+        resetClosedVisualsImmediate()
         super.onDetachedFromWindow()
     }
 
-    private fun rebuildSlotsForItem(item: HubItem) {
+    private fun resetClosedVisualsImmediate() {
+        expandedDrawerSheet.visibility = GONE
+        expandedDrawerSheet.translationX = expandedClosedTranslationX()
+        dimScrimView.visibility = GONE
+        dimScrimView.alpha = 0f
+        stripPanel.visibility = GONE
+        stripPanel.translationX = stripWidthPx.toFloat()
+        tooltipCard.visibility = GONE
+        visibility = GONE
+    }
+
+    private fun settleExpandedVisualLayerAfterCancel() {
+        stripPanel.visibility = GONE
+        stripPanel.alpha = 0f
+        expandedPanelContent.alpha = 1f
+    }
+
+    private fun snapExpandedOpen() {
+        cancelAllAnimations()
+        settleExpandedVisualLayerAfterCancel()
+        expandedDrawerSheet.animate()
+            .translationX(0f)
+            .setDuration(170L)
+            .setInterpolator(enterInterpolator)
+            .start()
+        dimScrimView.animate()
+            .alpha(1f)
+            .setDuration(170L)
+            .setInterpolator(enterInterpolator)
+            .start()
+    }
+
+    private fun cancelAllAnimations() {
+        stripPanel.animate().setUpdateListener(null).withEndAction(null).cancel()
+        expandedDrawerSheet.animate().withEndAction(null).cancel()
+        expandedPanelContent.animate().cancel()
+        dimScrimView.animate().cancel()
+    }
+
+    private fun syncExpandedDrawerWidth(totalWidth: Int) {
+        if (totalWidth <= 0) return
+        val targetW = computeExpandedWidthPx(totalWidth)
+        if (targetW != currentExpandedWidthPx) {
+            val closedOrNotExpanded = mode != MenuMode.EXPANDED_FULL_MENU
+            currentExpandedWidthPx = targetW
+            (expandedPanel.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = targetW
+                expandedPanel.layoutParams = lp
+            }
+            (expandedDrawerSheet.layoutParams as? LayoutParams)?.let { lp ->
+                lp.width = targetW + shadowWidthPx
+                expandedDrawerSheet.layoutParams = lp
+            }
+            if (closedOrNotExpanded) {
+                expandedDrawerSheet.translationX = expandedClosedTranslationX()
+            }
+        }
+    }
+
+    private fun computeExpandedWidthPx(totalWidth: Int): Int {
+        return (totalWidth * EXPANDED_WIDTH_FRACTION)
+            .roundToInt()
+            .coerceAtLeast(dp(210f))
+    }
+
+    private fun expandedClosedTranslationX(): Float {
+        return (currentExpandedWidthPx + shadowWidthPx).toFloat()
+    }
+
+    private fun resolveItemHeaderStrings(item: HubItem): Pair<String, String?> {
+        val isCallRow = item.source == HubSource.CALL ||
+            item.category == HubCategory.MISSED_CALL ||
+            item.category == HubCategory.CALL
+        val primary = item.title.ifBlank {
+            item.appName.ifBlank {
+                context.getString(
+                    if (isCallRow) R.string.hub_unknown_caller else R.string.hub_unknown_sender,
+                )
+            }
+        }
+        val secondaryCandidate = item.subText.trim().takeIf { it.isNotEmpty() && it != primary }
+            ?: item.body.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                ?.takeIf { it != primary }
+        return primary to secondaryCandidate
+    }
+
+    private fun rebuildMenuForTarget(target: MenuTarget) {
         slots.clear()
         dividerViews.clear()
         slotsContainer.removeAllViews()
+        expandedRowViews.clear()
+        expandedListContainer.removeAllViews()
 
-        val specs = buildActionSpecs(item)
+        expandedHeaderTitleView.text = target.headerTitle
+        val subtitle = target.headerSubtitle
+        if (!subtitle.isNullOrBlank()) {
+            expandedHeaderSubtitleView.text = subtitle
+            expandedHeaderSubtitleView.visibility = VISIBLE
+        } else {
+            expandedHeaderSubtitleView.text = ""
+            expandedHeaderSubtitleView.visibility = GONE
+        }
+
+        val specs = when (target) {
+            is MenuTarget.Message -> buildMessageActionSpecs(target.item)
+            is MenuTarget.DateSection -> buildDateHeaderActionSpecs(target.cutoffTimestampMs)
+        }
+
         for ((index, spec) in specs.withIndex()) {
             val slotView = buildSlotView(spec)
             slotsContainer.addView(
@@ -497,7 +1207,6 @@ class HubContextActionStripView @JvmOverloads constructor(
             )
             slots.add(BoundSlot(spec = spec, view = slotView))
 
-            // Add subtle 1px horizontal divider above subsequent upper slots & above bottom Delete
             if (index > 0) {
                 val divider = View(context).apply {
                     setBackgroundColor(SLOT_DIVIDER_COLOR)
@@ -508,10 +1217,44 @@ class HubContextActionStripView @JvmOverloads constructor(
                 )
                 dividerViews.add(divider)
             }
+
+            val expandedRow = buildExpandedMenuRow(spec)
+            expandedRowViews.add(expandedRow)
+            expandedListContainer.addView(
+                expandedRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            expandedListContainer.addView(
+                View(context).apply {
+                    setBackgroundColor(EXPANDED_ROW_DIVIDER_COLOR)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        1,
+                    )
+                },
+            )
         }
     }
 
-    private fun buildActionSpecs(item: HubItem): List<ActionSlotSpec> {
+    private fun buildDateHeaderActionSpecs(cutoffTimestampMs: Long): List<ActionSlotSpec> {
+        return listOf(
+            ActionSlotSpec(
+                action = ContextAction.MarkPriorRead(cutoffTimestampMs),
+                glyph = HubCategoryIcons.Glyph.MARK_READ,
+                label = context.getString(R.string.hub_menu_mark_prior_read),
+            ),
+            ActionSlotSpec(
+                action = ContextAction.DeletePrior(cutoffTimestampMs),
+                glyph = HubCategoryIcons.Glyph.TRASH,
+                label = context.getString(R.string.hub_menu_delete_prior),
+            ),
+        )
+    }
+
+    private fun buildMessageActionSpecs(item: HubItem): List<ActionSlotSpec> {
         val result = ArrayList<ActionSlotSpec>(13)
 
         // 1. ToggleRead (M)
@@ -652,7 +1395,7 @@ class HubContextActionStripView @JvmOverloads constructor(
             }
         }
 
-        // 4. Contact actions (Call / SendSms / AddContact / ViewContact)
+        // 4. Contact actions (Call / SendSms / AddContact)
         if (!item.contactAddress.isNullOrBlank()) {
             if (!item.contactAddress.contains('@')) {
                 result.add(
@@ -721,8 +1464,7 @@ class HubContextActionStripView @JvmOverloads constructor(
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                val matching = slots.firstOrNull { it.view === this } ?: return@setOnClickListener
-                triggerSlot(matching)
+                triggerAction(spec.action)
             }
         }
         val iconView = ImageView(context).apply {
@@ -734,6 +1476,69 @@ class HubContextActionStripView @JvmOverloads constructor(
             LayoutParams(glyphSizePx, glyphSizePx, Gravity.CENTER),
         )
         return slotFrame
+    }
+
+    private fun buildExpandedMenuRow(spec: ActionSlotSpec): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = expandedRowMinHeightPx
+            background = createExpandedRowSelector()
+            contentDescription = spec.label
+            setPadding(dp(16f), dp(10f), dp(17f), dp(10f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                triggerAction(spec.action)
+            }
+        }
+
+        val labelView = TextView(context).apply {
+            text = spec.label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f,
+            ).apply {
+                marginEnd = dp(12f)
+            }
+        }
+
+        val iconView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageDrawable(HubCategoryIcons.createDrawable(spec.glyph, spec.iconTint))
+            layoutParams = LinearLayout.LayoutParams(glyphSizePx, glyphSizePx)
+        }
+
+        row.addView(labelView)
+        row.addView(iconView)
+        return row
+    }
+
+    private fun createExpandedRowSelector(): Drawable {
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(accentColor)
+        }
+        val focused = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0x380092CC)
+            setStroke(max(1, dp(1.5f)), accentColor)
+        }
+        val idle = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.TRANSPARENT)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(StateSet.WILD_CARD, idle)
+        }
     }
 
     private fun relayoutSlotBounds() {
@@ -750,7 +1555,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         val upperCount = totalCount - 1
         val deleteIndex = totalCount - 1
 
-        // Anchor Delete slot at the bottom
+        // Anchor Delete / DeletePrior slot at the bottom
         val deleteBottom = safeBottom
         val deleteTop = deleteBottom - slotHeight
 
@@ -849,7 +1654,7 @@ class HubContextActionStripView @JvmOverloads constructor(
 
         hoveredIndex = newIndex
 
-        if (newIndex in slots.indices) {
+        if (newIndex in slots.indices && mode == MenuMode.SCRUB_ITEM) {
             val slot = slots[newIndex]
             slot.view.setBackgroundColor(accentColor)
             if (playHaptic) {
@@ -863,7 +1668,7 @@ class HubContextActionStripView @JvmOverloads constructor(
 
     private fun showTooltipForSlot(slot: BoundSlot) {
         tooltipIconView.setImageDrawable(
-            HubCategoryIcons.createDrawable(slot.spec.glyph, Color.WHITE),
+            HubCategoryIcons.createDrawable(slot.spec.glyph, slot.spec.iconTint),
         )
         tooltipLabelView.text = slot.spec.label
         tooltipCard.translationX = stripPanel.translationX
@@ -874,58 +1679,86 @@ class HubContextActionStripView @JvmOverloads constructor(
     private fun alignTooltipToSlot(slot: BoundSlot) {
         val viewW = currentViewWidth()
         val viewH = currentViewHeight()
-        val maxTooltipW = max(dp(120f), viewW - stripWidthPx - dp(16f))
+        val maxTooltipW = max(dp(120f), viewW - stripWidthPx - dp(20f))
+        tooltipLabelView.maxWidth = max(dp(72f), maxTooltipW - dp(48f))
         tooltipCard.measure(
             MeasureSpec.makeMeasureSpec(maxTooltipW, MeasureSpec.AT_MOST),
             MeasureSpec.makeMeasureSpec(dp(72f), MeasureSpec.AT_MOST),
         )
-        val tipHeight = tooltipCard.measuredHeight.coerceAtLeast(dp(40f))
+        val tipHeight = tooltipCard.measuredHeight.coerceAtLeast(dp(42f))
         val slotCenterY = (slot.topPx + slot.bottomPx) * 0.5f
         val minTop = (topInsetPx + dp(4f)).toFloat()
         val maxTop = max(minTop, (viewH - bottomInsetPx - tipHeight - dp(4f)).toFloat())
         tooltipCard.translationY = (slotCenterY - tipHeight * 0.5f).coerceIn(minTop, maxTop)
     }
 
-    private fun triggerSlot(slot: BoundSlot) {
-        val targetItem = activeItem ?: return
-        val action = slot.spec.action
+    private fun triggerAction(action: ContextAction) {
+        val target = activeTarget ?: return
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        onActionTriggered?.invoke(targetItem, action)
-        if (isOpen && activeItem?.id == targetItem.id) {
-            close()
+        close()
+        when (target) {
+            is MenuTarget.Message -> onActionTriggered?.invoke(target.item, action)
+            is MenuTarget.DateSection -> onDateHeaderActionTriggered?.invoke(target.cutoffTimestampMs, action)
         }
     }
 
+    private fun resolveLocalCoords(rawX: Float, rawY: Float): Pair<Float, Float> {
+        val anchorView: View = if (width > 0 && height > 0) {
+            this
+        } else {
+            (parent as? View) ?: this
+        }
+        anchorView.getLocationOnScreen(screenLoc)
+        return (rawX - screenLoc[0]) to (rawY - screenLoc[1])
+    }
+
     private fun resetGestureState() {
-        firstMoveRawX = Float.NaN
-        startedInRightZone = false
-        slidePeekEngaged = false
-        downOutsideStripWhileOpen = false
-        trackingDirectStripTouch = false
+        longPressRawX = Float.NaN
+        longPressRawY = 0f
+        startedInStripZone = false
+    }
+
+    private fun resetVelocityTracker(ev: MotionEvent) {
+        velocityTracker?.clear() ?: run {
+            velocityTracker = VelocityTracker.obtain()
+        }
+        velocityTracker?.addMovement(ev)
+    }
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
     }
 
     private fun currentViewWidth(): Int {
-        return if (width > 0) width else resources.displayMetrics.widthPixels
+        if (width > 0) return width
+        val parentW = (parent as? View)?.width ?: 0
+        return if (parentW > 0) parentW else resources.displayMetrics.widthPixels
     }
 
     private fun currentViewHeight(): Int {
-        return if (height > 0) height else resources.displayMetrics.heightPixels
+        if (height > 0) return height
+        val parentH = (parent as? View)?.height ?: 0
+        return if (parentH > 0) parentH else resources.displayMetrics.heightPixels
     }
 
     private fun dp(value: Float): Int = (value * d).roundToInt()
 
     companion object {
-        private const val OPEN_DURATION_MS = 160L
-        private const val CLOSE_DURATION_MS = 140L
+        private const val OPEN_STRIP_DURATION_MS = 180L
+        private const val CLOSE_STRIP_DURATION_MS = 160L
+        private const val EXPAND_FULL_MENU_DURATION_MS = 260L
+        private const val CLOSE_EXPANDED_DURATION_MS = 220L
 
-        // Right ~45% of screen activates Slide-to-Peek hover (x >= 55% of width)
-        private const val RIGHT_ACTIVATE_FRACTION = 0.55f
-        private const val DIRECT_STRIP_CANCEL_MULTIPLIER = 1.6f
+        private const val EXPANDED_WIDTH_FRACTION = 0.58f
         private const val UPPER_COLUMN_VERTICAL_BIAS = 0.42f
 
+        private const val EXPANDED_SCRIM_COLOR = 0x66000000
+        private const val EXPANDED_DRAWER_BG_COLOR = 0xFF14161A.toInt()
+        private const val EXPANDED_HEADER_SUBTITLE_COLOR = 0xFFA2AAB5.toInt()
+        private const val EXPANDED_ROW_DIVIDER_COLOR = 0xFF262A32.toInt()
         private const val STRIP_LEFT_BORDER_COLOR = 0xFF333842.toInt()
         private const val SLOT_DIVIDER_COLOR = 0xFF2B2F38.toInt()
-        private const val TOOLTIP_BG_COLOR = 0xFF16181C.toInt()
-        private const val TOOLTIP_BORDER_COLOR = 0xFF3A404B.toInt()
+        private const val TOOLTIP_BG_COLOR = 0xFF14161A.toInt()
     }
 }

@@ -7,6 +7,7 @@ package org.p26.bb10launcher.ui.hub
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -26,7 +27,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -92,6 +93,9 @@ class HubTimelineAdapter(
     interface RowListener {
         fun onItemClicked(item: HubItem)
         fun onItemLongPressStarted(item: HubItem, rawY: Float)
+        fun onItemLongPressStarted(item: HubItem, rawX: Float, rawY: Float) {
+            onItemLongPressStarted(item, rawY)
+        }
         fun onInlineReplyOrOtpClicked(item: HubItem)
         fun onInlineDeleteClicked(item: HubItem)
         fun onLeftIconReadToggleClicked(item: HubItem) = Unit
@@ -99,6 +103,15 @@ class HubTimelineAdapter(
         fun onInlineFileFolderClicked(item: HubItem) = Unit
         fun onInlineCalendarRsvpClicked(item: HubItem) = Unit
         fun onDateHeaderLongPressed(cutoffTimestampMs: Long, label: String) = Unit
+        fun onDateHeaderLongPressed(
+            headerStableId: String,
+            cutoffTimestampMs: Long,
+            label: String,
+            rawX: Float,
+            rawY: Float,
+        ) {
+            onDateHeaderLongPressed(cutoffTimestampMs, label)
+        }
     }
 
     private val appContext = context.applicationContext
@@ -128,7 +141,8 @@ class HubTimelineAdapter(
 
     private var exitingPostReturnItemId: String? = null
     private var pendingAnimateEnterItemId: String? = null
-    private val postReturnInterpolator = DecelerateInterpolator()
+    private val postReturnEnterInterpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+    private val postReturnExitInterpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
     var previewLines: Int = 1
         private set
@@ -181,8 +195,9 @@ class HubTimelineAdapter(
     }
 
     /**
-     * Activates the 3-second BB10 OS 10.3 Post-Return inline quick actions (fade-in + slide-in
-     * from right while fading out the row's right-aligned timestamp) strictly on [itemId].
+     * Activates the 3-second BB10 OS 10.3 Post-Return inline quick actions (360ms fluid enter
+     * animation pushing the row's right-aligned timestamp leftward without covering it) strictly
+     * on [itemId].
      */
     fun activatePostReturnActions(itemId: String): Boolean {
         if (!showInstantActions || multiSelectMode || itemId.isEmpty()) return false
@@ -220,8 +235,8 @@ class HubTimelineAdapter(
     }
 
     /**
-     * Dismisses any active Post-Return inline quick actions, either with the symmetric 200ms
-     * fade-out + slide-out animation (when the 3s timer expires) or immediately on user interaction.
+     * Dismisses any active Post-Return inline quick actions, either with the symmetric 360ms
+     * collapse + slide-out animation (when the 3s hold expires) or immediately on user interaction.
      */
     fun clearPostReturnActions(animate: Boolean) {
         val prevActiveId = activePostReturnItemId
@@ -274,6 +289,19 @@ class HubTimelineAdapter(
     private fun matchesPostReturnTarget(item: HubItem, targetId: String?): Boolean {
         if (targetId.isNullOrEmpty()) return false
         return item.id == targetId || targetId in item.groupedItemIds
+    }
+
+    fun findDateHeaderStableId(cutoffTimestampMs: Long, label: String): String? {
+        val list = currentList
+        for (i in list.indices) {
+            val row = list[i]
+            if (row is HubTimelineRow.DateHeader &&
+                (row.cutoffTimestampMs == cutoffTimestampMs || row.label == label)
+            ) {
+                return row.stableId
+            }
+        }
+        return null
     }
 
     fun setHighlightedItemId(itemId: String?) {
@@ -492,6 +520,13 @@ class HubTimelineAdapter(
     ) {
         if (payloads.isNotEmpty()) {
             val row = getItem(position)
+            if (row is HubTimelineRow.DateHeader &&
+                holder is HeaderViewHolder &&
+                payloads.all { it == PAYLOAD_STATE_UPDATE }
+            ) {
+                holder.bind(row)
+                return
+            }
             if (row is HubTimelineRow.Message && holder is MessageViewHolder) {
                 val onlyKnownPayloads = payloads.all {
                     it == PAYLOAD_CONTENT_UPDATE ||
@@ -527,6 +562,13 @@ class HubTimelineAdapter(
             holder.clearPostReturnActionsImmediate()
         }
         super.onViewRecycled(holder)
+    }
+
+    override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
+        if (holder is MessageViewHolder) {
+            holder.onDetachedFromWindow()
+        }
+        super.onViewDetachedFromWindow(holder)
     }
 
     private fun createHeaderViews(context: Context): HeaderViews {
@@ -616,7 +658,7 @@ class HubTimelineAdapter(
         val contentWrap = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            setPadding(dp(12f), dp(9f), dp(8f), dp(9f))
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -751,22 +793,13 @@ class HubTimelineAdapter(
                 ),
             )
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f)).apply {
-                marginEnd = dp(5f)
-            }
-        }
-        val timeView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            maxLines = 1
-            includeFontPadding = false
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f))
         }
         topLine.addView(accountColorDot)
         topLine.addView(titleView)
         topLine.addView(threadCountPill)
         topLine.addView(attachmentBadge)
         topLine.addView(flagBadge)
-        topLine.addView(timeView)
         textCol.addView(topLine)
 
         val bodyView = TextView(context).apply {
@@ -791,34 +824,65 @@ class HubTimelineAdapter(
 
         contentWrap.addView(textCol)
         rowContainer.addView(contentWrap)
-        root.addView(rowContainer)
 
-        // Post-Return 3-Second Animated Inline Actions Overlay (occupies right-side timestamp slot
-        // without changing contentWrap width so title/body text and row height never jump!)
-        val inlineActionsContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            alpha = 0f
-            translationX = dp(POST_RETURN_SLIDE_DP).toFloat()
-            isClickable = true
-            layoutParams = FrameLayout.LayoutParams(
+        // Right-aligned timestamp sitting immediately to the left of inlineActionsSlot so when
+        // Post-Return quick actions expand (0 -> targetW), timeView stays 100% visible (alpha=1f)
+        // and glides smoothly leftward ahead of the incoming buttons without overlapping text.
+        val timeView = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            includeFontPadding = false
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            alpha = 1f
+            visibility = View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.TOP
+                topMargin = dp(11f)
+                marginEnd = dp(12f)
+            }
+        }
+        rowContainer.addView(timeView)
+
+        // Animated-width right slot (width = 0, GONE at rest) pushing timeView & contentWrap left
+        val actionBtnWidthPx = dp(INLINE_ACTION_BTN_WIDTH_DP)
+        val actionIconSizePx = dp(INLINE_ACTION_ICON_SIZE_DP)
+        val inlineActionsSlot = FrameLayout(context).apply {
+            visibility = View.GONE
+            clipChildren = true
+            clipToPadding = true
+            layoutParams = LinearLayout.LayoutParams(
+                0,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.END,
             ).apply {
                 bottomMargin = 1
             }
         }
 
-        // Instant Action Slot 1 (42dp: Reply / Copy OTP / Calendar RSVP / Flag)
+        val inlineActionsContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            alpha = 0f
+            translationX = POST_RETURN_SLIDE_DP * d
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                actionBtnWidthPx * 2,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.START or Gravity.CENTER_VERTICAL,
+            )
+        }
+
+        // Instant Action Slot 1 (62dp wide: Reply / Copy OTP / Calendar RSVP / Flag)
         val quickActionCol = FrameLayout(context).apply {
             isClickable = true
             isLongClickable = true
             isFocusable = true
             background = createSubtleRipple()
             layoutParams = LinearLayout.LayoutParams(
-                dp(42f),
+                actionBtnWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
@@ -831,13 +895,13 @@ class HubTimelineAdapter(
         }
         val quickActionIcon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(actionIconSizePx, actionIconSizePx, Gravity.CENTER)
         }
         quickActionCol.addView(quickActionDivider)
         quickActionCol.addView(quickActionIcon)
         inlineActionsContainer.addView(quickActionCol)
 
-        // Instant Action Slot 2 (44dp: Delete / File / Flag on long-press)
+        // Instant Action Slot 2 (62dp wide: Delete / File / Flag on long-press)
         val deleteCol = FrameLayout(context).apply {
             isClickable = true
             isLongClickable = true
@@ -845,7 +909,7 @@ class HubTimelineAdapter(
             background = createSubtleRipple()
             contentDescription = context.getString(R.string.hub_action_delete)
             layoutParams = LinearLayout.LayoutParams(
-                dp(44f),
+                actionBtnWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
@@ -858,13 +922,15 @@ class HubTimelineAdapter(
         }
         val deleteColIcon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(actionIconSizePx, actionIconSizePx, Gravity.CENTER)
         }
         deleteCol.addView(deleteColDivider)
         deleteCol.addView(deleteColIcon)
         inlineActionsContainer.addView(deleteCol)
 
-        root.addView(inlineActionsContainer)
+        inlineActionsSlot.addView(inlineActionsContainer)
+        rowContainer.addView(inlineActionsSlot)
+        root.addView(rowContainer)
 
         val divider = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -891,6 +957,7 @@ class HubTimelineAdapter(
             flagBadge = flagBadge,
             timeView = timeView,
             bodyView = bodyView,
+            inlineActionsSlot = inlineActionsSlot,
             inlineActionsContainer = inlineActionsContainer,
             quickActionCol = quickActionCol,
             quickActionDivider = quickActionDivider,
@@ -925,6 +992,7 @@ class HubTimelineAdapter(
         val flagBadge: ImageView,
         val timeView: TextView,
         val bodyView: TextView,
+        val inlineActionsSlot: FrameLayout,
         val inlineActionsContainer: LinearLayout,
         val quickActionCol: FrameLayout,
         val quickActionDivider: View,
@@ -938,9 +1006,37 @@ class HubTimelineAdapter(
     private inner class HeaderViewHolder(
         private val views: HeaderViews,
     ) : RecyclerView.ViewHolder(views.root) {
+        private var lastTouchRawX: Float = 0f
+        private var lastTouchRawY: Float = 0f
+
+        init {
+            @SuppressLint("ClickableViewAccessibility")
+            views.root.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_MOVE,
+                    -> {
+                        lastTouchRawX = event.rawX
+                        lastTouchRawY = event.rawY
+                    }
+                }
+                false
+            }
+        }
+
         fun bind(header: HubTimelineRow.DateHeader) {
             val ctx = views.root.context
-            views.root.setBackgroundColor(ContextCompat.getColor(ctx, R.color.bb10_hub_section_bg))
+            val isHighlighted = header.stableId == highlightedItemId
+            views.root.setBackgroundColor(
+                ContextCompat.getColor(
+                    ctx,
+                    if (isHighlighted) {
+                        R.color.bb10_hub_surface_selected
+                    } else {
+                        R.color.bb10_hub_section_bg
+                    },
+                ),
+            )
             views.topBorder.setBackgroundColor(
                 ContextCompat.getColor(ctx, R.color.bb10_hub_section_border_top),
             )
@@ -954,7 +1050,13 @@ class HubTimelineAdapter(
             views.root.setOnClickListener(null)
             views.root.setOnLongClickListener {
                 views.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                listener.onDateHeaderLongPressed(header.cutoffTimestampMs, header.label)
+                listener.onDateHeaderLongPressed(
+                    header.stableId,
+                    header.cutoffTimestampMs,
+                    header.label,
+                    lastTouchRawX,
+                    lastTouchRawY,
+                )
                 true
             }
         }
@@ -964,7 +1066,15 @@ class HubTimelineAdapter(
         private val views: MessageRowViews,
     ) : RecyclerView.ViewHolder(views.root) {
 
+        private var lastDownRawX: Float = 0f
         private var lastDownRawY: Float = 0f
+        private var postReturnAnimator: ValueAnimator? = null
+        private var currentPostReturnFraction: Float = 0f
+        private var currentTargetWidthPx: Int = 0
+        private var lockedRowHeightPx: Int = 0
+        private var lockedBodyMaxLines: Int = 0
+        private var lockedForItemId: String? = null
+        private var lockedForPreviewLines: Int = -1
         private var animatingItemId: String? = null
         private var isAnimatingPostReturnIn: Boolean = false
         private var isAnimatingPostReturnOut: Boolean = false
@@ -976,6 +1086,7 @@ class HubTimelineAdapter(
                     MotionEvent.ACTION_DOWN,
                     MotionEvent.ACTION_MOVE,
                     -> {
+                        lastDownRawX = event.rawX
                         lastDownRawY = event.rawY
                     }
                 }
@@ -984,6 +1095,11 @@ class HubTimelineAdapter(
         }
 
         fun bind(item: HubItem, highlight: HubRowHighlight? = null) {
+            if ((lockedRowHeightPx > 0 || lockedBodyMaxLines > 0) &&
+                (!matchesPostReturnTarget(item, lockedForItemId) || lockedForPreviewLines != previewLines)
+            ) {
+                releaseRowHeightLock()
+            }
             val ctx = views.root.context
             val d = ctx.resources.displayMetrics.density
             val unread = !item.isRead
@@ -1001,6 +1117,7 @@ class HubTimelineAdapter(
             )
             views.root.translationX = 0f
             views.root.setBackgroundColor(rowBgColor)
+            views.inlineActionsSlot.setBackgroundColor(rowBgColor)
             views.inlineActionsContainer.setBackgroundColor(rowBgColor)
             views.divider.setBackgroundColor(ContextCompat.getColor(ctx, R.color.bb10_hub_divider))
 
@@ -1173,7 +1290,15 @@ class HubTimelineAdapter(
                     views.bodyView.isHorizontalFadingEdgeEnabled = true
                 } else {
                     views.bodyView.isSingleLine = false
-                    views.bodyView.maxLines = previewLines
+                    val effectiveMaxLines = if (lockedBodyMaxLines > 0 &&
+                        (matchesPostReturnTarget(item, lockedForItemId) ||
+                            matchesPostReturnTarget(item, animatingItemId))
+                    ) {
+                        lockedBodyMaxLines.coerceIn(1, previewLines)
+                    } else {
+                        previewLines
+                    }
+                    views.bodyView.maxLines = effectiveMaxLines
                     views.bodyView.ellipsize = TextUtils.TruncateAt.END
                     views.bodyView.isHorizontalFadingEdgeEnabled = false
                 }
@@ -1243,8 +1368,24 @@ class HubTimelineAdapter(
                 }
             }
 
+            // Align timeView vertically: top-aligned with sender/title line when bodyView is shown,
+            // or vertically centered on single-line rows (Call rows without subtext / 0 preview lines).
+            (views.timeView.layoutParams as? LinearLayout.LayoutParams)?.let { tlp ->
+                val hasBodyLine = views.bodyView.visibility == View.VISIBLE
+                val targetGravity = if (hasBodyLine) Gravity.TOP else Gravity.CENTER_VERTICAL
+                val targetTopMargin = if (hasBodyLine) (11f * d).roundToInt() else 0
+                if (tlp.gravity != targetGravity || tlp.topMargin != targetTopMargin) {
+                    tlp.gravity = targetGravity
+                    tlp.topMargin = targetTopMargin
+                    views.timeView.layoutParams = tlp
+                }
+            }
+            views.timeView.alpha = 1f
+            views.timeView.visibility = View.VISIBLE
+
             // Post-Return 3-Second Inline Sub-Options: ONLY shown on the single row the user just
-            // returned from viewing; resting rows cleanly display their right-aligned timestamp!
+            // returned from viewing; expands inlineActionsSlot from right edge to push timeView
+            // leftward without ever covering or fading timeView!
             val isPostReturnActiveRow = showInstantActions &&
                 !multiSelectMode &&
                 matchesPostReturnTarget(item, activePostReturnItemId)
@@ -1253,21 +1394,26 @@ class HubTimelineAdapter(
                 bindInlineActionControls(item)
                 if (matchesPostReturnTarget(item, pendingAnimateEnterItemId)) {
                     pendingAnimateEnterItemId = null
-                    startPostReturnEnterAnimation(item.id)
-                } else if (!(isAnimatingPostReturnIn && animatingItemId == item.id)) {
-                    views.inlineActionsContainer.animate().setListener(null)
-                    views.timeView.animate().setListener(null)
-                    views.inlineActionsContainer.animate().cancel()
-                    views.timeView.animate().cancel()
+                    startPostReturnEnterAnimation(item)
+                } else if (isAnimatingPostReturnIn && matchesPostReturnTarget(item, animatingItemId)) {
+                    animatingItemId = item.id
+                    if (lockedForItemId != null) {
+                        lockedForItemId = item.id
+                    }
+                } else {
+                    cancelPostReturnAnimatorOnly()
                     isAnimatingPostReturnIn = false
                     isAnimatingPostReturnOut = false
                     animatingItemId = item.id
+                    val targetW = computeInlineActionsTargetWidth()
+                    currentTargetWidthPx = targetW
+                    views.inlineActionsSlot.visibility = View.VISIBLE
                     views.inlineActionsContainer.visibility = View.VISIBLE
-                    views.inlineActionsContainer.alpha = 1f
-                    views.inlineActionsContainer.translationX = 0f
-                    views.timeView.alpha = 0f
+                    applyPostReturnFraction(1f, targetW)
                 }
-            } else if (!(isAnimatingPostReturnOut && animatingItemId == item.id && exitingPostReturnItemId == item.id)) {
+            } else if (!(matchesPostReturnTarget(item, exitingPostReturnItemId) &&
+                    views.inlineActionsSlot.visibility == View.VISIBLE)
+            ) {
                 clearPostReturnActionsImmediate()
             }
 
@@ -1276,7 +1422,7 @@ class HubTimelineAdapter(
             }
             views.root.setOnLongClickListener {
                 views.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                listener.onItemLongPressStarted(item, lastDownRawY)
+                listener.onItemLongPressStarted(item, lastDownRawX, lastDownRawY)
                 true
             }
         }
@@ -1299,43 +1445,57 @@ class HubTimelineAdapter(
                     R.color.bb10_hub_surface
                 },
             )
+            views.inlineActionsSlot.setBackgroundColor(rowBgColor)
             views.inlineActionsContainer.setBackgroundColor(rowBgColor)
             bindInlineActionControls(item)
-            if (isAnimatingPostReturnIn && animatingItemId == item.id) {
+            if (isAnimatingPostReturnIn && matchesPostReturnTarget(item, animatingItemId)) {
+                animatingItemId = item.id
+                if (lockedForItemId != null) {
+                    lockedForItemId = item.id
+                }
                 return
             }
-            startPostReturnEnterAnimation(item.id)
+            startPostReturnEnterAnimation(item)
         }
 
         fun animatePostReturnActionsOut(item: HubItem) {
-            if (views.inlineActionsContainer.visibility != View.VISIBLE) {
-                if (exitingPostReturnItemId == item.id) {
+            if (views.inlineActionsSlot.visibility != View.VISIBLE || currentPostReturnFraction <= 0.001f) {
+                if (matchesPostReturnTarget(item, exitingPostReturnItemId)) {
                     exitingPostReturnItemId = null
                 }
                 clearPostReturnActionsImmediate()
                 return
             }
-            val d = views.root.resources.displayMetrics.density
-            val slidePx = POST_RETURN_SLIDE_DP * d
             val targetId = item.id
+            val startFraction = currentPostReturnFraction.coerceIn(0.01f, 1f)
+            val targetW = currentTargetWidthPx.takeIf { it > 0 } ?: computeInlineActionsTargetWidth()
+            currentTargetWidthPx = targetW
             exitingPostReturnItemId = targetId
-            views.inlineActionsContainer.animate().setListener(null)
-            views.timeView.animate().setListener(null)
-            views.inlineActionsContainer.animate().cancel()
-            views.timeView.animate().cancel()
+            cancelPostReturnAnimatorOnly()
             animatingItemId = targetId
             isAnimatingPostReturnIn = false
             isAnimatingPostReturnOut = true
 
-            views.inlineActionsContainer.animate()
-                .alpha(0f)
-                .translationX(slidePx)
-                .setDuration(POST_RETURN_ANIM_DURATION_MS)
-                .setInterpolator(postReturnInterpolator)
-                .setListener(
+            val durationMs = (POST_RETURN_ANIM_DURATION_MS * startFraction)
+                .roundToInt()
+                .toLong()
+                .coerceAtLeast(1L)
+            val animator = ValueAnimator.ofFloat(startFraction, 0f).apply {
+                duration = durationMs
+                interpolator = postReturnExitInterpolator
+                addUpdateListener { anim ->
+                    applyPostReturnFraction(anim.animatedValue as Float, targetW)
+                }
+                addListener(
                     object : AnimatorListenerAdapter() {
+                        private var ended = false
+
                         private fun finishExit() {
-                            views.inlineActionsContainer.animate().setListener(null)
+                            if (ended) return
+                            ended = true
+                            if (postReturnAnimator === this@apply) {
+                                postReturnAnimator = null
+                            }
                             if (exitingPostReturnItemId == targetId) {
                                 exitingPostReturnItemId = null
                             }
@@ -1355,28 +1515,29 @@ class HubTimelineAdapter(
                         }
                     },
                 )
-                .start()
-
-            views.timeView.animate()
-                .alpha(1f)
-                .setDuration(POST_RETURN_ANIM_DURATION_MS)
-                .setInterpolator(postReturnInterpolator)
-                .start()
+            }
+            postReturnAnimator = animator
+            animator.start()
         }
 
         fun clearPostReturnActionsImmediate() {
             val d = views.root.resources.displayMetrics.density
             val prevAnimId = animatingItemId
-            views.inlineActionsContainer.animate().setListener(null)
-            views.timeView.animate().setListener(null)
-            views.inlineActionsContainer.animate().cancel()
-            views.timeView.animate().cancel()
+            cancelPostReturnAnimatorOnly()
             if (prevAnimId != null && exitingPostReturnItemId == prevAnimId) {
                 exitingPostReturnItemId = null
             }
             animatingItemId = null
             isAnimatingPostReturnIn = false
             isAnimatingPostReturnOut = false
+            currentPostReturnFraction = 0f
+            currentTargetWidthPx = 0
+            views.inlineActionsSlot.layoutParams.let { lp ->
+                if (lp.width != 0) {
+                    lp.width = 0
+                }
+            }
+            views.inlineActionsSlot.visibility = View.GONE
             views.inlineActionsContainer.visibility = View.GONE
             views.inlineActionsContainer.alpha = 0f
             views.inlineActionsContainer.translationX = POST_RETURN_SLIDE_DP * d
@@ -1384,61 +1545,190 @@ class HubTimelineAdapter(
             views.quickActionCol.setOnLongClickListener(null)
             views.deleteCol.setOnClickListener(null)
             views.deleteCol.setOnLongClickListener(null)
+            releaseRowHeightLock()
             views.timeView.alpha = 1f
+            views.timeView.visibility = View.VISIBLE
         }
 
-        private fun startPostReturnEnterAnimation(itemId: String) {
-            val d = views.root.resources.displayMetrics.density
-            val slidePx = POST_RETURN_SLIDE_DP * d
-            views.inlineActionsContainer.animate().setListener(null)
-            views.timeView.animate().setListener(null)
-            views.inlineActionsContainer.animate().cancel()
-            views.timeView.animate().cancel()
+        fun onDetachedFromWindow() {
+            if (postReturnAnimator != null) {
+                val animId = animatingItemId
+                if (animId != null && animId == activePostReturnItemId) {
+                    cancelPostReturnAnimatorOnly()
+                    isAnimatingPostReturnIn = false
+                    isAnimatingPostReturnOut = false
+                    val targetW = currentTargetWidthPx.takeIf { it > 0 } ?: computeInlineActionsTargetWidth()
+                    currentTargetWidthPx = targetW
+                    applyPostReturnFraction(1f, targetW)
+                } else {
+                    clearPostReturnActionsImmediate()
+                }
+            }
+        }
 
+        private fun startPostReturnEnterAnimation(item: HubItem) {
+            val itemId = item.id
+            val resumeFraction = if (matchesPostReturnTarget(item, animatingItemId) &&
+                views.inlineActionsSlot.visibility == View.VISIBLE
+            ) {
+                currentPostReturnFraction.coerceIn(0f, 0.99f)
+            } else {
+                0f
+            }
+            if (resumeFraction == 0f) {
+                lockRestingRowHeightIfNeeded(itemId)
+            }
+            cancelPostReturnAnimatorOnly()
+
+            val targetW = computeInlineActionsTargetWidth()
+            currentTargetWidthPx = targetW
             animatingItemId = itemId
             isAnimatingPostReturnIn = true
             isAnimatingPostReturnOut = false
 
+            views.inlineActionsSlot.visibility = View.VISIBLE
             views.inlineActionsContainer.visibility = View.VISIBLE
-            views.inlineActionsContainer.alpha = 0f
-            views.inlineActionsContainer.translationX = slidePx
             views.timeView.alpha = 1f
+            views.timeView.visibility = View.VISIBLE
+            applyPostReturnFraction(resumeFraction, targetW)
 
-            views.inlineActionsContainer.animate()
-                .alpha(1f)
-                .translationX(0f)
-                .setDuration(POST_RETURN_ANIM_DURATION_MS)
-                .setInterpolator(postReturnInterpolator)
-                .setListener(
+            val durationMs = (POST_RETURN_ANIM_DURATION_MS * (1f - resumeFraction))
+                .roundToInt()
+                .toLong()
+                .coerceAtLeast(1L)
+            val animator = ValueAnimator.ofFloat(resumeFraction, 1f).apply {
+                duration = durationMs
+                interpolator = postReturnEnterInterpolator
+                addUpdateListener { anim ->
+                    applyPostReturnFraction(anim.animatedValue as Float, targetW)
+                }
+                addListener(
                     object : AnimatorListenerAdapter() {
+                        private var cancelled = false
+
                         override fun onAnimationCancel(animation: Animator) {
-                            views.inlineActionsContainer.animate().setListener(null)
-                            if (animatingItemId == itemId) {
+                            cancelled = true
+                            if (postReturnAnimator === this@apply) {
+                                postReturnAnimator = null
                                 isAnimatingPostReturnIn = false
                             }
                         }
 
                         override fun onAnimationEnd(animation: Animator) {
-                            views.inlineActionsContainer.animate().setListener(null)
-                            if (animatingItemId == itemId) {
+                            if (postReturnAnimator === this@apply) {
+                                postReturnAnimator = null
+                            }
+                            if (!cancelled && isAnimatingPostReturnIn) {
                                 isAnimatingPostReturnIn = false
-                                if (activePostReturnItemId == itemId) {
-                                    views.inlineActionsContainer.visibility = View.VISIBLE
-                                    views.inlineActionsContainer.alpha = 1f
-                                    views.inlineActionsContainer.translationX = 0f
-                                    views.timeView.alpha = 0f
+                                val curAnimId = animatingItemId
+                                if (curAnimId != null && curAnimId == activePostReturnItemId) {
+                                    applyPostReturnFraction(1f, targetW)
                                 }
                             }
                         }
                     },
                 )
-                .start()
+            }
+            postReturnAnimator = animator
+            animator.start()
+        }
 
-            views.timeView.animate()
-                .alpha(0f)
-                .setDuration(POST_RETURN_TIME_FADE_MS)
-                .setInterpolator(postReturnInterpolator)
-                .start()
+        private fun computeInlineActionsTargetWidth(): Int {
+            val d = views.root.resources.displayMetrics.density
+            val defaultBtnW = (INLINE_ACTION_BTN_WIDTH_DP * d).roundToInt()
+            var explicitSum = 0
+            for (i in 0 until views.inlineActionsContainer.childCount) {
+                val child = views.inlineActionsContainer.getChildAt(i) ?: continue
+                if (child.visibility == View.GONE) continue
+                val lpW = child.layoutParams?.width ?: 0
+                explicitSum += if (lpW > 0) lpW else defaultBtnW
+            }
+            if (explicitSum > 0) return explicitSum
+            views.inlineActionsContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            return views.inlineActionsContainer.measuredWidth.coerceAtLeast(defaultBtnW * 2)
+        }
+
+        private fun applyPostReturnFraction(fraction: Float, targetW: Int) {
+            val f = fraction.coerceIn(0f, 1f)
+            currentPostReturnFraction = f
+            val d = views.root.resources.displayMetrics.density
+            val slidePx = POST_RETURN_SLIDE_DP * d
+            val slotW = (targetW * f).roundToInt().coerceIn(0, targetW)
+
+            if (f > 0f) {
+                if (views.inlineActionsSlot.visibility != View.VISIBLE) {
+                    views.inlineActionsSlot.visibility = View.VISIBLE
+                }
+                if (views.inlineActionsContainer.visibility != View.VISIBLE) {
+                    views.inlineActionsContainer.visibility = View.VISIBLE
+                }
+            }
+            if (views.inlineActionsContainer.layoutParams.width != targetW) {
+                views.inlineActionsContainer.layoutParams.width = targetW
+            }
+            val slotLp = views.inlineActionsSlot.layoutParams
+            if (slotLp.width != slotW) {
+                slotLp.width = slotW
+                views.inlineActionsSlot.requestLayout()
+            }
+            views.inlineActionsContainer.alpha = f
+            views.inlineActionsContainer.translationX = (1f - f) * slidePx
+            views.timeView.alpha = 1f
+            views.timeView.visibility = View.VISIBLE
+        }
+
+        private fun lockRestingRowHeightIfNeeded(itemId: String) {
+            if (lockedRowHeightPx > 0) return
+            if (!views.rowContainer.isAttachedToWindow || views.rowContainer.isLayoutRequested) {
+                return
+            }
+            val measuredH = views.rowContainer.height
+            if (measuredH > 0) {
+                lockedRowHeightPx = measuredH
+                lockedForItemId = itemId
+                lockedForPreviewLines = previewLines
+                views.rowContainer.layoutParams.height = measuredH
+            }
+            if (previewLines > 1 &&
+                views.bodyView.visibility == View.VISIBLE &&
+                !views.bodyView.isSingleLine &&
+                views.bodyView.lineCount > 0
+            ) {
+                lockedBodyMaxLines = views.bodyView.lineCount.coerceIn(1, previewLines)
+                lockedForItemId = itemId
+                lockedForPreviewLines = previewLines
+                views.bodyView.maxLines = lockedBodyMaxLines
+            }
+        }
+
+        private fun releaseRowHeightLock() {
+            val needsRowRelease = lockedRowHeightPx > 0 ||
+                views.rowContainer.layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT
+            lockedRowHeightPx = 0
+            lockedForItemId = null
+            lockedForPreviewLines = -1
+            if (needsRowRelease) {
+                views.rowContainer.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                views.rowContainer.requestLayout()
+            }
+            if (lockedBodyMaxLines > 0) {
+                lockedBodyMaxLines = 0
+                if (!views.bodyView.isSingleLine && previewLines > 1) {
+                    views.bodyView.maxLines = previewLines
+                }
+            }
+        }
+
+        private fun cancelPostReturnAnimatorOnly() {
+            postReturnAnimator?.let { anim ->
+                postReturnAnimator = null
+                anim.removeAllUpdateListeners()
+                anim.removeAllListeners()
+                anim.cancel()
+            }
         }
 
         private fun bindInlineActionControls(item: HubItem) {
@@ -1654,9 +1944,10 @@ class HubTimelineAdapter(
         private const val PAYLOAD_POST_RETURN_EXIT = "post_return_exit"
         private const val PAYLOAD_POST_RETURN_CLEAR = "post_return_clear"
 
-        private const val POST_RETURN_SLIDE_DP = 28f
-        private const val POST_RETURN_ANIM_DURATION_MS = 200L
-        private const val POST_RETURN_TIME_FADE_MS = 180L
+        private const val POST_RETURN_SLIDE_DP = 18f
+        private const val INLINE_ACTION_BTN_WIDTH_DP = 62f
+        private const val INLINE_ACTION_ICON_SIZE_DP = 22f
+        const val POST_RETURN_ANIM_DURATION_MS = 360L
 
         private fun createFullHeaderDateFormat(locale: Locale): SimpleDateFormat {
             val pattern = DateFormat.getBestDateTimePattern(locale, "yyyyMMMdEEEE")
