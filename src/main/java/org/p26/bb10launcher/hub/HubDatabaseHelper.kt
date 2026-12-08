@@ -13,14 +13,16 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
 
 /**
- * WAL-backed SQLite persistence store for BlackBerry Hub history (v3).
+ * WAL-backed SQLite persistence store for BlackBerry Hub history (v4).
  *
  * Supports:
- * - Multi-line `full_body` storage for the BB10 In-Hub Detail Viewer (`HubItemDetailView`).
+ * - Multi-line `full_body` storage + local `conversation_context` (persisted outgoing `RemoteInput`
+ *   inline replies) for the BB10 In-Hub Detail Viewer (`HubItemDetailView`).
  * - Persisted Android Conversation `shortcut_id` for post-dismissal `LauncherApps.startShortcut()`.
  * - Four-tier `persistence_tier` (`EPHEMERAL_AUTO_REMOVE` items self-clean upon click/dismissal).
- * - Separate `is_unseen` (drives `☰` & Left Drawer Red Splat `*`) vs `user_marked_unread`
- *   (drives explicit row-level Red Splat `*` as seen in Video `00:44` & `00:52`).
+ * - Separate `is_unseen` (drives `☰`, Left Drawer, App Grid Red Splat `*`, & P26 GPIO LED) vs
+ *   `user_marked_unread` (drives explicit row-level Red Splat `*`).
+ * - Persistent `is_flagged`, `is_filed`, `has_high_importance`, and `hub_priority_rules` table.
  */
 class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
@@ -35,6 +37,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val userReadOverride: Boolean,
         val userMarkedUnread: Boolean,
         val isUnseen: Boolean,
+        val isFlagged: Boolean = false,
+        val isFiled: Boolean = false,
     )
 
     init {
@@ -73,6 +77,10 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_CALL_TYPE INTEGER NOT NULL DEFAULT 0,
                 $COL_CALL_DURATION_SEC INTEGER NOT NULL DEFAULT 0,
                 $COL_CONTENT_HASH TEXT NOT NULL DEFAULT '',
+                $COL_IS_FLAGGED INTEGER NOT NULL DEFAULT 0,
+                $COL_IS_FILED INTEGER NOT NULL DEFAULT 0,
+                $COL_CONVERSATION_CONTEXT TEXT NOT NULL DEFAULT '',
+                $COL_HAS_HIGH_IMPORTANCE INTEGER NOT NULL DEFAULT 0,
                 $COL_UPDATED_AT_MS INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -86,20 +94,70 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL(
             "CREATE INDEX idx_hub_pkg_unread ON $TABLE_ITEMS ($COL_PACKAGE_NAME, $COL_DELETED, $COL_IS_READ)",
         )
+        createPriorityRulesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_PROVIDER_READ INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_IS_INCOMING INTEGER NOT NULL DEFAULT 1")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_PROVIDER_READ, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_IS_INCOMING, "INTEGER NOT NULL DEFAULT 1")
         }
         if (oldVersion < 3) {
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_FULL_BODY TEXT NOT NULL DEFAULT ''")
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_USER_MARKED_UNREAD INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_IS_UNSEEN INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_IS_PRIORITY INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_PERSISTENCE_TIER TEXT NOT NULL DEFAULT 'PERSIST_CONTENT'")
-            db.execSQL("ALTER TABLE $TABLE_ITEMS ADD COLUMN $COL_SHORTCUT_ID TEXT")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_FULL_BODY, "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_USER_MARKED_UNREAD, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_IS_UNSEEN, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_IS_PRIORITY, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(
+                db,
+                TABLE_ITEMS,
+                COL_PERSISTENCE_TIER,
+                "TEXT NOT NULL DEFAULT 'PERSIST_CONTENT'",
+            )
+            addColumnIfMissing(db, TABLE_ITEMS, COL_SHORTCUT_ID, "TEXT")
+        }
+        if (oldVersion < 4) {
+            addColumnIfMissing(db, TABLE_ITEMS, COL_IS_FLAGGED, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_IS_FILED, "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_CONVERSATION_CONTEXT, "TEXT NOT NULL DEFAULT ''")
+            addColumnIfMissing(db, TABLE_ITEMS, COL_HAS_HIGH_IMPORTANCE, "INTEGER NOT NULL DEFAULT 0")
+            createPriorityRulesTable(db)
+        }
+    }
+
+    private fun createPriorityRulesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_PRIORITY_RULES (
+                $COL_RULE_SENDER_KEY TEXT PRIMARY KEY,
+                $COL_RULE_IS_PRIORITY INTEGER NOT NULL,
+                $COL_RULE_UPDATED_MS INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun addColumnIfMissing(
+        db: SQLiteDatabase,
+        table: String,
+        column: String,
+        definition: String,
+    ) {
+        var exists = false
+        try {
+            db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0 && column.equals(cursor.getString(nameIdx), ignoreCase = true)) {
+                        exists = true
+                        break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed checking table_info for $table.$column", e)
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
         }
     }
 
@@ -192,6 +250,10 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         var existingDeleted = 0
         var existingTimestamp = 0L
         var existingShortcut: String? = null
+        var existingFlagged = 0
+        var existingFiled = 0
+        var existingContext = ""
+        var existingContactAddr: String? = null
 
         db.query(
             TABLE_ITEMS,
@@ -204,6 +266,10 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 COL_DELETED,
                 COL_TIMESTAMP_MS,
                 COL_SHORTCUT_ID,
+                COL_IS_FLAGGED,
+                COL_IS_FILED,
+                COL_CONVERSATION_CONTEXT,
+                COL_CONTACT_ADDRESS,
             ),
             "$COL_ID = ?",
             arrayOf(id),
@@ -220,6 +286,10 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 existingDeleted = cursor.getInt(5)
                 existingTimestamp = cursor.getLong(6)
                 existingShortcut = cursor.getString(7)
+                existingFlagged = cursor.getInt(8)
+                existingFiled = cursor.getInt(9)
+                existingContext = cursor.getString(10) ?: ""
+                existingContactAddr = cursor.getString(11)
             }
         }
 
@@ -249,12 +319,17 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             contentChanged -> 0
             else -> existingDeleted
         }
+        val filed = when {
+            !snapshot.isSelfSent && contentChanged -> 0
+            else -> existingFiled
+        }
         val effectiveTimestamp = if (contentChanged) {
             snapshot.timestampMs
         } else {
             maxOf(existingTimestamp, snapshot.timestampMs)
         }
         val effectiveShortcut = snapshot.conversationShortcutId ?: existingShortcut
+        val effectiveContactAddr = snapshot.contactAddress ?: existingContactAddr
 
         val cv = ContentValues().apply {
             put(COL_ID, id)
@@ -280,10 +355,69 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put(COL_IS_ACTIVE, 1)
             put(COL_DELETED, deleted)
             put(COL_SBN_KEY, snapshot.sbnKey)
+            put(COL_CONTACT_ADDRESS, effectiveContactAddr)
             put(COL_CONTENT_HASH, snapshot.contentHash)
+            put(COL_IS_FLAGGED, existingFlagged)
+            put(COL_IS_FILED, filed)
+            put(COL_CONVERSATION_CONTEXT, existingContext)
+            put(COL_HAS_HIGH_IMPORTANCE, if (snapshot.hasHighImportanceHeader) 1 else 0)
             put(COL_UPDATED_AT_MS, nowMs)
         }
         db.insertWithOnConflict(TABLE_ITEMS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /**
+     * Persists an outgoing `RemoteInput` inline reply locally into [COL_CONVERSATION_CONTEXT]
+     * so IM reply history stays readable inside `HubItemDetailView` even after app notification
+     * dismissal or silent consumption.
+     */
+    fun appendConversationReply(
+        id: String,
+        sbnKey: String?,
+        replyLine: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val cleaned = replyLine.trim()
+        if (cleaned.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val targetIds = LinkedHashSet<String>().apply {
+                if (id.isNotEmpty()) add(id)
+                if (!sbnKey.isNullOrEmpty()) add(notificationId(sbnKey))
+            }
+            for (targetId in targetIds) {
+                var existingContext = ""
+                db.query(
+                    TABLE_ITEMS,
+                    arrayOf(COL_CONVERSATION_CONTEXT),
+                    "$COL_ID = ?",
+                    arrayOf(targetId),
+                    null,
+                    null,
+                    null,
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        existingContext = c.getString(0) ?: ""
+                    }
+                }
+                val combinedLines = (existingContext.lines().filter { it.isNotBlank() } + cleaned)
+                    .takeLast(MAX_CONVERSATION_CONTEXT_LINES)
+                val updatedContext = combinedLines.joinToString("\n")
+                    .takeLast(MAX_CONVERSATION_CONTEXT_CHARS)
+
+                val cv = ContentValues().apply {
+                    put(COL_CONVERSATION_CONTEXT, updatedContext)
+                    put(COL_UPDATED_AT_MS, nowMs)
+                }
+                db.update(TABLE_ITEMS, cv, "$COL_ID = ?", arrayOf(targetId))
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed appending conversation reply context for $id", e)
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /**
@@ -364,8 +498,9 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            // id -> (isRead, userOverride, deleted, prevProviderRead, userMarkedUnread, isUnseen)
+            // id -> (isRead, userOverride, deleted, prevProviderRead, userMarkedUnread, isUnseen, isFlagged, isFiled)
             val existingState = HashMap<String, IntArray>()
+            val existingContextMap = HashMap<String, String>()
             if (sourceFilter.isNotEmpty()) {
                 val placeholders = sourceFilter.joinToString(",") { "?" }
                 val args = sourceFilter.map { it.name }.toTypedArray()
@@ -379,6 +514,9 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         COL_PROVIDER_READ,
                         COL_USER_MARKED_UNREAD,
                         COL_IS_UNSEEN,
+                        COL_IS_FLAGGED,
+                        COL_IS_FILED,
+                        COL_CONVERSATION_CONTEXT,
                     ),
                     "$COL_SOURCE IN ($placeholders)",
                     args,
@@ -387,14 +525,21 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     null,
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
-                        existingState[cursor.getString(0)] = intArrayOf(
+                        val rowId = cursor.getString(0)
+                        existingState[rowId] = intArrayOf(
                             cursor.getInt(1),
                             cursor.getInt(2),
                             cursor.getInt(3),
                             cursor.getInt(4),
                             cursor.getInt(5),
                             cursor.getInt(6),
+                            cursor.getInt(7),
+                            cursor.getInt(8),
                         )
+                        val ctx = cursor.getString(9) ?: ""
+                        if (ctx.isNotEmpty()) {
+                            existingContextMap[rowId] = ctx
+                        }
                     }
                 }
             }
@@ -411,6 +556,9 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 val prevProviderRead = prev?.get(3) ?: 0
                 val prevUserMarkedUnread = prev?.get(4) ?: 0
                 val prevUnseen = prev?.get(5) ?: if (markNewUnreadAsUnseen && providerReadNow == 0) 1 else 0
+                val prevFlagged = prev?.get(6) ?: if (item.isFlagged) 1 else 0
+                val prevFiled = prev?.get(7) ?: if (item.isFiled) 1 else 0
+                val prevContext = existingContextMap[item.id].orEmpty()
 
                 val providerTransitionedToRead = (prev != null && prevProviderRead == 0 && providerReadNow == 1)
 
@@ -483,6 +631,10 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     put(COL_CALL_TYPE, item.callType)
                     put(COL_CALL_DURATION_SEC, item.callDurationSec)
                     put(COL_CONTENT_HASH, item.contentHash)
+                    put(COL_IS_FLAGGED, prevFlagged)
+                    put(COL_IS_FILED, prevFiled)
+                    put(COL_CONVERSATION_CONTEXT, prevContext)
+                    put(COL_HAS_HIGH_IMPORTANCE, if (item.hasHighImportanceHeader) 1 else 0)
                     put(COL_UPDATED_AT_MS, nowMs)
                 }
                 db.insertWithOnConflict(TABLE_ITEMS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -511,7 +663,15 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         try {
             db.query(
                 TABLE_ITEMS,
-                arrayOf(COL_ID, COL_IS_READ, COL_USER_READ_OVERRIDE, COL_USER_MARKED_UNREAD, COL_IS_UNSEEN),
+                arrayOf(
+                    COL_ID,
+                    COL_IS_READ,
+                    COL_USER_READ_OVERRIDE,
+                    COL_USER_MARKED_UNREAD,
+                    COL_IS_UNSEEN,
+                    COL_IS_FLAGGED,
+                    COL_IS_FILED,
+                ),
                 "$COL_ID IN ($placeholders)",
                 args,
                 null,
@@ -526,6 +686,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                             userReadOverride = cursor.getInt(2) != 0,
                             userMarkedUnread = cursor.getInt(3) != 0,
                             isUnseen = cursor.getInt(4) != 0,
+                            isFlagged = cursor.getInt(5) != 0,
+                            isFiled = cursor.getInt(6) != 0,
                         ),
                     )
                 }
@@ -566,8 +728,56 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun setFlaggedState(
+        ids: Collection<String>,
+        flagged: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put(COL_IS_FLAGGED, if (flagged) 1 else 0)
+                put(COL_UPDATED_AT_MS, nowMs)
+            }
+            for (id in ids) {
+                db.update(TABLE_ITEMS, cv, "$COL_ID = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update flagged state", e)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun setFiledState(
+        ids: Collection<String>,
+        filed: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put(COL_IS_FILED, if (filed) 1 else 0)
+                put(COL_UPDATED_AT_MS, nowMs)
+            }
+            for (id in ids) {
+                db.update(TABLE_ITEMS, cv, "$COL_ID = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update filed state", e)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /**
-     * Clears the unseen Red Splat (`*`) flag when the user opens the Left Drawer (`☰`) or views Hub.
+     * Clears the unseen Red Splat (`*`) flag when the user views Hub or opens the Left Drawer (`☰`).
      */
     fun markAllSeen(nowMs: Long = System.currentTimeMillis()): Boolean {
         val db = writableDatabase
@@ -581,6 +791,34 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             Log.e(TAG, "Failed to mark items seen", e)
             false
         }
+    }
+
+    fun getItemsAtOrBefore(cutoffTimestampMs: Long, unreadOnly: Boolean = false): List<HubItem> {
+        val db = readableDatabase
+        val results = mutableListOf<HubItem>()
+        val selection = if (unreadOnly) {
+            "$COL_DELETED = 0 AND $COL_IS_READ = 0 AND $COL_TIMESTAMP_MS <= ?"
+        } else {
+            "$COL_DELETED = 0 AND $COL_TIMESTAMP_MS <= ?"
+        }
+        try {
+            db.query(
+                TABLE_ITEMS,
+                ALL_COLUMNS,
+                selection,
+                arrayOf(cutoffTimestampMs.toString()),
+                null,
+                null,
+                "$COL_TIMESTAMP_MS DESC",
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    results.add(cursor.toHubItem())
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed querying items at or before $cutoffTimestampMs", e)
+        }
+        return results
     }
 
     /**
@@ -629,6 +867,78 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             db.endTransaction()
         }
         return activeKeys
+    }
+
+    /**
+     * Authentic BB10 "Delete Prior": soft-deletes all non-deleted items at or before
+     * [cutoffTimestampMs], returning `(undoMetas, activeSbnKeys)` for full Undo support.
+     */
+    fun softDeletePrior(
+        cutoffTimestampMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<List<RowReadMeta>, Set<String>> {
+        val db = writableDatabase
+        val undoMetas = mutableListOf<RowReadMeta>()
+        val activeKeys = LinkedHashSet<String>()
+        db.beginTransaction()
+        try {
+            db.query(
+                TABLE_ITEMS,
+                arrayOf(
+                    COL_ID,
+                    COL_IS_READ,
+                    COL_USER_READ_OVERRIDE,
+                    COL_USER_MARKED_UNREAD,
+                    COL_IS_UNSEEN,
+                    COL_IS_FLAGGED,
+                    COL_IS_FILED,
+                    COL_SBN_KEY,
+                ),
+                "$COL_DELETED = 0 AND $COL_TIMESTAMP_MS <= ?",
+                arrayOf(cutoffTimestampMs.toString()),
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    undoMetas.add(
+                        RowReadMeta(
+                            id = cursor.getString(0),
+                            isRead = cursor.getInt(1) != 0,
+                            userReadOverride = cursor.getInt(2) != 0,
+                            userMarkedUnread = cursor.getInt(3) != 0,
+                            isUnseen = cursor.getInt(4) != 0,
+                            isFlagged = cursor.getInt(5) != 0,
+                            isFiled = cursor.getInt(6) != 0,
+                        ),
+                    )
+                    cursor.getString(7)?.let { activeKeys.add(it) }
+                }
+            }
+
+            if (undoMetas.isNotEmpty()) {
+                val cv = ContentValues().apply {
+                    put(COL_DELETED, 1)
+                    put(COL_IS_READ, 1)
+                    put(COL_IS_UNSEEN, 0)
+                    put(COL_USER_MARKED_UNREAD, 0)
+                    put(COL_USER_READ_OVERRIDE, 1)
+                    put(COL_UPDATED_AT_MS, nowMs)
+                }
+                db.update(
+                    TABLE_ITEMS,
+                    cv,
+                    "$COL_DELETED = 0 AND $COL_TIMESTAMP_MS <= ?",
+                    arrayOf(cutoffTimestampMs.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to soft-delete prior items", e)
+        } finally {
+            db.endTransaction()
+        }
+        return undoMetas to activeKeys
     }
 
     fun markAllVisibleRead(nowMs: Long = System.currentTimeMillis()): Set<String> {
@@ -706,6 +1016,8 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     put(COL_USER_READ_OVERRIDE, if (meta.userReadOverride) 1 else 0)
                     put(COL_USER_MARKED_UNREAD, if (meta.userMarkedUnread) 1 else 0)
                     put(COL_IS_UNSEEN, if (meta.isUnseen) 1 else 0)
+                    put(COL_IS_FLAGGED, if (meta.isFlagged) 1 else 0)
+                    put(COL_IS_FILED, if (meta.isFiled) 1 else 0)
                     put(COL_UPDATED_AT_MS, nowMs)
                 }
                 db.update(TABLE_ITEMS, cv, "$COL_ID = ?", arrayOf(meta.id))
@@ -742,19 +1054,73 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return results
     }
 
+    fun loadPriorityRules(): Map<String, Boolean> {
+        val db = readableDatabase
+        val rules = HashMap<String, Boolean>()
+        try {
+            db.query(
+                TABLE_PRIORITY_RULES,
+                arrayOf(COL_RULE_SENDER_KEY, COL_RULE_IS_PRIORITY),
+                null,
+                null,
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val key = cursor.getString(0) ?: continue
+                    rules[key] = cursor.getInt(1) != 0
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed loading priority rules", e)
+        }
+        return rules
+    }
+
+    fun upsertPriorityRule(
+        senderKey: String,
+        isPriority: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (senderKey.isBlank()) return
+        val db = writableDatabase
+        try {
+            val cv = ContentValues().apply {
+                put(COL_RULE_SENDER_KEY, senderKey)
+                put(COL_RULE_IS_PRIORITY, if (isPriority) 1 else 0)
+                put(COL_RULE_UPDATED_MS, nowMs)
+            }
+            db.insertWithOnConflict(TABLE_PRIORITY_RULES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed upserting priority rule for $senderKey", e)
+        }
+    }
+
+    fun removePriorityRule(senderKey: String) {
+        if (senderKey.isBlank()) return
+        val db = writableDatabase
+        try {
+            db.delete(TABLE_PRIORITY_RULES, "$COL_RULE_SENDER_KEY = ?", arrayOf(senderKey))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed removing priority rule for $senderKey", e)
+        }
+    }
+
     fun prune(cutoffMs: Long, maxRows: Int = MAX_STORED_ITEMS) {
         val db = writableDatabase
         db.beginTransaction()
         try {
+            // Never auto-prune flagged items or active notifications
             db.delete(
                 TABLE_ITEMS,
-                "$COL_TIMESTAMP_MS < ? AND $COL_IS_ACTIVE = 0",
+                "$COL_TIMESTAMP_MS < ? AND $COL_IS_ACTIVE = 0 AND $COL_IS_FLAGGED = 0",
                 arrayOf(cutoffMs.toString()),
             )
             db.execSQL(
                 """
                 DELETE FROM $TABLE_ITEMS
-                WHERE $COL_IS_ACTIVE = 0 AND $COL_DELETED = 0 AND $COL_ID NOT IN (
+                WHERE $COL_IS_ACTIVE = 0 AND $COL_IS_FLAGGED = 0 AND $COL_DELETED = 0 AND $COL_ID NOT IN (
                     SELECT $COL_ID FROM $TABLE_ITEMS
                     WHERE $COL_DELETED = 0
                     ORDER BY $COL_TIMESTAMP_MS DESC
@@ -784,9 +1150,15 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val source = runCatching { HubSource.valueOf(getString(1)) }.getOrDefault(HubSource.NOTIFICATION)
         val category = runCatching { HubCategory.valueOf(getString(2)) }.getOrDefault(HubCategory.SYSTEM)
         val body = getString(7) ?: ""
-        val fullBody = getString(8)?.takeIf { it.isNotEmpty() } ?: body
+        val rawFullBody = getString(8)?.takeIf { it.isNotEmpty() } ?: body
         val tier = runCatching { HubPersistenceTier.valueOf(getString(15)) }
             .getOrDefault(HubPersistenceTier.PERSIST_CONTENT)
+        val convContext = getString(27) ?: ""
+        val mergedFullBody = if (convContext.isNotBlank() && !rawFullBody.contains(convContext)) {
+            "$rawFullBody\n\n$convContext"
+        } else {
+            rawFullBody
+        }
 
         return HubItem(
             id = getString(0),
@@ -797,7 +1169,7 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             userId = getInt(5),
             title = getString(6),
             body = body,
-            fullBody = fullBody,
+            fullBody = mergedFullBody,
             subText = getString(9) ?: "",
             timestampMs = getLong(10),
             isRead = getInt(11) != 0,
@@ -814,14 +1186,19 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
             callType = getInt(22),
             callDurationSec = getLong(23),
             contentHash = getString(24) ?: "",
+            isFlagged = getInt(25) != 0,
+            isFiled = getInt(26) != 0,
+            conversationContext = convContext,
+            hasHighImportanceHeader = getInt(28) != 0,
         )
     }
 
     companion object {
         private const val TAG = "HubDatabaseHelper"
         private const val DB_NAME = "bb10_hub_v1.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val TABLE_ITEMS = "hub_items"
+        private const val TABLE_PRIORITY_RULES = "hub_priority_rules"
 
         private const val COL_ID = "id"
         private const val COL_SOURCE = "source"
@@ -851,42 +1228,69 @@ class HubDatabaseHelper(context: Context) : SQLiteOpenHelper(
         private const val COL_CALL_TYPE = "call_type"
         private const val COL_CALL_DURATION_SEC = "call_duration_sec"
         private const val COL_CONTENT_HASH = "content_hash"
+        private const val COL_IS_FLAGGED = "is_flagged"
+        private const val COL_IS_FILED = "is_filed"
+        private const val COL_CONVERSATION_CONTEXT = "conversation_context"
+        private const val COL_HAS_HIGH_IMPORTANCE = "has_high_importance"
         private const val COL_UPDATED_AT_MS = "updated_at_ms"
+
+        private const val COL_RULE_SENDER_KEY = "sender_key"
+        private const val COL_RULE_IS_PRIORITY = "is_priority"
+        private const val COL_RULE_UPDATED_MS = "updated_ms"
 
         private const val MAX_STORED_ITEMS = 600
         private const val MAX_LOADED_ITEMS = 400
+        private const val MAX_CONVERSATION_CONTEXT_LINES = 16
+        private const val MAX_CONVERSATION_CONTEXT_CHARS = 4000
 
         private val ALL_COLUMNS = arrayOf(
-            COL_ID,
-            COL_SOURCE,
-            COL_CATEGORY,
-            COL_PACKAGE_NAME,
-            COL_APP_NAME,
-            COL_USER_ID,
-            COL_TITLE,
-            COL_BODY,
-            COL_FULL_BODY,
-            COL_SUB_TEXT,
-            COL_TIMESTAMP_MS,
-            COL_IS_READ,
-            COL_IS_UNSEEN,
-            COL_USER_MARKED_UNREAD,
-            COL_IS_PRIORITY,
-            COL_PERSISTENCE_TIER,
-            COL_SHORTCUT_ID,
-            COL_IS_ACTIVE,
-            COL_IS_INCOMING,
-            COL_SBN_KEY,
-            COL_CONTACT_ADDRESS,
-            COL_THREAD_ID,
-            COL_CALL_TYPE,
-            COL_CALL_DURATION_SEC,
-            COL_CONTENT_HASH,
+            COL_ID,                     // 0
+            COL_SOURCE,                 // 1
+            COL_CATEGORY,               // 2
+            COL_PACKAGE_NAME,           // 3
+            COL_APP_NAME,               // 4
+            COL_USER_ID,                // 5
+            COL_TITLE,                  // 6
+            COL_BODY,                   // 7
+            COL_FULL_BODY,              // 8
+            COL_SUB_TEXT,               // 9
+            COL_TIMESTAMP_MS,           // 10
+            COL_IS_READ,                // 11
+            COL_IS_UNSEEN,              // 12
+            COL_USER_MARKED_UNREAD,     // 13
+            COL_IS_PRIORITY,            // 14
+            COL_PERSISTENCE_TIER,       // 15
+            COL_SHORTCUT_ID,            // 16
+            COL_IS_ACTIVE,              // 17
+            COL_IS_INCOMING,            // 18
+            COL_SBN_KEY,                // 19
+            COL_CONTACT_ADDRESS,        // 20
+            COL_THREAD_ID,              // 21
+            COL_CALL_TYPE,              // 22
+            COL_CALL_DURATION_SEC,      // 23
+            COL_CONTENT_HASH,           // 24
+            COL_IS_FLAGGED,             // 25
+            COL_IS_FILED,               // 26
+            COL_CONVERSATION_CONTEXT,   // 27
+            COL_HAS_HIGH_IMPORTANCE,    // 28
         )
 
         fun notificationId(sbnKey: String): String = "notif:$sbnKey"
         fun smsId(smsRowId: Long): String = "sms:$smsRowId"
         fun mmsId(mmsRowId: Long): String = "mms:$mmsRowId"
         fun callId(callRowId: Long): String = "call:$callRowId"
+        fun voicemailId(voicemailRowId: Long): String = "voicemail:$voicemailRowId"
+
+        fun parseSmsRowId(id: String): Long? =
+            if (id.startsWith("sms:")) id.substring(4).toLongOrNull() else null
+
+        fun parseMmsRowId(id: String): Long? =
+            if (id.startsWith("mms:")) id.substring(4).toLongOrNull() else null
+
+        fun parseCallRowId(id: String): Long? =
+            if (id.startsWith("call:")) id.substring(5).toLongOrNull() else null
+
+        fun parseVoicemailRowId(id: String): Long? =
+            if (id.startsWith("voicemail:")) id.substring(10).toLongOrNull() else null
     }
 }

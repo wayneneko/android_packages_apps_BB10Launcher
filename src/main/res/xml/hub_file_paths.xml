@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+     SPDX-License-Identifier: Apache-2.0
+-->
+<paths>
+    <files-path name="mail_attachments" path="mail_attachments/" />
+    <cache-path name="mail_cache" path="." />
+</paths>

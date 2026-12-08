@@ -17,6 +17,9 @@
         <permission name="android.permission.STATUS_BAR" />
         <permission name="android.permission.STOP_APP_SWITCHES" />
         <permission name="android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME" />
+        <permission name="android.permission.UPDATE_APP_OPS_STATS" />
         <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+        <permission name="com.android.voicemail.permission.READ_VOICEMAIL" />
+        <permission name="com.android.voicemail.permission.WRITE_VOICEMAIL" />
     </privapp-permissions>
 </permissions>

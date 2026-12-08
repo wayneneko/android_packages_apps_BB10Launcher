@@ -7,8 +7,11 @@ package org.p26.bb10launcher.hub
 
 import android.app.PendingIntent
 import android.app.RemoteInput
+import androidx.annotation.ColorInt
 import androidx.annotation.ColorRes
+import kotlinx.coroutines.flow.StateFlow
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.model.LauncherPrefs
 import org.p26.bb10launcher.nativecore.HighlightRange
 
 enum class HubSource {
@@ -19,7 +22,7 @@ enum class HubSource {
 }
 
 /**
- * BlackBerry 10 OS 10.3 Hub category classification.
+ * BlackBerry 10 OS 10.3 Hub category / channel classification.
  */
 enum class HubCategory(@param:ColorRes val stripColorRes: Int) {
     EMAIL(R.color.bb10_hub_cat_email),
@@ -33,6 +36,9 @@ enum class HubCategory(@param:ColorRes val stripColorRes: Int) {
     DOWNLOAD(R.color.bb10_hub_cat_download),
     SYSTEM(R.color.bb10_hub_cat_system),
 }
+
+/** Alias used by Phase 2 mail & UI callers (`HubChannel.EMAIL`, `HubChannel.SMS`, etc.). */
+typealias HubChannel = HubCategory
 
 /**
  * Four-tier Android notification lifecycle policy for BlackBerry Hub:
@@ -104,6 +110,8 @@ data class NotificationRecordSnapshot(
     val contentHash: String,
     val isSelfSent: Boolean = false,
     val liveHandle: LiveNotificationHandle,
+    val hasHighImportanceHeader: Boolean = false,
+    val contactAddress: String? = null,
 )
 
 /**
@@ -141,10 +149,43 @@ data class HubItem(
     val quickActions: List<HubQuickAction> = emptyList(),
     val otpCode: String? = null,
     val isPickupCode: Boolean = false,
+    val isFlagged: Boolean = false,
+    val isFiled: Boolean = false,
+    val hasAttachments: Boolean = false,
+    val hasHighImportanceHeader: Boolean = false,
+    val threadCount: Int = 1,
+    val threadKey: String = "",
+    val groupedItemIds: List<String> = emptyList(),
+    val conversationContext: String = "",
+    @param:ColorInt val accountColorArgb: Int = 0,
+    val folderName: String = "",
+    val contactPhotoUri: String? = null,
+    val formattedCallDuration: String = "",
 ) {
+    /** Alias for [id] used by Phase 2 mail/UI bridge callers (`item.key.startsWith("mail:")`). */
+    val key: String
+        get() = id
+
+    /** Alias for [category] used by Phase 2 mail/UI bridge callers (`item.channel == HubChannel.SMS`). */
+    val channel: HubCategory
+        get() = category
+
+    /** True when this item originates from the built-in Phase 2 `hub/mail` protocol engine. */
+    val isNativeMail: Boolean
+        get() = id.startsWith(NATIVE_MAIL_PREFIX)
+
+    /** True when this item originates from `VoicemailContract.Voicemails`. */
+    val isVoicemail: Boolean
+        get() = id.startsWith(VOICEMAIL_PREFIX)
+
     /** Profile-aware badge key matching AppEntry (`packageName#userId`). */
     val badgeKey: String
         get() = makeBadgeKey(packageName, userId)
+
+    /** All item IDs represented by this row (single ID or collapsed conversation thread IDs). */
+    fun allItemIds(): List<String> {
+        return if (groupedItemIds.isNotEmpty()) groupedItemIds else listOf(id)
+    }
 
     /** All active status-bar keys (direct or deduplicated) tied to this Hub item. */
     fun allSbnKeys(): Set<String> {
@@ -157,9 +198,38 @@ data class HubItem(
     }
 
     companion object {
+        const val NATIVE_MAIL_PREFIX = "mail:"
+        const val VOICEMAIL_PREFIX = "voicemail:"
+
         fun makeBadgeKey(packageName: String, userId: Int): String = "$packageName#$userId"
     }
 }
+
+/**
+ * Single bubble entry inside the inline SMS/MMS thread history viewer in `HubItemDetailView`.
+ */
+data class SmsThreadBubble(
+    val id: Long,
+    val body: String,
+    val timestampMs: Long,
+    val isIncoming: Boolean,
+)
+
+/**
+ * Cross-channel contact communication & schedule snapshot for BB10 Contact X-Ray (`HubContactXRayView`).
+ */
+data class HubContactXRayResult(
+    val displayName: String,
+    val lookupKey: String? = null,
+    val photoUri: String? = null,
+    val phoneNumbers: List<String> = emptyList(),
+    val emailAddresses: List<String> = emptyList(),
+    val allItems: List<HubItem> = emptyList(),
+    val callItems: List<HubItem> = emptyList(),
+    val smsItems: List<HubItem> = emptyList(),
+    val mailAndSocialItems: List<HubItem> = emptyList(),
+    val sharedEvents: List<HubCalendarEvent> = emptyList(),
+)
 
 /**
  * Outcome of tapping a row in BlackBerry Hub.
@@ -180,15 +250,26 @@ data class HubCalendarEvent(
     val endMs: Long,
     val allDay: Boolean,
     val calendarColor: Int,
+    val endTimestampMs: Long = endMs,
+    val durationMinutes: Int = if (endMs > beginMs) ((endMs - beginMs) / 60_000L).toInt() else 0,
+    val hasConflict: Boolean = false,
+    val conferenceDialIn: String? = null,
+    val attendeeEmails: List<String> = emptyList(),
+    val selfAttendeeStatus: Int = 0,
+    val organizerEmail: String? = null,
+    val isEnterprise: Boolean = false,
 )
 
 /**
- * Active view filter in BlackBerry Hub (matching Left Account/Category Tab Drawer).
+ * Active view filter in BlackBerry Hub (matching Left Account/Category Tab Drawer & Pinch-to-Filter).
  */
 sealed class HubFilter {
     data object All : HubFilter()
     data object Priority : HubFilter()
     data object Unread : HubFilter()
+    data object Flagged : HubFilter()
+    data object Sent : HubFilter()
+    data object Attachments : HubFilter()
     data object Notifications : HubFilter()
     data object Sms : HubFilter()
     data object Calls : HubFilter()
@@ -197,6 +278,11 @@ sealed class HubFilter {
         val packageName: String,
         val userId: Int,
         val appName: String,
+    ) : HubFilter()
+    data class MailAccount(
+        val accountId: Long,
+        val displayName: String,
+        @param:ColorInt val colorArgb: Int = 0,
     ) : HubFilter()
 }
 
@@ -234,6 +320,17 @@ data class HubRowHighlight(
 )
 
 /**
+ * Clean Phase 2 bridge contract connecting `MailHubController` (`hub/mail/`) into [HubRepository].
+ */
+interface ExternalMailBridge {
+    val mailItems: StateFlow<List<HubItem>>
+    fun onMarkRead(itemKey: String, read: Boolean)
+    fun onSetFlagged(itemKey: String, flagged: Boolean)
+    fun onDelete(itemKey: String)
+    suspend fun onRefreshAll()
+}
+
+/**
  * Complete UI snapshot observed by [org.p26.bb10launcher.ui.hub.HubPageView].
  */
 data class HubUiState(
@@ -247,11 +344,15 @@ data class HubUiState(
     val unreadSmsCount: Int = 0,
     val unreadCallCount: Int = 0,
     val unreadBluetoothCount: Int = 0,
+    val unreadEmailCount: Int = 0,
+    val flaggedCount: Int = 0,
     val hasAnyUnseen: Boolean = false,
     val hasUnseenNotifications: Boolean = false,
     val hasUnseenSms: Boolean = false,
     val hasUnseenCalls: Boolean = false,
     val hasUnseenBluetooth: Boolean = false,
+    val hasUnseenEmail: Boolean = false,
+    val unseenAppKeys: Set<String> = emptySet(),
     val showBluetoothTab: Boolean = false,
     val peekCounts: HubPeekCounts = HubPeekCounts(),
     val appSummaries: List<HubAppSummary> = emptyList(),
@@ -263,4 +364,8 @@ data class HubUiState(
     val listenerGranted: Boolean = false,
     val missingPermissions: List<String> = emptyList(),
     val calendarEnabled: Boolean = true,
+    val conversationViewEnabled: Boolean = true,
+    val previewLines: Int = 1,
+    val senderFirst: Boolean = true,
+    val pinchFilterMode: String = LauncherPrefs.PINCH_MODE_UNREAD,
 )

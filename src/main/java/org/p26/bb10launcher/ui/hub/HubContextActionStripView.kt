@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.hub.HubItem
 import org.p26.bb10launcher.hub.HubSource
+import org.p26.bb10launcher.hub.HubWorkProfileGuard
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -59,7 +60,12 @@ class HubContextActionStripView @JvmOverloads constructor(
 
     sealed class ContextAction {
         data object ToggleRead : ContextAction()
+        data object ToggleFlag : ContextAction()
         data object InlineReply : ContextAction()
+        data object Forward : ContextAction()
+        data object FileToFolder : ContextAction()
+        data object ContactXRay : ContextAction()
+        data class SetPriorityRule(val makePriority: Boolean?) : ContextAction()
         data class CopyOtp(val code: String) : ContextAction()
         data object CallNumber : ContextAction()
         data object SendSms : ContextAction()
@@ -74,6 +80,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         val action: ContextAction,
         val glyph: HubCategoryIcons.Glyph,
         val label: String,
+        val iconTint: Int = Color.WHITE,
     )
 
     private class BoundSlot(
@@ -85,6 +92,7 @@ class HubContextActionStripView @JvmOverloads constructor(
 
     var onActionTriggered: ((HubItem, ContextAction) -> Unit)? = null
     var onDismissed: (() -> Unit)? = null
+    var priorityRuleLookup: ((HubItem) -> Boolean?)? = null
 
     var isOpen: Boolean = false
         private set
@@ -99,7 +107,7 @@ class HubContextActionStripView @JvmOverloads constructor(
     private val glyphSizePx: Int = dp(22f)
     private val tooltipIconSizePx: Int = dp(20f)
     private val idealSlotHeightPx: Int = dp(52f)
-    private val minSlotHeightPx: Int = dp(34f)
+    private val minSlotHeightPx: Int = dp(30f)
     private val verticalActivateSlopPx: Float = 12f * d
     private val rightZoneJitterSlopPx: Float = 6f * d
     private val hitEdgeGracePx: Float = 8f * d
@@ -112,8 +120,8 @@ class HubContextActionStripView @JvmOverloads constructor(
     private val tooltipIconView: ImageView
     private val tooltipLabelView: TextView
 
-    private val slots = ArrayList<BoundSlot>(10)
-    private val dividerViews = ArrayList<View>(10)
+    private val slots = ArrayList<BoundSlot>(14)
+    private val dividerViews = ArrayList<View>(14)
     private val screenLoc = IntArray(2)
 
     private var activeItem: HubItem? = null
@@ -504,9 +512,9 @@ class HubContextActionStripView @JvmOverloads constructor(
     }
 
     private fun buildActionSpecs(item: HubItem): List<ActionSlotSpec> {
-        val result = ArrayList<ActionSlotSpec>(9)
+        val result = ArrayList<ActionSlotSpec>(13)
 
-        // 1. ToggleRead
+        // 1. ToggleRead (M)
         if (!item.isRead) {
             result.add(
                 ActionSlotSpec(
@@ -525,9 +533,25 @@ class HubContextActionStripView @JvmOverloads constructor(
             )
         }
 
-        // 2. CopyOtp
+        // 1b. ToggleFlag (W)
+        val flagRed = ContextCompat.getColor(context, R.color.bb10_splat_red)
+        result.add(
+            ActionSlotSpec(
+                action = ContextAction.ToggleFlag,
+                glyph = HubCategoryIcons.Glyph.FLAG,
+                label = context.getString(
+                    if (item.isFlagged) R.string.hub_action_unflag else R.string.hub_action_flag,
+                ),
+                iconTint = if (item.isFlagged) flagRed else Color.WHITE,
+            ),
+        )
+
+        val workLocked = HubWorkProfileGuard.isWorkProfileLockedOrQuiet(context, item.userId)
+        val copyBlocked = workLocked || HubWorkProfileGuard.isCrossProfileCopyBlocked(context, item.userId)
+
+        // 2. CopyOtp (suppressed when Work Profile is locked/quiet or blocks cross-profile copy)
         val otp = item.otpCode
-        if (!otp.isNullOrEmpty()) {
+        if (!otp.isNullOrEmpty() && !copyBlocked) {
             val copyRes = if (item.isPickupCode) {
                 R.string.hub_context_copy_pickup
             } else {
@@ -542,8 +566,13 @@ class HubContextActionStripView @JvmOverloads constructor(
             )
         }
 
-        // 3. InlineReply
-        if (item.canInlineReply) {
+        // 3. InlineReply (R) & Forward (F)
+        if (!workLocked &&
+            (item.canInlineReply ||
+                item.isNativeMail ||
+                item.source == HubSource.SMS ||
+                item.source == HubSource.MMS)
+        ) {
             result.add(
                 ActionSlotSpec(
                     action = ContextAction.InlineReply,
@@ -552,16 +581,88 @@ class HubContextActionStripView @JvmOverloads constructor(
                 ),
             )
         }
+        if (!copyBlocked) {
+            result.add(
+                ActionSlotSpec(
+                    action = ContextAction.Forward,
+                    glyph = HubCategoryIcons.Glyph.FORWARD_RIGHT,
+                    label = context.getString(R.string.hub_action_forward),
+                ),
+            )
+        }
+
+        // 3b. File to Folder / Archive (I)
+        if (item.isNativeMail || item.source == HubSource.NOTIFICATION) {
+            result.add(
+                ActionSlotSpec(
+                    action = ContextAction.FileToFolder,
+                    glyph = HubCategoryIcons.Glyph.FOLDER,
+                    label = context.getString(R.string.hub_menu_file_folder),
+                ),
+            )
+        }
+
+        // 3c. Contact X-Ray (透视往来)
+        result.add(
+            ActionSlotSpec(
+                action = ContextAction.ContactXRay,
+                glyph = HubCategoryIcons.Glyph.CONTACT_XRAY,
+                label = context.getString(R.string.hub_action_contact_xray),
+            ),
+        )
+
+        // 3d. Priority Hub manual sender rule training
+        val explicitRule = priorityRuleLookup?.invoke(item)
+        when {
+            explicitRule == true -> {
+                result.add(
+                    ActionSlotSpec(
+                        action = ContextAction.SetPriorityRule(false),
+                        glyph = HubCategoryIcons.Glyph.PRIORITY_ARROW,
+                        label = context.getString(R.string.hub_priority_rule_exclude),
+                    ),
+                )
+            }
+            explicitRule == false -> {
+                result.add(
+                    ActionSlotSpec(
+                        action = ContextAction.SetPriorityRule(true),
+                        glyph = HubCategoryIcons.Glyph.PRIORITY_ARROW,
+                        label = context.getString(R.string.hub_priority_rule_add),
+                    ),
+                )
+            }
+            item.isPriority -> {
+                result.add(
+                    ActionSlotSpec(
+                        action = ContextAction.SetPriorityRule(false),
+                        glyph = HubCategoryIcons.Glyph.PRIORITY_ARROW,
+                        label = context.getString(R.string.hub_priority_rule_exclude),
+                    ),
+                )
+            }
+            else -> {
+                result.add(
+                    ActionSlotSpec(
+                        action = ContextAction.SetPriorityRule(true),
+                        glyph = HubCategoryIcons.Glyph.PRIORITY_ARROW,
+                        label = context.getString(R.string.hub_priority_rule_add),
+                    ),
+                )
+            }
+        }
 
         // 4. Contact actions (Call / SendSms / AddContact / ViewContact)
         if (!item.contactAddress.isNullOrBlank()) {
-            result.add(
-                ActionSlotSpec(
-                    action = ContextAction.CallNumber,
-                    glyph = HubCategoryIcons.Glyph.CALL_OUTGOING,
-                    label = context.getString(R.string.hub_action_call_back),
-                ),
-            )
+            if (!item.contactAddress.contains('@')) {
+                result.add(
+                    ActionSlotSpec(
+                        action = ContextAction.CallNumber,
+                        glyph = HubCategoryIcons.Glyph.CALL_OUTGOING,
+                        label = context.getString(R.string.hub_action_call_back),
+                    ),
+                )
+            }
             if (item.source == HubSource.CALL) {
                 result.add(
                     ActionSlotSpec(
@@ -578,17 +679,10 @@ class HubContextActionStripView @JvmOverloads constructor(
                     label = context.getString(R.string.hub_context_add_contact),
                 ),
             )
-            result.add(
-                ActionSlotSpec(
-                    action = ContextAction.ViewContact,
-                    glyph = HubCategoryIcons.Glyph.VIEW_CONTACT,
-                    label = context.getString(R.string.hub_context_view_contact),
-                ),
-            )
         }
 
-        // 5. MuteApp (for notifications)
-        if (item.source == HubSource.NOTIFICATION) {
+        // 5. MuteApp (for 3rd-party notifications)
+        if (item.source == HubSource.NOTIFICATION && !item.isNativeMail) {
             val displayApp = item.appName.ifBlank { item.packageName }
             result.add(
                 ActionSlotSpec(
@@ -633,7 +727,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         }
         val iconView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setImageDrawable(HubCategoryIcons.createDrawable(spec.glyph, Color.WHITE))
+            setImageDrawable(HubCategoryIcons.createDrawable(spec.glyph, spec.iconTint))
         }
         slotFrame.addView(
             iconView,

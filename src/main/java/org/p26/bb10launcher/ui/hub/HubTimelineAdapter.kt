@@ -38,6 +38,7 @@ import org.p26.bb10launcher.hub.HubCategory
 import org.p26.bb10launcher.hub.HubItem
 import org.p26.bb10launcher.hub.HubRowHighlight
 import org.p26.bb10launcher.hub.HubSource
+import org.p26.bb10launcher.hub.HubWorkProfileGuard
 import org.p26.bb10launcher.nativecore.HighlightRange
 import org.p26.bb10launcher.util.IconLoader
 import java.text.SimpleDateFormat
@@ -81,6 +82,7 @@ class HubTimelineAdapter(
     context: Context,
     private val iconLoader: IconLoader,
     private val listener: RowListener,
+    private val showInstantActions: Boolean = true,
 ) : ListAdapter<HubTimelineRow, RecyclerView.ViewHolder>(DIFF_CALLBACK),
     HubStickyDateHeaderDecoration.HeaderProvider {
 
@@ -89,7 +91,11 @@ class HubTimelineAdapter(
         fun onItemLongPressStarted(item: HubItem, rawY: Float)
         fun onInlineReplyOrOtpClicked(item: HubItem)
         fun onInlineDeleteClicked(item: HubItem)
-        fun onDateHeaderClicked(cutoffTimestampMs: Long, label: String) = Unit
+        fun onLeftIconReadToggleClicked(item: HubItem) = Unit
+        fun onInlineToggleFlagClicked(item: HubItem) = Unit
+        fun onInlineFileFolderClicked(item: HubItem) = Unit
+        fun onInlineCalendarRsvpClicked(item: HubItem) = Unit
+        fun onDateHeaderLongPressed(cutoffTimestampMs: Long, label: String) = Unit
     }
 
     private val appContext = context.applicationContext
@@ -114,12 +120,27 @@ class HubTimelineAdapter(
     var highlightedItemId: String? = null
         private set
 
+    var previewLines: Int = 1
+        private set
+
+    var senderFirst: Boolean = true
+        private set
+
     init {
         setHasStableIds(true)
     }
 
     override fun getItemId(position: Int): Long {
-        return getItem(position).stableId.hashCode().toLong()
+        return fnv1a64(getItem(position).stableId)
+    }
+
+    private fun fnv1a64(text: String): Long {
+        var hash = -0x340d631b7bdddcdbL // 0xcbf29ce484222325UL FNV-1a 64-bit offset basis
+        for (i in 0 until text.length) {
+            hash = hash xor text[i].code.toLong()
+            hash *= 0x100000001b3L // FNV-1a 64-bit prime
+        }
+        return hash
     }
 
     fun setTriageMode(enabled: Boolean) {
@@ -156,7 +177,14 @@ class HubTimelineAdapter(
         context: Context,
         items: List<HubItem>,
         searchHighlights: Map<String, HubRowHighlight> = emptyMap(),
+        previewLines: Int = this.previewLines,
+        senderFirst: Boolean = this.senderFirst,
     ) {
+        val clampedLines = previewLines.coerceIn(0, 3)
+        val displayPrefsChanged = this.previewLines != clampedLines || this.senderFirst != senderFirst
+        this.previewLines = clampedLines
+        this.senderFirst = senderFirst
+
         if (items.isEmpty()) {
             submitList(emptyList())
             return
@@ -210,7 +238,11 @@ class HubTimelineAdapter(
                 ),
             )
         }
-        submitList(rows)
+        submitList(rows) {
+            if (displayPrefsChanged && itemCount > 0) {
+                notifyItemRangeChanged(0, itemCount, PAYLOAD_CONTENT_UPDATE)
+            }
+        }
     }
 
     /**
@@ -250,6 +282,38 @@ class HubTimelineAdapter(
         for (i in 0 until start.coerceAtMost(count)) {
             val msg = getItem(i) as? HubTimelineRow.Message ?: continue
             if (!msg.item.isRead) return i
+        }
+        return RecyclerView.NO_POSITION
+    }
+
+    fun findNextDateHeaderAdapterPosition(afterPosition: Int): Int {
+        val count = itemCount
+        if (count <= 0) return RecyclerView.NO_POSITION
+        val start = (afterPosition + 1).coerceIn(0, count)
+        for (i in start until count) {
+            if (getItem(i) is HubTimelineRow.DateHeader) {
+                return if (i + 1 < count && getItem(i + 1) is HubTimelineRow.Message) i + 1 else i
+            }
+        }
+        return RecyclerView.NO_POSITION
+    }
+
+    fun findPreviousDateHeaderAdapterPosition(beforePosition: Int): Int {
+        val count = itemCount
+        if (count <= 0) return RecyclerView.NO_POSITION
+        // Locate current group's header first, then step to the previous group's first message
+        var curHeaderIdx = -1
+        for (i in beforePosition.coerceIn(0, count - 1) downTo 0) {
+            if (getItem(i) is HubTimelineRow.DateHeader) {
+                curHeaderIdx = i
+                break
+            }
+        }
+        val searchFrom = if (curHeaderIdx > 0) curHeaderIdx - 1 else return RecyclerView.NO_POSITION
+        for (i in searchFrom downTo 0) {
+            if (getItem(i) is HubTimelineRow.DateHeader) {
+                return if (i + 1 < count && getItem(i + 1) is HubTimelineRow.Message) i + 1 else i
+            }
         }
         return RecyclerView.NO_POSITION
     }
@@ -453,13 +517,24 @@ class HubTimelineAdapter(
             }
             clipChildren = false
             clipToPadding = false
+            background = createSubtleRipple()
         }
 
         val appIcon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = FrameLayout.LayoutParams(dp(34f), dp(34f), Gravity.CENTER)
         }
+        val rowSplatBadge = ImageView(context).apply {
+            setImageResource(R.drawable.ic_bb10_splat)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(13f), dp(13f), Gravity.TOP or Gravity.END).apply {
+                topMargin = -dp(2f)
+                marginEnd = -dp(3f)
+            }
+        }
         iconFrame.addView(appIcon)
+        iconFrame.addView(rowSplatBadge)
         contentWrap.addView(iconFrame)
 
         // Call-only 1dp x 26dp vertical divider between handset icon and phone number/name
@@ -488,13 +563,65 @@ class HubTimelineAdapter(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
+        val accountColorDot = View(context).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f)).apply {
+                marginEnd = dp(5f)
+            }
+        }
         val titleView = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8f)
+                marginEnd = dp(6f)
+            }
+        }
+        val threadCountPill = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 9f * d
+                setColor(ContextCompat.getColor(context, R.color.bb10_hub_section_bg))
+                setStroke(1, ContextCompat.getColor(context, R.color.bb10_hub_header_divider))
+            }
+            setPadding(dp(6f), dp(1f), dp(6f), dp(1f))
+            includeFontPadding = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = dp(5f)
+            }
+        }
+        val attachmentBadge = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageDrawable(
+                HubCategoryIcons.createDrawable(
+                    HubCategoryIcons.Glyph.PAPERCLIP,
+                    ContextCompat.getColor(context, R.color.bb10_hub_text_tertiary),
+                ),
+            )
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(13f), dp(13f)).apply {
+                marginEnd = dp(4f)
+            }
+        }
+        val flagBadge = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageDrawable(
+                HubCategoryIcons.createDrawable(
+                    HubCategoryIcons.Glyph.FLAG,
+                    ContextCompat.getColor(context, R.color.bb10_splat_red),
+                ),
+            )
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f)).apply {
+                marginEnd = dp(5f)
             }
         }
         val timeView = TextView(context).apply {
@@ -503,7 +630,11 @@ class HubTimelineAdapter(
             includeFontPadding = false
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
+        topLine.addView(accountColorDot)
         topLine.addView(titleView)
+        topLine.addView(threadCountPill)
+        topLine.addView(attachmentBadge)
+        topLine.addView(flagBadge)
         topLine.addView(timeView)
         textCol.addView(topLine)
 
@@ -530,14 +661,15 @@ class HubTimelineAdapter(
         contentWrap.addView(textCol)
         rowContainer.addView(contentWrap)
 
-        // Triage Mode inner-right 46dp Quick Action column (QUICK_REPLY_BADGE or COPY)
+        // Instant Action Slot 1 (42dp: Reply / Copy OTP / Calendar RSVP / Flag)
         val quickActionCol = FrameLayout(context).apply {
             visibility = View.GONE
             isClickable = true
+            isLongClickable = true
             isFocusable = true
             background = createSubtleRipple()
             layoutParams = LinearLayout.LayoutParams(
-                dp(46f),
+                dp(42f),
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
@@ -550,21 +682,22 @@ class HubTimelineAdapter(
         }
         val quickActionIcon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(22f), dp(22f), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER)
         }
         quickActionCol.addView(quickActionDivider)
         quickActionCol.addView(quickActionIcon)
         rowContainer.addView(quickActionCol)
 
-        // Triage Mode far-right 48dp Delete column (TRASH)
+        // Instant Action Slot 2 (44dp: Delete / File / Flag on long-press)
         val deleteCol = FrameLayout(context).apply {
             visibility = View.GONE
             isClickable = true
+            isLongClickable = true
             isFocusable = true
             background = createSubtleRipple()
             contentDescription = context.getString(R.string.hub_action_delete)
             layoutParams = LinearLayout.LayoutParams(
-                dp(48f),
+                dp(44f),
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
@@ -577,7 +710,7 @@ class HubTimelineAdapter(
         }
         val deleteColIcon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(22f), dp(22f), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER)
         }
         deleteCol.addView(deleteColDivider)
         deleteCol.addView(deleteColIcon)
@@ -599,9 +732,15 @@ class HubTimelineAdapter(
             rowContainer = rowContainer,
             contentWrap = contentWrap,
             checkBox = checkBox,
+            iconFrame = iconFrame,
             appIcon = appIcon,
+            rowSplatBadge = rowSplatBadge,
             callDivider = callDivider,
+            accountColorDot = accountColorDot,
             titleView = titleView,
+            threadCountPill = threadCountPill,
+            attachmentBadge = attachmentBadge,
+            flagBadge = flagBadge,
             timeView = timeView,
             bodyView = bodyView,
             quickActionCol = quickActionCol,
@@ -626,9 +765,15 @@ class HubTimelineAdapter(
         val rowContainer: LinearLayout,
         val contentWrap: LinearLayout,
         val checkBox: AppCompatCheckBox,
+        val iconFrame: FrameLayout,
         val appIcon: ImageView,
+        val rowSplatBadge: ImageView,
         val callDivider: View,
+        val accountColorDot: View,
         val titleView: TextView,
+        val threadCountPill: TextView,
+        val attachmentBadge: ImageView,
+        val flagBadge: ImageView,
         val timeView: TextView,
         val bodyView: TextView,
         val quickActionCol: FrameLayout,
@@ -655,9 +800,12 @@ class HubTimelineAdapter(
             views.labelView.setTextColor(ContextCompat.getColor(ctx, R.color.bb10_hub_section_text))
             views.labelView.text = header.label
             views.root.contentDescription = header.label
-            views.root.setOnClickListener {
-                views.root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                listener.onDateHeaderClicked(header.cutoffTimestampMs, header.label)
+            views.root.isLongClickable = true
+            views.root.setOnClickListener(null)
+            views.root.setOnLongClickListener {
+                views.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                listener.onDateHeaderLongPressed(header.cutoffTimestampMs, header.label)
+                true
             }
         }
     }
@@ -731,20 +879,81 @@ class HubTimelineAdapter(
                 }
             }
 
+            // Row-level Unseen Splat shown strictly when explicitly marked unread by user
+            views.rowSplatBadge.visibility = if (item.userMarkedUnread && unread) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+
+            if (showInstantActions && !multiSelectMode) {
+                views.iconFrame.isClickable = true
+                views.iconFrame.setOnClickListener {
+                    views.iconFrame.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    listener.onLeftIconReadToggleClicked(item)
+                }
+            } else {
+                views.iconFrame.setOnClickListener(null)
+                views.iconFrame.isClickable = false
+            }
+
+            // Account color dot (for Phase 2 color-coded email accounts)
+            if (item.accountColorArgb != 0) {
+                views.accountColorDot.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(item.accountColorArgb)
+                }
+                views.accountColorDot.visibility = View.VISIBLE
+            } else {
+                views.accountColorDot.visibility = View.GONE
+            }
+
+            // Conversation thread count pill, attachment badge & red flag badge
+            if (item.threadCount > 1) {
+                views.threadCountPill.text = item.threadCount.toString()
+                views.threadCountPill.visibility = View.VISIBLE
+            } else {
+                views.threadCountPill.visibility = View.GONE
+            }
+            views.attachmentBadge.visibility = if (item.hasAttachments) View.VISIBLE else View.GONE
+            if (item.isFlagged) {
+                views.flagBadge.visibility = View.VISIBLE
+                if (showInstantActions && !multiSelectMode) {
+                    views.flagBadge.isClickable = true
+                    views.flagBadge.setOnClickListener {
+                        views.flagBadge.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        listener.onInlineToggleFlagClicked(item)
+                    }
+                } else {
+                    views.flagBadge.setOnClickListener(null)
+                    views.flagBadge.isClickable = false
+                }
+            } else {
+                views.flagBadge.visibility = View.GONE
+                views.flagBadge.setOnClickListener(null)
+            }
+
             val isCallRow = item.source == HubSource.CALL ||
                 item.category == HubCategory.MISSED_CALL ||
                 item.category == HubCategory.CALL
 
             val hasNonFallbackTitle = item.title.isNotBlank() || item.appName.isNotBlank()
-            val displayTitle = item.title.ifBlank {
+            val senderName = item.title.ifBlank {
                 item.appName.ifBlank {
                     ctx.getString(
                         if (isCallRow) R.string.hub_unknown_caller else R.string.hub_unknown_sender,
                     )
                 }
             }
+            val singleLineBodyRaw = collapseSingleLine(item.body)
+            val displayTitle = if (senderFirst || isCallRow) {
+                senderName
+            } else {
+                item.subText.takeIf { it.isNotBlank() && it != item.appName }
+                    ?: singleLineBodyRaw.ifBlank { senderName }
+            }
             val titleRanges = highlight?.titleRanges
-            if (hasNonFallbackTitle && !titleRanges.isNullOrEmpty()) {
+            if (senderFirst && hasNonFallbackTitle && !titleRanges.isNullOrEmpty()) {
                 val spannedTitle = SpannableString(displayTitle)
                 applyHighlightRanges(spannedTitle, titleRanges, offset = 0, color = accentBlue)
                 views.titleView.setText(spannedTitle, TextView.BufferType.SPANNABLE)
@@ -760,18 +969,77 @@ class HubTimelineAdapter(
             bindTimeOnly(item)
 
             if (isCallRow) {
-                views.rowContainer.minimumHeight = (52f * d).roundToInt()
+                views.rowContainer.minimumHeight = (54f * d).roundToInt()
                 views.callDivider.setBackgroundColor(
                     ContextCompat.getColor(ctx, R.color.bb10_hub_divider),
                 )
                 views.callDivider.visibility = View.VISIBLE
+                val durationStr = item.formattedCallDuration.ifBlank {
+                    if (item.callDurationSec > 0L) {
+                        val mins = item.callDurationSec / 60L
+                        val secs = item.callDurationSec % 60L
+                        if (mins > 0L) {
+                            ctx.getString(R.string.hub_duration_min_sec, mins.toInt(), secs.toInt())
+                        } else {
+                            ctx.getString(R.string.hub_duration_sec, secs.toInt())
+                        }
+                    } else {
+                        ""
+                    }
+                }
+                val callSub = when {
+                    singleLineBodyRaw.isNotBlank() && durationStr.isNotBlank() && !singleLineBodyRaw.contains(durationStr) ->
+                        "$singleLineBodyRaw • $durationStr"
+                    durationStr.isNotBlank() -> durationStr
+                    else -> singleLineBodyRaw
+                }
+                if (callSub.isNotBlank() && previewLines > 0) {
+                    views.bodyView.isSingleLine = true
+                    views.bodyView.maxLines = 1
+                    views.bodyView.ellipsize = TextUtils.TruncateAt.END
+                    views.bodyView.isHorizontalFadingEdgeEnabled = false
+                    views.bodyView.setTextColor(ContextCompat.getColor(ctx, R.color.bb10_hub_text_secondary))
+                    views.bodyView.text = callSub
+                    views.bodyView.visibility = View.VISIBLE
+                } else {
+                    views.bodyView.visibility = View.GONE
+                }
+            } else if (previewLines <= 0) {
+                views.rowContainer.minimumHeight = (50f * d).roundToInt()
+                views.callDivider.visibility = View.GONE
+                views.bodyView.text = ""
                 views.bodyView.visibility = View.GONE
             } else {
                 views.rowContainer.minimumHeight = (58f * d).roundToInt()
                 views.callDivider.visibility = View.GONE
 
-                val singleLineBody = collapseSingleLine(item.body)
-                val bodyRanges = highlight?.bodyRanges
+                if (previewLines == 1) {
+                    views.bodyView.isSingleLine = true
+                    views.bodyView.maxLines = 1
+                    views.bodyView.ellipsize = null
+                    views.bodyView.isHorizontalFadingEdgeEnabled = true
+                } else {
+                    views.bodyView.isSingleLine = false
+                    views.bodyView.maxLines = previewLines
+                    views.bodyView.ellipsize = TextUtils.TruncateAt.END
+                    views.bodyView.isHorizontalFadingEdgeEnabled = false
+                }
+
+                val basePreviewText = if (previewLines == 1) {
+                    singleLineBodyRaw
+                } else {
+                    item.fullBody.ifBlank { item.body }.trim()
+                }
+                val singleLineBody = if (!senderFirst && displayTitle != senderName) {
+                    if (basePreviewText.isNotEmpty() && basePreviewText != displayTitle) {
+                        "$senderName — $basePreviewText"
+                    } else {
+                        senderName
+                    }
+                } else {
+                    basePreviewText
+                }
+                val bodyRanges = if (senderFirst && previewLines == 1) highlight?.bodyRanges else null
                 val isSmsRow = item.source == HubSource.SMS ||
                     item.source == HubSource.MMS ||
                     item.category == HubCategory.SMS
@@ -822,42 +1090,110 @@ class HubTimelineAdapter(
                 }
             }
 
-            // Inline Instant Actions (Triage Mode, Screenshot 4 + Video 00:13-00:31)
-            if (triageMode) {
+            // 2-Slot Inline Instant Actions visible by default (when not in Multi-Select or Peek)
+            if (showInstantActions && !multiSelectMode) {
                 val triageDivColor = ContextCompat.getColor(ctx, R.color.bb10_hub_triage_divider)
                 val triageIconTint = ContextCompat.getColor(ctx, R.color.bb10_hub_header_icon)
+                val flagRed = ContextCompat.getColor(ctx, R.color.bb10_splat_red)
 
-                val hasOtp = !item.otpCode.isNullOrEmpty()
-                val showQuickCol = item.canInlineReply || hasOtp
-                if (showQuickCol) {
-                    views.quickActionDivider.setBackgroundColor(triageDivColor)
-                    val quickGlyph = if (item.canInlineReply) {
-                        HubCategoryIcons.Glyph.QUICK_REPLY_BADGE
-                    } else {
-                        HubCategoryIcons.Glyph.COPY
-                    }
-                    views.quickActionIcon.setImageDrawable(
-                        HubCategoryIcons.createDrawable(quickGlyph, triageIconTint),
+                val workLocked = HubWorkProfileGuard.isWorkProfileLockedOrQuiet(ctx, item.userId)
+                val copyBlocked = workLocked ||
+                    HubWorkProfileGuard.isCrossProfileCopyBlocked(ctx, item.userId)
+                val isCalendarRow = !workLocked && item.category == HubCategory.CALENDAR
+                val hasOtp = !copyBlocked && !item.otpCode.isNullOrEmpty()
+                val canReplyRow = !workLocked && (
+                    item.canInlineReply ||
+                        item.isNativeMail ||
+                        item.source == HubSource.SMS ||
+                        item.source == HubSource.MMS
                     )
-                    val copyRes = if (item.isPickupCode) {
-                        R.string.hub_context_copy_pickup
-                    } else {
-                        R.string.hub_context_copy_otp
+
+                views.quickActionDivider.setBackgroundColor(triageDivColor)
+                when {
+                    isCalendarRow -> {
+                        views.quickActionIcon.setImageDrawable(
+                            HubCategoryIcons.createDrawable(
+                                HubCategoryIcons.Glyph.CALENDAR_CHECK,
+                                accentBlue,
+                            ),
+                        )
+                        views.quickActionCol.contentDescription =
+                            ctx.getString(R.string.hub_calendar_rsvp_accept)
+                        views.quickActionCol.setOnClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            listener.onInlineCalendarRsvpClicked(item)
+                        }
+                        views.quickActionCol.setOnLongClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            listener.onInlineToggleFlagClicked(item)
+                            true
+                        }
                     }
-                    views.quickActionCol.contentDescription = if (item.canInlineReply) {
-                        ctx.getString(R.string.hub_reply_button)
-                    } else {
-                        ctx.getString(copyRes, item.otpCode.orEmpty())
+                    hasOtp -> {
+                        views.quickActionIcon.setImageDrawable(
+                            HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.COPY, triageIconTint),
+                        )
+                        val copyRes = if (item.isPickupCode) {
+                            R.string.hub_context_copy_pickup
+                        } else {
+                            R.string.hub_context_copy_otp
+                        }
+                        views.quickActionCol.contentDescription =
+                            ctx.getString(copyRes, item.otpCode.orEmpty())
+                        views.quickActionCol.setOnClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            listener.onInlineReplyOrOtpClicked(item)
+                        }
+                        views.quickActionCol.setOnLongClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            listener.onInlineToggleFlagClicked(item)
+                            true
+                        }
                     }
-                    views.quickActionCol.visibility = View.VISIBLE
-                    views.quickActionCol.setOnClickListener {
-                        views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        listener.onInlineReplyOrOtpClicked(item)
+                    canReplyRow -> {
+                        views.quickActionIcon.setImageDrawable(
+                            HubCategoryIcons.createDrawable(
+                                HubCategoryIcons.Glyph.QUICK_REPLY_BADGE,
+                                triageIconTint,
+                            ),
+                        )
+                        views.quickActionCol.contentDescription =
+                            ctx.getString(R.string.hub_reply_button)
+                        views.quickActionCol.setOnClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            listener.onInlineReplyOrOtpClicked(item)
+                        }
+                        views.quickActionCol.setOnLongClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            if (item.isNativeMail) {
+                                listener.onInlineFileFolderClicked(item)
+                            } else {
+                                listener.onInlineToggleFlagClicked(item)
+                            }
+                            true
+                        }
                     }
-                } else {
-                    views.quickActionCol.visibility = View.GONE
-                    views.quickActionCol.setOnClickListener(null)
+                    else -> {
+                        views.quickActionIcon.setImageDrawable(
+                            HubCategoryIcons.createDrawable(
+                                HubCategoryIcons.Glyph.FLAG,
+                                if (item.isFlagged) flagRed else triageIconTint,
+                            ),
+                        )
+                        views.quickActionCol.contentDescription =
+                            ctx.getString(R.string.hub_action_flag)
+                        views.quickActionCol.setOnClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            listener.onInlineToggleFlagClicked(item)
+                        }
+                        views.quickActionCol.setOnLongClickListener {
+                            views.quickActionCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            listener.onInlineFileFolderClicked(item)
+                            true
+                        }
+                    }
                 }
+                views.quickActionCol.visibility = View.VISIBLE
 
                 views.deleteColDivider.setBackgroundColor(triageDivColor)
                 views.deleteColIcon.setImageDrawable(
@@ -868,11 +1204,22 @@ class HubTimelineAdapter(
                     views.deleteCol.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     listener.onInlineDeleteClicked(item)
                 }
+                views.deleteCol.setOnLongClickListener {
+                    views.deleteCol.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (item.isNativeMail) {
+                        listener.onInlineFileFolderClicked(item)
+                    } else {
+                        listener.onInlineToggleFlagClicked(item)
+                    }
+                    true
+                }
             } else {
                 views.quickActionCol.visibility = View.GONE
                 views.quickActionCol.setOnClickListener(null)
+                views.quickActionCol.setOnLongClickListener(null)
                 views.deleteCol.visibility = View.GONE
                 views.deleteCol.setOnClickListener(null)
+                views.deleteCol.setOnLongClickListener(null)
             }
 
             views.root.setOnClickListener {

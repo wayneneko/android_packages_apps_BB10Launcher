@@ -9,13 +9,18 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.provider.CalendarContract
 import android.text.TextUtils
 import android.text.format.DateFormat
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -41,9 +46,12 @@ class HubCalendarPeekView @JvmOverloads constructor(
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
     var onEventClicked: ((HubCalendarEvent) -> Unit)? = null
+    var onDialInClicked: ((String) -> Unit)? = null
+    var onRsvpClicked: ((HubCalendarEvent, Int) -> Unit)? = null
+    var onLateEmailClicked: ((HubCalendarEvent) -> Unit)? = null
 
     private val d = resources.displayMetrics.density
-    private val maxPanelHeightPx = (240 * d).toInt()
+    private val maxPanelHeightPx = (340 * d).toInt()
     private val timeFormat = DateFormat.getTimeFormat(context.applicationContext)
     private val localDayFormat = SimpleDateFormat(
         DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEd"),
@@ -226,10 +234,14 @@ class HubCalendarPeekView @JvmOverloads constructor(
     }
 
     private fun buildEventRow(event: HubCalendarEvent): View {
+        val cardCol = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding((4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt(), (7 * d).toInt())
+        }
+
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt())
             isClickable = true
             isFocusable = true
             setBackgroundResource(R.drawable.bg_icon_focus_selector)
@@ -238,7 +250,7 @@ class HubCalendarPeekView @JvmOverloads constructor(
 
         val colorBar = View(context).apply {
             setBackgroundColor(event.calendarColor)
-            layoutParams = LayoutParams((3 * d).toInt(), (28 * d).toInt()).apply {
+            layoutParams = LayoutParams((3 * d).toInt(), (32 * d).toInt()).apply {
                 marginEnd = (8 * d).toInt()
             }
         }
@@ -248,7 +260,7 @@ class HubCalendarPeekView @JvmOverloads constructor(
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
             textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            layoutParams = LayoutParams((84 * d).toInt(), LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LayoutParams((98 * d).toInt(), LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = (8 * d).toInt()
             }
         }
@@ -257,15 +269,40 @@ class HubCalendarPeekView @JvmOverloads constructor(
             orientation = VERTICAL
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
+        val titleRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val titleTv = TextView(context).apply {
-            text = event.title
+            text = event.title.ifBlank { context.getString(R.string.hub_calendar_untitled) }
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
             textSize = 13f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
-        infoCol.addView(titleTv)
+        titleRow.addView(titleTv)
+
+        if (event.hasConflict) {
+            val conflictBadge = TextView(context).apply {
+                text = context.getString(R.string.hub_calendar_conflict_badge)
+                textSize = 10f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 8f * d
+                    setColor(ContextCompat.getColor(context, R.color.bb10_splat_red))
+                }
+                setPadding((6 * d).toInt(), (1.5f * d).toInt(), (6 * d).toInt(), (1.5f * d).toInt())
+                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = (6 * d).toInt()
+                }
+            }
+            titleRow.addView(conflictBadge)
+        }
+        infoCol.addView(titleRow)
 
         if (event.location.isNotEmpty()) {
             val locTv = TextView(context).apply {
@@ -281,7 +318,120 @@ class HubCalendarPeekView @JvmOverloads constructor(
         row.addView(colorBar)
         row.addView(timeCol)
         row.addView(infoCol)
-        return row
+        cardCol.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        // Quick action chips: Conference Dial-In, Accept/Tentative/Decline RSVP, and "I'll be late"
+        val chipsScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (5 * d).toInt()
+                marginStart = (11 * d).toInt()
+            }
+        }
+        val chipsRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val accentColor = ContextCompat.getColor(context, R.color.bb10_accent)
+        val dialIn = event.conferenceDialIn?.takeIf { it.isNotBlank() }
+        if (dialIn != null) {
+            chipsRow.addView(
+                buildActionChip(
+                    label = "📞 " + context.getString(R.string.hub_calendar_dial_in),
+                    active = true,
+                    activeBgColor = accentColor,
+                ) {
+                    onDialInClicked?.invoke(dialIn)
+                },
+            )
+        }
+
+        if (!event.isEnterprise) {
+            val status = event.selfAttendeeStatus
+            chipsRow.addView(
+                buildActionChip(
+                    label = "✓ " + context.getString(R.string.hub_calendar_rsvp_accept),
+                    active = status == CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED,
+                    activeBgColor = 0xFF15803D.toInt(),
+                ) {
+                    onRsvpClicked?.invoke(event, CalendarContract.Attendees.ATTENDEE_STATUS_ACCEPTED)
+                },
+            )
+            chipsRow.addView(
+                buildActionChip(
+                    label = "? " + context.getString(R.string.hub_calendar_rsvp_tentative),
+                    active = status == CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE,
+                    activeBgColor = 0xFFD97706.toInt(),
+                ) {
+                    onRsvpClicked?.invoke(event, CalendarContract.Attendees.ATTENDEE_STATUS_TENTATIVE)
+                },
+            )
+            chipsRow.addView(
+                buildActionChip(
+                    label = "✕ " + context.getString(R.string.hub_calendar_rsvp_decline),
+                    active = status == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED,
+                    activeBgColor = ContextCompat.getColor(context, R.color.bb10_splat_red),
+                ) {
+                    onRsvpClicked?.invoke(event, CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED)
+                },
+            )
+        }
+
+        if (!event.allDay) {
+            chipsRow.addView(
+                buildActionChip(
+                    label = "✉ " + context.getString(R.string.hub_calendar_ill_be_late),
+                    active = false,
+                    activeBgColor = accentColor,
+                ) {
+                    onLateEmailClicked?.invoke(event)
+                },
+            )
+        }
+
+        chipsScroll.addView(chipsRow)
+        cardCol.addView(chipsScroll)
+        return cardCol
+    }
+
+    private fun buildActionChip(
+        label: String,
+        active: Boolean,
+        activeBgColor: Int,
+        onClick: () -> Unit,
+    ): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 10.5f
+            typeface = Typeface.create(
+                "sans-serif-medium",
+                if (active) Typeface.BOLD else Typeface.NORMAL,
+            )
+            setTextColor(
+                if (active) Color.WHITE else ContextCompat.getColor(context, R.color.bb10_hub_text_primary),
+            )
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 10f * d
+                if (active) {
+                    setColor(activeBgColor)
+                } else {
+                    setColor(ContextCompat.getColor(context, R.color.bb10_hub_surface))
+                    setStroke(1, ContextCompat.getColor(context, R.color.bb10_hub_header_divider))
+                }
+            }
+            setPadding((8 * d).toInt(), (3 * d).toInt(), (8 * d).toInt(), (3 * d).toInt())
+            isClickable = true
+            isFocusable = true
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = (5 * d).toInt()
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
     }
 
     private fun formatEventTime(event: HubCalendarEvent): String {
@@ -310,7 +460,23 @@ class HubCalendarPeekView @JvmOverloads constructor(
         } else {
             localDayFormat.format(date)
         }
-        return "$dayPrefix\n${timeFormat.format(date)}"
+        val startStr = timeFormat.format(date)
+        val effectiveEnd = event.endTimestampMs.takeIf { it > event.beginMs } ?: event.endMs
+        val endPart = if (effectiveEnd > event.beginMs) {
+            val endStr = timeFormat.format(Date(effectiveEnd))
+            val mins = event.durationMinutes.takeIf { it > 0 }
+                ?: ((effectiveEnd - event.beginMs) / 60_000L).toInt()
+            val durStr = when {
+                mins >= 60 && mins % 60 == 0 -> "${mins / 60}h"
+                mins >= 60 -> "${mins / 60}h${mins % 60}m"
+                mins > 0 -> "${mins}m"
+                else -> ""
+            }
+            if (durStr.isNotEmpty()) "$startStr–$endStr ($durStr)" else "$startStr–$endStr"
+        } else {
+            startStr
+        }
+        return "$dayPrefix\n$endPart"
     }
 
     override fun onDetachedFromWindow() {

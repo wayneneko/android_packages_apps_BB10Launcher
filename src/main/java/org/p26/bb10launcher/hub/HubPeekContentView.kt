@@ -243,7 +243,12 @@ class HubPeekContentView @JvmOverloads constructor(
             override fun onInlineReplyOrOtpClicked(item: HubItem) = Unit
             override fun onInlineDeleteClicked(item: HubItem) = Unit
         }
-        val timelineAdapter = HubTimelineAdapter(context, iconLoader, readOnlyListener)
+        val timelineAdapter = HubTimelineAdapter(
+            context = context,
+            iconLoader = iconLoader,
+            listener = readOnlyListener,
+            showInstantActions = false,
+        )
         adapter = timelineAdapter
         recyclerView.adapter = timelineAdapter
         recyclerView.addItemDecoration(HubStickyDateHeaderDecoration(context, timelineAdapter))
@@ -267,11 +272,15 @@ class HubPeekContentView @JvmOverloads constructor(
             HubFilter.All -> context.getString(R.string.page_hub_title)
             HubFilter.Priority -> context.getString(R.string.hub_filter_priority)
             HubFilter.Unread -> context.getString(R.string.hub_filter_unread)
+            HubFilter.Flagged -> context.getString(R.string.hub_filter_flagged)
+            HubFilter.Sent -> context.getString(R.string.hub_filter_sent)
+            HubFilter.Attachments -> context.getString(R.string.hub_filter_attachments)
             HubFilter.Notifications -> context.getString(R.string.hub_filter_notifications)
             HubFilter.Sms -> context.getString(R.string.hub_filter_sms)
             HubFilter.Calls -> context.getString(R.string.hub_filter_calls)
             HubFilter.Bluetooth -> context.getString(R.string.hub_filter_bluetooth)
             is HubFilter.ByPackage -> f.appName
+            is HubFilter.MailAccount -> f.displayName
         }
 
         val calVis = if (state.calendarEnabled) VISIBLE else GONE
@@ -288,7 +297,12 @@ class HubPeekContentView @JvmOverloads constructor(
         } else {
             state.items.take(30)
         }
-        adapter?.submitHubItems(context, items)
+        adapter?.submitHubItems(
+            context = context,
+            items = items,
+            previewLines = state.previewLines,
+            senderFirst = state.senderFirst,
+        )
         recyclerView.invalidateItemDecorations()
         if (items.isEmpty()) {
             emptyStateView.visibility = VISIBLE

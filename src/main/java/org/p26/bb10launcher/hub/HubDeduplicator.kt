@@ -15,12 +15,17 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Pure, deterministic classification and cross-source deduplication engine for BlackBerry Hub.
+ * Pure, deterministic classification, cross-source deduplication, and BB10 Conversation View
+ * thread-collapsing engine for BlackBerry Hub.
  */
 object HubDeduplicator {
 
     private const val DEDUP_WINDOW_MS = 180_000L // 3 minutes
     private val PHONE_TOKEN_REGEX = Regex("\\+?[0-9][0-9\\s\\-().]{5,}[0-9]")
+    private val SUBJECT_PREFIX_REGEX = Regex(
+        "^(?:(?:re|fw|fwd|答复|回复|转发)\\s*[:：]\\s*)+",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val KNOWN_SMS_PACKAGES = setOf(
         "com.android.messaging",
@@ -345,7 +350,7 @@ object HubDeduplicator {
         defaultDialerPackage: String?,
     ): List<HubItem> {
         val visible = rawItems.filter { item ->
-            if (item.packageName in mutedPackages) return@filter false
+            if (!item.isNativeMail && item.packageName in mutedPackages) return@filter false
             when (item.source) {
                 HubSource.SMS, HubSource.MMS -> includeSms
                 HubSource.CALL -> includeCalls
@@ -380,8 +385,13 @@ object HubDeduplicator {
             val otp = smart?.code
             val isPickup = smart?.kind == SmartCodeKind.PICKUP_CODE
             if (!sms.isIncoming) {
-                return@map if (otp != sms.otpCode || isPickup != sms.isPickupCode) {
-                    sms.copy(otpCode = otp, isPickupCode = isPickup)
+                val canDirectSms = sms.contactAddress?.isNotBlank() == true
+                return@map if (otp != sms.otpCode || isPickup != sms.isPickupCode || sms.canInlineReply != canDirectSms) {
+                    sms.copy(
+                        canInlineReply = canDirectSms,
+                        otpCode = otp,
+                        isPickupCode = isPickup,
+                    )
                 } else {
                     sms
                 }
@@ -399,6 +409,7 @@ object HubDeduplicator {
 
             for (notif in notifItems) {
                 if (notif.id in consumedNotifIds) continue
+                if (notif.isNativeMail) continue
                 if (!isSmsPackage(notif.packageName, defaultSmsPackage) && notif.category != HubCategory.SMS) {
                     continue
                 }
@@ -427,7 +438,6 @@ object HubDeduplicator {
             sms.copy(
                 isActiveNotification = bestActive,
                 isUnseen = sms.isUnseen || matchedUnseen,
-                isPriority = true,
                 conversationShortcutId = matchedShortcut,
                 sbnKey = bestReplyKey ?: linkedKeys.firstOrNull() ?: sms.sbnKey,
                 linkedSbnKeys = linkedKeys,
@@ -447,7 +457,7 @@ object HubDeduplicator {
             val callDigits = normalizePhoneDigits(call.contactAddress)
             val callTitleNorm = normalizeSnippet(call.title)
             for (notif in notifItems) {
-                if (notif.id in consumedNotifIds) continue
+                if (notif.id in consumedNotifIds || notif.isNativeMail) continue
                 if (!isDialerNotification(notif, defaultDialerPackage)) continue
                 if (abs(call.timestampMs - notif.timestampMs) > DEDUP_WINDOW_MS) continue
 
@@ -464,7 +474,7 @@ object HubDeduplicator {
         }
 
         for (notif in notifItems) {
-            if (notif.id in consumedNotifIds) continue
+            if (notif.id in consumedNotifIds || notif.isNativeMail) continue
             if (notif.category != HubCategory.MISSED_CALL) continue
             if (!isDialerNotification(notif, defaultDialerPackage)) continue
             if (extractPhoneCandidates(notif.title, notif.body, notif.subText).isNotEmpty()) continue
@@ -485,23 +495,38 @@ object HubDeduplicator {
 
         val fusedCalls = callItems.map { call ->
             val keys = callLinkedKeys[call.id]
-            val isMissed = call.callType == CallLog.Calls.MISSED_TYPE
+            val isMissed = call.callType == CallLog.Calls.MISSED_TYPE || call.isVoicemail
             if (keys.isNullOrEmpty()) {
-                call.copy(isPriority = isMissed)
+                call.copy(isPriority = call.isPriority || isMissed)
             } else {
                 call.copy(
                     isActiveNotification = callActiveFlags[call.id] == true,
                     isUnseen = call.isUnseen || callUnseenFlags[call.id] == true,
-                    isPriority = isMissed,
+                    isPriority = call.isPriority || isMissed,
                     sbnKey = keys.firstOrNull(),
                     linkedSbnKeys = keys,
                 )
             }
         }
 
-        // 3. Remaining non-deduplicated notifications enriched with live handle capabilities
+        // 3. Remaining non-deduplicated notifications & native mail items
         val remainingNotifs = notifItems.mapNotNull { notif ->
             if (notif.id in consumedNotifIds) return@mapNotNull null
+            if (notif.isNativeMail) {
+                val smart = if (notif.otpCode != null) {
+                    SmartCodeResult(
+                        kind = if (notif.isPickupCode) SmartCodeKind.PICKUP_CODE else SmartCodeKind.OTP,
+                        code = notif.otpCode,
+                    )
+                } else {
+                    extractSmartCode(notif.title, notif.fullBody.ifBlank { notif.body })
+                }
+                return@mapNotNull notif.copy(
+                    hasAttachments = notif.hasAttachments,
+                    otpCode = smart?.code,
+                    isPickupCode = smart?.kind == SmartCodeKind.PICKUP_CODE,
+                )
+            }
             val key = notif.sbnKey
             val handle = if (key != null) liveHandles[key] else null
             // Drop stale Tier-1 ephemeral system notifications whose live handle already disappeared
@@ -518,6 +543,8 @@ object HubDeduplicator {
             }
             val otp = smart?.code
             val isPickup = smart?.kind == SmartCodeKind.PICKUP_CODE
+            val hasBtOrDlAttachment = notif.category == HubCategory.BLUETOOTH ||
+                notif.category == HubCategory.DOWNLOAD
             notif.copy(
                 isActiveNotification = handle != null,
                 canInlineReply = handle?.replyAction != null,
@@ -525,11 +552,143 @@ object HubDeduplicator {
                 quickActions = handle?.quickActions ?: emptyList(),
                 otpCode = otp,
                 isPickupCode = isPickup,
+                hasAttachments = notif.hasAttachments || hasBtOrDlAttachment,
             )
         }
 
         return (remainingNotifs + fusedSms + fusedCalls)
             .sortedByDescending { it.timestampMs }
+    }
+
+    /**
+     * Collapses multi-message threads into a single representative newest row with [HubItem.threadCount]
+     * and [HubItem.groupedItemIds] when BB10 Conversation View (`hubConversationView`) is enabled.
+     */
+    fun collapseConversations(items: List<HubItem>): List<HubItem> {
+        if (items.size <= 1) return items
+
+        val groups = LinkedHashMap<String, MutableList<HubItem>>(items.size)
+        for (item in items) {
+            val key = computeConversationThreadKey(item)
+            groups.getOrPut(key) { ArrayList(2) }.add(item)
+        }
+
+        val collapsed = ArrayList<HubItem>(groups.size)
+        for ((threadKey, group) in groups) {
+            if (group.size == 1) {
+                val single = group[0]
+                collapsed.add(
+                    if (single.threadKey.isEmpty()) single.copy(threadKey = threadKey) else single,
+                )
+                continue
+            }
+            // Items are already sorted newest-first
+            val newest = group[0]
+            val allRead = group.all { it.isRead }
+            val anyUnseen = group.any { !it.isRead && it.isUnseen }
+            val anyMarkedUnread = group.any { !it.isRead && it.userMarkedUnread }
+            val anyFlagged = group.any { it.isFlagged }
+            val anyPriority = group.any { it.isPriority }
+            val anyAttachments = group.any { it.hasAttachments }
+            val allFiled = group.all { it.isFiled }
+            val mergedSbnKeys = LinkedHashSet<String>()
+            val mergedItemIds = ArrayList<String>(group.size)
+            var bestReplyKey: String? = newest.replySbnKey
+            var anyActive = false
+
+            for (member in group) {
+                mergedItemIds.add(member.id)
+                mergedSbnKeys.addAll(member.allSbnKeys())
+                if (member.isActiveNotification) anyActive = true
+                if (bestReplyKey == null && member.replySbnKey != null) {
+                    bestReplyKey = member.replySbnKey
+                }
+            }
+
+            collapsed.add(
+                newest.copy(
+                    isRead = allRead,
+                    isUnseen = anyUnseen,
+                    userMarkedUnread = anyMarkedUnread,
+                    isFlagged = anyFlagged,
+                    isPriority = anyPriority,
+                    isFiled = allFiled,
+                    hasAttachments = anyAttachments,
+                    isActiveNotification = anyActive,
+                    linkedSbnKeys = mergedSbnKeys,
+                    replySbnKey = bestReplyKey,
+                    canInlineReply = newest.canInlineReply || bestReplyKey != null,
+                    threadCount = group.size,
+                    threadKey = threadKey,
+                    groupedItemIds = mergedItemIds,
+                ),
+            )
+        }
+        return collapsed
+    }
+
+    private fun computeConversationThreadKey(item: HubItem): String {
+        if (item.threadKey.isNotBlank()) return item.threadKey
+
+        return when (item.source) {
+            HubSource.SMS, HubSource.MMS -> {
+                if (item.threadId > 0L) {
+                    "sms_t:${item.threadId}"
+                } else {
+                    val digits = normalizePhoneDigits(item.contactAddress)
+                    if (digits.length >= 7) "sms_p:$digits" else "single:${item.id}"
+                }
+            }
+            HubSource.CALL -> "single:${item.id}"
+            HubSource.NOTIFICATION -> {
+                if (item.isNativeMail) {
+                    val accountPart = extractMailAccountId(item.id)
+                    val subjectCandidate = item.fullBody.lineSequence().firstOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() && !it.equals("(No Subject)", ignoreCase = true) }
+                        ?: item.body.substringBefore(" — ").trim()
+                    val normSubject = normalizeMailSubject(subjectCandidate)
+                    if (normSubject.length >= 3) {
+                        "mail_t:$accountPart:$normSubject"
+                    } else {
+                        "single:${item.id}"
+                    }
+                } else if (item.persistenceTier == HubPersistenceTier.PERSIST_CONVERSATION &&
+                    (item.category == HubCategory.MESSAGE ||
+                        item.category == HubCategory.EMAIL ||
+                        item.category == HubCategory.SMS)
+                ) {
+                    val sc = item.conversationShortcutId
+                    if (!sc.isNullOrBlank()) {
+                        "notif_sc:${item.packageName}#${item.userId}:$sc"
+                    } else {
+                        val normTitle = item.title.trim().lowercase(Locale.ROOT)
+                        if (normTitle.isNotEmpty()) {
+                            "notif_c:${item.packageName}#${item.userId}:$normTitle"
+                        } else {
+                            "single:${item.id}"
+                        }
+                    }
+                } else {
+                    "single:${item.id}"
+                }
+            }
+        }
+    }
+
+    private fun extractMailAccountId(id: String): String {
+        if (!id.startsWith("mail:")) return "0"
+        val rest = id.substring(5)
+        val colon = rest.indexOf(':')
+        return if (colon > 0) rest.substring(0, colon) else "0"
+    }
+
+    private fun normalizeMailSubject(raw: String): String {
+        return raw.trim()
+            .replace(SUBJECT_PREFIX_REGEX, "")
+            .trim()
+            .lowercase(Locale.ROOT)
+            .take(72)
     }
 
     private fun isDialerNotification(notif: HubItem, defaultDialerPackage: String?): Boolean {

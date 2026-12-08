@@ -11,9 +11,12 @@ import android.app.DownloadManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.RemoteInput
+import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.LauncherApps
 import android.database.ContentObserver
 import android.net.Uri
@@ -22,13 +25,18 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
+import android.os.UserManager
 import android.provider.CalendarContract
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.provider.Telephony
+import android.provider.VoicemailContract
+import android.service.notification.NotificationListenerService
+import android.text.format.DateFormat
 import android.util.Log
 import android.util.LruCache
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,21 +46,32 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.p26.bb10launcher.R
 import org.p26.bb10launcher.model.LauncherPrefs
 import org.p26.bb10launcher.nativecore.BB10NativeCore
 import org.p26.bb10launcher.nativecore.SearchHubDoc
 import org.p26.bb10launcher.util.IconLoader
+import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Single source of truth for the native built-in BlackBerry Hub.
+ * Single source of truth for the native built-in BlackBerry Hub (Phase 1 + Phase 2).
  *
- * Implements the 4-layer BB10 × Android re-open chain so clicking a persisted item NEVER fails:
- * 1. Live or cached [PendingIntent] (`cachedContentIntents` survives Hub mark-read!)
- * 2. Deterministic system/provider URI (`smsto:`, `tel:`, `BluetoothOppTransferHistory`, `VIEW_DOWNLOADS`)
- * 3. Privileged `LauncherApps.startShortcut(packageName, conversationShortcutId, ...)`
- * 4. [HubOpenOutcome.ShowInHubDetail] — opens the native BB10 In-Hub Detail Viewer (`HubItemDetailView`).
+ * Implements:
+ * - 4-layer BB10 × Android re-open chain (`PendingIntent` -> deterministic provider/system URI ->
+ *   privileged `LauncherApps.startShortcut` -> In-Hub Detail Viewer `ShowInHubDetail`).
+ * - Android 17 `OP_WRITE_SMS` writeback (`Telephony.Sms` / `Mms` read/delete), inline SMS thread
+ *   history, direct `SmsManager` dispatch, and local `RemoteInput` conversation reply archiving.
+ * - `CallLog` / `VoicemailContract` sync, `IS_READ=1, NEW=0` writeback, and direct `ACTION_CALL`.
+ * - Enterprise Calendar merge, conflict detection, conference dial-in, RSVP writeback, & "I'll be late".
+ * - Flags, `deletePrior` with Undo, `Display & Actions` preferences (Conversation View thread
+ *   collapsing, `hubHideSent`, `hubHideFiled`), and 5× diagonal swipe `resetAndReloadHub()`.
+ * - BB10 Priority Hub 4 heuristic rules + manual sender training ([HubPriorityEngine]).
+ * - Zinwa P26 physical 7-color GPIO LED `hasAnyUnseen` binding & Level 1 DND-bypass alerts
+ *   ([HubLedAndAlertController]).
+ * - Phase 2 [ExternalMailBridge] integration merging native IMAP/POP3/JMAP mail seamlessly.
  */
 class HubRepository(
     private val context: Context,
@@ -65,7 +84,10 @@ class HubRepository(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val db = HubDatabaseHelper(context)
-    private val providerSync = HubProviderSync(context)
+    val providerSync = HubProviderSync(context)
+    val priorityEngine = HubPriorityEngine(context)
+    val ledAndAlertController = HubLedAndAlertController(context, prefs)
+
     private val notificationManager = context.getSystemService(NotificationManager::class.java)
     private val launcherApps = context.getSystemService(LauncherApps::class.java)
 
@@ -97,30 +119,59 @@ class HubRepository(
     private var listenerConnected = false
     private var activeFilter: HubFilter = HubFilter.All
     private var searchQuery: String = ""
+
+    @Volatile
     private var cachedCalendarEvents: List<HubCalendarEvent> = emptyList()
 
+    @Volatile
+    private var cachedPriorityRules: Map<String, Boolean> = emptyMap()
+
+    /** Uncollapsed evaluated items across DB + ExternalMailBridge (used for Search & Contact X-Ray). */
+    @Volatile
+    private var cachedRawEvaluatedAll: List<HubItem> = emptyList()
+
+    /** Final Display-filtered & optionally Conversation-collapsed items before tab filtering. */
     @Volatile
     private var cachedFusedAll: List<HubItem> = emptyList()
 
     @Volatile
     private var fusedDirty: Boolean = true
 
+    @Volatile
+    private var externalMailBridge: ExternalMailBridge? = null
+    private var mailBridgeCollectJob: Job? = null
+
+    @Volatile
+    private var latestBridgeMailItems: List<HubItem> = emptyList()
+    private val seenMailTimestamps = ConcurrentHashMap<String, Long>()
+    private val knownAlertedMailKeys = HashSet<String>()
+    private var initialMailEmissionHandled = false
+
+    @Volatile
+    private var lastMarkAllSeenMs: Long = 0L
+
     private var providerSyncJob: Job? = null
     private var calendarSyncJob: Job? = null
     private var emitCoalesceJob: Job? = null
+    private var pendingDeleteCommitJob: Job? = null
 
     private var lastUndoRecord: UndoDeleteRecord? = null
+    private val pendingHiddenMailKeys = HashSet<String>()
     private val recentDeletedFingerprints = ArrayList<DeletedNotifFingerprint>()
 
     private var smsObserverRegistered = false
     private var mmsObserverRegistered = false
     private var callObserverRegistered = false
+    private var voicemailObserverRegistered = false
     private var calendarObserverRegistered = false
     private var contactsObserverRegistered = false
     private var bluetoothObserverRegistered = false
+    private var profileReceiverRegistered = false
 
     private data class UndoDeleteRecord(
         val rows: List<HubDatabaseHelper.RowReadMeta>,
+        val pendingProviderSmsDeletes: List<HubItem> = emptyList(),
+        val pendingMailDeleteKeys: List<String> = emptyList(),
     )
 
     private data class DeletedNotifFingerprint(
@@ -141,12 +192,16 @@ class HubRepository(
     private val callObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) = scheduleProviderRefresh(350L)
     }
+    private val voicemailObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean) = scheduleProviderRefresh(450L)
+    }
     private val calendarObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) = scheduleCalendarRefresh(350L)
     }
     private val contactsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
             providerSync.clearContactCache()
+            priorityEngine.invalidateOwnerProfileCache()
             scheduleProviderRefresh(450L)
         }
     }
@@ -154,11 +209,61 @@ class HubRepository(
         override fun onChange(selfChange: Boolean) {
             scope.launch {
                 if (!isBluetoothEnabledNow() && activeFilter == HubFilter.Bluetooth) {
-                    val hasBtRows = cachedFusedAll.any { it.category == HubCategory.BLUETOOTH } ||
+                    val hasBtRows = cachedRawEvaluatedAll.any { it.category == HubCategory.BLUETOOTH } ||
                         _uiState.value.items.any { it.category == HubCategory.BLUETOOTH }
                     if (!hasBtRows) activeFilter = HubFilter.All
                 }
                 rebuildAndEmitLocked()
+            }
+        }
+    }
+
+    private val profileStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (!modeEnabled) return
+            scope.launch {
+                if (!modeEnabled) return@launch
+                fusedDirty = true
+                refreshCalendarLocked()
+                rebuildAndEmitLocked()
+            }
+        }
+    }
+
+    /**
+     * Connects the Phase 2 native open-protocol email engine (`MailHubController`) into Hub.
+     */
+    fun attachExternalMailBridge(bridge: ExternalMailBridge) {
+        if (externalMailBridge === bridge && mailBridgeCollectJob?.isActive == true) return
+        externalMailBridge = bridge
+        initialMailEmissionHandled = false
+        mailBridgeCollectJob?.cancel()
+        mailBridgeCollectJob = scope.launch {
+            bridge.mailItems.collect { incomingMail ->
+                latestBridgeMailItems = incomingMail
+                if (!initialMailEmissionHandled) {
+                    initialMailEmissionHandled = true
+                    incomingMail.forEach { knownAlertedMailKeys.add(it.id) }
+                } else if (modeEnabled) {
+                    val hasContacts = providerSync.hasPermission(Manifest.permission.READ_CONTACTS)
+                    for (mail in incomingMail) {
+                        if (knownAlertedMailKeys.add(mail.id) && !mail.isRead && mail.isIncoming) {
+                            val isPrio = mail.isPriority || priorityEngine.evaluateSingleIncoming(
+                                item = mail,
+                                manualRules = cachedPriorityRules,
+                                recentHistory = cachedRawEvaluatedAll,
+                                hasContactsPermission = hasContacts,
+                            )
+                            if (isPrio) {
+                                ledAndAlertController.maybeTriggerLevel1Alert(mail.copy(isPriority = true))
+                            }
+                        }
+                    }
+                }
+                fusedDirty = true
+                if (modeEnabled) {
+                    rebuildAndEmitLocked()
+                }
             }
         }
     }
@@ -173,12 +278,18 @@ class HubRepository(
             modeEnabled = true
             started = true
 
+            providerSync.ensureWriteSmsAppOpAllowed()
+            ledAndAlertController.setModeEnabled(true)
             ensureDefaultListenerAccessOnce()
+            registerProfileStateReceiverIfNeeded()
             syncObservers()
+
+            externalMailBridge?.let { attachExternalMailBridge(it) }
 
             scope.launch {
                 if (!modeEnabled) return@launch
                 fusedDirty = true
+                cachedPriorityRules = db.loadPriorityRules()
                 refreshDefaultPackages()
                 HubNotificationListenerService.getInstance()?.let { service ->
                     listenerConnected = true
@@ -201,6 +312,8 @@ class HubRepository(
         listenerConnected = false
 
         unregisterAllObservers()
+        unregisterProfileStateReceiverIfNeeded()
+        ledAndAlertController.setModeEnabled(false)
 
         providerSyncJob?.cancel()
         providerSyncJob = null
@@ -214,6 +327,7 @@ class HubRepository(
         HubPeekService.onModeDisabled()
 
         scope.launch {
+            commitPendingDeletesImmediateLocked()
             if (modeEnabled) return@launch
             runCatching { db.markAllNotificationsInactive() }
             onUnreadPackagesChanged(emptySet())
@@ -225,6 +339,21 @@ class HubRepository(
         syncObservers()
         scheduleProviderRefresh(120L)
         scheduleCalendarRefresh(180L)
+    }
+
+    /**
+     * Called when screen-off idle or home return wants to reset Hub filter back to `HubFilter.All`
+     * when `prefs.hubReturnDefaultOnIdle` is enabled.
+     */
+    fun onHubIdleTimeoutIfConfigured() {
+        if (!modeEnabled || !prefs.hubReturnDefaultOnIdle) return
+        scope.launch {
+            if (activeFilter != HubFilter.All || searchQuery.isNotEmpty()) {
+                activeFilter = HubFilter.All
+                searchQuery = ""
+                rebuildAndEmitLocked()
+            }
+        }
     }
 
     fun onPrefsChanged() {
@@ -256,6 +385,7 @@ class HubRepository(
         scope.launch {
             if (!modeEnabled) return@launch
             fusedDirty = true
+            cachedPriorityRules = db.loadPriorityRules()
             refreshDefaultPackages()
             HubNotificationListenerService.getInstance()?.let { service ->
                 listenerConnected = true
@@ -263,7 +393,44 @@ class HubRepository(
             }
             syncAllProvidersLocked(markNewUnreadAsUnseen = false)
             refreshCalendarLocked()
+            runCatching { externalMailBridge?.onRefreshAll() }
             pruneLocked()
+            rebuildAndEmitLocked()
+        }
+    }
+
+    /**
+     * Authentic BB10 5× top-right diagonal swipe `Reset Hub`:
+     * Rebinds `HubNotificationListenerService`, flushes contact/surname/icon caches, re-unlocks
+     * `OP_WRITE_SMS`, refreshes all system providers + external mail accounts, and rebuilds the
+     * native Rust search index without restarting the OS or losing user history.
+     */
+    suspend fun resetAndReloadHub() {
+        withContext(serialIo) {
+            providerSync.ensureWriteSmsAppOpAllowed()
+            providerSync.clearContactCache()
+            priorityEngine.invalidateOwnerProfileCache()
+            iconLoader.clearCache()
+
+            ensureDefaultListenerAccessOnce()
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(context.applicationContext, HubNotificationListenerService::class.java),
+                )
+            }
+            delay(180L)
+
+            cachedPriorityRules = db.loadPriorityRules()
+            refreshDefaultPackages()
+            HubNotificationListenerService.getInstance()?.let { service ->
+                listenerConnected = true
+                syncLiveSnapshotsLocked(service.extractAllActiveSnapshots())
+            }
+            syncAllProvidersLocked(markNewUnreadAsUnseen = false)
+            refreshCalendarLocked()
+            runCatching { externalMailBridge?.onRefreshAll() }
+            pruneLocked()
+            fusedDirty = true
             rebuildAndEmitLocked()
         }
     }
@@ -310,6 +477,42 @@ class HubRepository(
             }
             db.upsertNotification(effectiveSnap, markNewAsUnseen = true)
             fusedDirty = true
+
+            // Trigger Level 1 DND-bypass alert if newly arriving notification qualifies as Priority
+            if (!effectiveSnap.isSelfSent) {
+                val probeItem = HubItem(
+                    id = HubDatabaseHelper.notificationId(effectiveSnap.sbnKey),
+                    source = HubSource.NOTIFICATION,
+                    category = effectiveSnap.category,
+                    packageName = effectiveSnap.packageName,
+                    appName = effectiveSnap.appName,
+                    userId = effectiveSnap.userId,
+                    title = effectiveSnap.title,
+                    body = effectiveSnap.body,
+                    fullBody = effectiveSnap.fullBody,
+                    subText = effectiveSnap.subText,
+                    timestampMs = effectiveSnap.timestampMs,
+                    isRead = false,
+                    isUnseen = true,
+                    isPriority = effectiveSnap.isPriority,
+                    isActiveNotification = true,
+                    isIncoming = true,
+                    sbnKey = effectiveSnap.sbnKey,
+                    contactAddress = effectiveSnap.contactAddress,
+                    hasHighImportanceHeader = effectiveSnap.hasHighImportanceHeader,
+                )
+                val hasContacts = providerSync.hasPermission(Manifest.permission.READ_CONTACTS)
+                val isPrio = priorityEngine.evaluateSingleIncoming(
+                    item = probeItem,
+                    manualRules = cachedPriorityRules,
+                    recentHistory = cachedRawEvaluatedAll,
+                    hasContactsPermission = hasContacts,
+                )
+                if (isPrio) {
+                    ledAndAlertController.maybeTriggerLevel1Alert(probeItem.copy(isPriority = true))
+                }
+            }
+
             scheduleCoalescedEmitLocked()
         }
     }
@@ -317,8 +520,8 @@ class HubRepository(
     fun onNotificationRemoved(sbnKey: String, clickedOrAppHandled: Boolean, reason: Int) {
         scope.launch {
             liveHandles.remove(sbnKey)
-            if (reason == android.service.notification.NotificationListenerService.REASON_APP_CANCEL ||
-                reason == android.service.notification.NotificationListenerService.REASON_APP_CANCEL_ALL
+            if (reason == NotificationListenerService.REASON_APP_CANCEL ||
+                reason == NotificationListenerService.REASON_APP_CANCEL_ALL
             ) {
                 // Target app explicitly dismissed its own notification -> drop stale PendingIntent
                 cachedContentIntents.remove(sbnKey)
@@ -335,6 +538,7 @@ class HubRepository(
         scope.launch {
             if (activeFilter != filter) {
                 activeFilter = filter
+                fusedDirty = true
                 rebuildAndEmitLocked()
             }
         }
@@ -352,37 +556,41 @@ class HubRepository(
 
     fun findItemById(id: String): HubItem? {
         if (id.isEmpty()) return null
-        return cachedFusedAll.firstOrNull { it.id == id }
+        val found = cachedFusedAll.firstOrNull { it.id == id || id in it.groupedItemIds }
+            ?: cachedRawEvaluatedAll.firstOrNull { it.id == id }
             ?: _uiState.value.items.firstOrNull { it.id == id }
+        return found?.let { sanitizeItemForProfileDlp(it) }
     }
 
     /**
-     * Clears the unseen Red Splat (`*`) indicator on `☰` and Left Drawer category tabs when the
-     * user opens the drawer or acknowledges new Hub items.
+     * Clears the unseen Red Splat (`*`) indicator across `☰`, Left Drawer category tabs, App Grid
+     * icons, and Zinwa P26's physical GPIO notification LED when the user acknowledges Hub.
      */
     fun markAllSeen() {
         scope.launch {
-            if (db.markAllSeen()) {
+            val now = System.currentTimeMillis()
+            lastMarkAllSeenMs = now
+            var mailSeenChanged = false
+            for (mail in latestBridgeMailItems) {
+                if (!mail.isRead) {
+                    val prev = seenMailTimestamps.put(mail.id, mail.timestampMs)
+                    if (prev == null || prev < mail.timestampMs) {
+                        mailSeenChanged = true
+                    }
+                }
+            }
+            val dbChanged = db.markAllSeen(now)
+            if (dbChanged || mailSeenChanged || _uiState.value.hasAnyUnseen) {
                 fusedDirty = true
                 rebuildAndEmitLocked()
+            } else {
+                ledAndAlertController.updateUnseenLedState(false)
             }
         }
     }
 
     fun markRead(item: HubItem, read: Boolean) {
-        scope.launch {
-            val allKeys = item.allSbnKeys()
-            val dbIds = LinkedHashSet<String>().apply {
-                add(item.id)
-                allKeys.forEach { add(HubDatabaseHelper.notificationId(it)) }
-            }
-            db.setReadState(dbIds, read = read, explicitUserMarkUnread = !read)
-            fusedDirty = true
-            if (read) {
-                cancelLiveStatusBarOnly(allKeys, evictCachedIntent = false)
-            }
-            rebuildAndEmitLocked()
-        }
+        markItemsRead(listOf(item), read)
     }
 
     fun markItemsRead(items: Collection<HubItem>, read: Boolean) {
@@ -390,24 +598,64 @@ class HubRepository(
         scope.launch {
             val dbIds = LinkedHashSet<String>()
             val sbnKeys = LinkedHashSet<String>()
+            val mailKeys = LinkedHashSet<String>()
+
             for (item in items) {
-                dbIds.add(item.id)
+                for (id in item.allItemIds()) {
+                    if (id.startsWith(HubItem.NATIVE_MAIL_PREFIX)) {
+                        mailKeys.add(id)
+                    } else {
+                        dbIds.add(id)
+                    }
+                }
                 val keys = item.allSbnKeys()
                 sbnKeys.addAll(keys)
                 keys.forEach { dbIds.add(HubDatabaseHelper.notificationId(it)) }
             }
-            db.setReadState(dbIds, read = read, explicitUserMarkUnread = !read)
-            fusedDirty = true
+
+            if (dbIds.isNotEmpty()) {
+                db.setReadState(dbIds, read = read, explicitUserMarkUnread = !read)
+            }
+            if (mailKeys.isNotEmpty()) {
+                val bridge = externalMailBridge
+                for (mKey in mailKeys) {
+                    if (!read) seenMailTimestamps.remove(mKey)
+                    runCatching { bridge?.onMarkRead(mKey, read) }
+                }
+            }
+
+            // Asynchronous writeback to Telephony.Sms / Mms and CallLog / VoicemailContract
+            providerSync.writeSmsMmsReadState(items, read)
             if (read) {
+                providerSync.writeCallLogReadState(items, true)
                 cancelLiveStatusBarOnly(sbnKeys, evictCachedIntent = false)
             }
+
+            fusedDirty = true
             rebuildAndEmitLocked()
         }
     }
 
     fun markPriorRead(cutoffTimestampMs: Long) {
         scope.launch {
+            val priorDbItems = db.getItemsAtOrBefore(cutoffTimestampMs, unreadOnly = true)
             val keys = db.markPriorRead(cutoffTimestampMs)
+
+            val priorMailKeys = latestBridgeMailItems
+                .filter { !it.isRead && it.timestampMs <= cutoffTimestampMs }
+                .map { it.id }
+            if (priorMailKeys.isNotEmpty()) {
+                val bridge = externalMailBridge
+                for (mKey in priorMailKeys) {
+                    runCatching { bridge?.onMarkRead(mKey, true) }
+                }
+            }
+
+            if (priorDbItems.isNotEmpty()) {
+                providerSync.writeSmsMmsReadState(priorDbItems, read = true)
+                providerSync.writeCallLogReadState(priorDbItems, read = true)
+            }
+
             fusedDirty = true
             cancelLiveStatusBarOnly(keys, evictCachedIntent = false)
             rebuildAndEmitLocked()
@@ -417,7 +665,22 @@ class HubRepository(
     fun markAllRead(currentFilterOnly: Boolean = false) {
         scope.launch {
             if (!currentFilterOnly) {
+                val unreadAll = cachedRawEvaluatedAll.filterNot { it.isRead }
                 val activeKeys = db.markAllVisibleRead()
+
+                val mailKeys = latestBridgeMailItems.filterNot { it.isRead }.map { it.id }
+                if (mailKeys.isNotEmpty()) {
+                    val bridge = externalMailBridge
+                    for (mKey in mailKeys) {
+                        runCatching { bridge?.onMarkRead(mKey, true) }
+                    }
+                }
+
+                if (unreadAll.isNotEmpty()) {
+                    providerSync.writeSmsMmsReadState(unreadAll, read = true)
+                    providerSync.writeCallLogReadState(unreadAll, read = true)
+                }
+
                 fusedDirty = true
                 cancelLiveStatusBarOnly(activeKeys, evictCachedIntent = false)
                 rebuildAndEmitLocked()
@@ -429,17 +692,122 @@ class HubRepository(
 
             val dbIds = LinkedHashSet<String>()
             val sbnKeys = LinkedHashSet<String>()
+            val mailKeys = LinkedHashSet<String>()
             for (item in targets) {
-                dbIds.add(item.id)
+                for (id in item.allItemIds()) {
+                    if (id.startsWith(HubItem.NATIVE_MAIL_PREFIX)) {
+                        mailKeys.add(id)
+                    } else {
+                        dbIds.add(id)
+                    }
+                }
                 val keys = item.allSbnKeys()
                 sbnKeys.addAll(keys)
                 keys.forEach { dbIds.add(HubDatabaseHelper.notificationId(it)) }
             }
-            db.setReadState(dbIds, read = true, explicitUserMarkUnread = false)
+            if (dbIds.isNotEmpty()) {
+                db.setReadState(dbIds, read = true, explicitUserMarkUnread = false)
+            }
+            if (mailKeys.isNotEmpty()) {
+                val bridge = externalMailBridge
+                for (mKey in mailKeys) {
+                    runCatching { bridge?.onMarkRead(mKey, true) }
+                }
+            }
+            providerSync.writeSmsMmsReadState(targets, read = true)
+            providerSync.writeCallLogReadState(targets, read = true)
+
             fusedDirty = true
             cancelLiveStatusBarOnly(sbnKeys, evictCachedIntent = false)
             rebuildAndEmitLocked()
         }
+    }
+
+    /**
+     * Toggles the BB10 Red Flag indicator on [item] (persisting to `bb10_hub_v1.db` or delegating
+     * `\Flagged` sync to [ExternalMailBridge] for native mail items).
+     */
+    fun toggleFlag(item: HubItem) {
+        setItemsFlagged(listOf(item), !item.isFlagged)
+    }
+
+    fun setItemsFlagged(items: Collection<HubItem>, flagged: Boolean) {
+        if (items.isEmpty()) return
+        scope.launch {
+            val dbIds = LinkedHashSet<String>()
+            val mailKeys = LinkedHashSet<String>()
+            for (item in items) {
+                for (id in item.allItemIds()) {
+                    if (id.startsWith(HubItem.NATIVE_MAIL_PREFIX)) {
+                        mailKeys.add(id)
+                    } else {
+                        dbIds.add(id)
+                    }
+                }
+            }
+            if (dbIds.isNotEmpty()) {
+                db.setFlaggedState(dbIds, flagged)
+            }
+            if (mailKeys.isNotEmpty()) {
+                val bridge = externalMailBridge
+                for (mKey in mailKeys) {
+                    runCatching { bridge?.onSetFlagged(mKey, flagged) }
+                }
+            }
+            fusedDirty = true
+            rebuildAndEmitLocked()
+        }
+    }
+
+    /**
+     * Marks a non-mail item as locally filed/archived (supporting `hubHideFiled` and fallback `I` key filing).
+     */
+    fun setItemsFiled(items: Collection<HubItem>, filed: Boolean = true) {
+        if (items.isEmpty()) return
+        scope.launch {
+            val dbIds = LinkedHashSet<String>()
+            for (item in items) {
+                for (id in item.allItemIds()) {
+                    if (!id.startsWith(HubItem.NATIVE_MAIL_PREFIX)) {
+                        dbIds.add(id)
+                    }
+                }
+            }
+            if (dbIds.isNotEmpty()) {
+                db.setFiledState(dbIds, filed)
+                fusedDirty = true
+                rebuildAndEmitLocked()
+            }
+        }
+    }
+
+    /**
+     * Trains a manual Priority Hub sender rule (`hub_priority_rules`) to explicitly include or
+     * exclude all messages from [item]'s sender in Priority Hub & Level 1 Alerts.
+     */
+    fun setSenderPriorityRule(item: HubItem, isPriority: Boolean) {
+        scope.launch {
+            val senderKey = priorityEngine.computeSenderKey(item)
+            db.upsertPriorityRule(senderKey, isPriority)
+            cachedPriorityRules = db.loadPriorityRules()
+            fusedDirty = true
+            rebuildAndEmitLocked()
+        }
+    }
+
+    fun clearSenderPriorityRule(item: HubItem) {
+        scope.launch {
+            val senderKey = priorityEngine.computeSenderKey(item)
+            db.removePriorityRule(senderKey)
+            cachedPriorityRules = db.loadPriorityRules()
+            fusedDirty = true
+            rebuildAndEmitLocked()
+        }
+    }
+
+    fun getSenderPriorityRule(item: HubItem): Boolean? {
+        val senderKey = priorityEngine.computeSenderKey(item)
+        return cachedPriorityRules[senderKey]
     }
 
     fun deleteItem(item: HubItem) {
@@ -449,17 +817,32 @@ class HubRepository(
     fun deleteItems(items: Collection<HubItem>) {
         if (items.isEmpty()) return
         scope.launch {
+            // Commit any earlier pending Undo delete before recording the new Undo batch
+            commitPendingDeletesImmediateLocked()
+
             val dbIds = LinkedHashSet<String>()
             val allKeys = LinkedHashSet<String>()
+            val smsMmsTargets = ArrayList<HubItem>()
+            val mailDeleteKeys = ArrayList<String>()
             val now = System.currentTimeMillis()
 
             for (item in items) {
                 val keys = item.allSbnKeys()
                 allKeys.addAll(keys)
-                dbIds.add(item.id)
+                for (id in item.allItemIds()) {
+                    if (id.startsWith(HubItem.NATIVE_MAIL_PREFIX)) {
+                        mailDeleteKeys.add(id)
+                    } else {
+                        dbIds.add(id)
+                    }
+                }
                 keys.forEach { dbIds.add(HubDatabaseHelper.notificationId(it)) }
 
-                if (item.source == HubSource.NOTIFICATION &&
+                if (item.source == HubSource.SMS || item.source == HubSource.MMS) {
+                    smsMmsTargets.add(item)
+                }
+
+                if (item.source == HubSource.NOTIFICATION && !item.isNativeMail &&
                     (item.category == HubCategory.SMS ||
                         item.category == HubCategory.MISSED_CALL ||
                         item.category == HubCategory.CALL ||
@@ -480,22 +863,112 @@ class HubRepository(
             }
 
             val prevMeta = db.getReadMetadata(dbIds)
-            lastUndoRecord = UndoDeleteRecord(rows = prevMeta)
+            if (dbIds.isNotEmpty()) {
+                db.softDelete(dbIds)
+            }
+            if (mailDeleteKeys.isNotEmpty()) {
+                pendingHiddenMailKeys.addAll(mailDeleteKeys)
+            }
 
-            db.softDelete(dbIds)
+            lastUndoRecord = UndoDeleteRecord(
+                rows = prevMeta,
+                pendingProviderSmsDeletes = smsMmsTargets,
+                pendingMailDeleteKeys = mailDeleteKeys,
+            )
+            schedulePendingDeleteCommitLocked()
+
             fusedDirty = true
             cancelLiveStatusBarOnly(allKeys, evictCachedIntent = true)
             rebuildAndEmitLocked()
         }
     }
 
+    /**
+     * Authentic BB10 Sticky Date Header "Delete Prior": soft-deletes all Hub items at or before
+     * [cutoffTimestampMs] with full Undo support, then commits SMS/MMS & native mail deletes once
+     * the Undo window expires.
+     */
+    fun deletePrior(cutoffTimestampMs: Long) {
+        scope.launch {
+            commitPendingDeletesImmediateLocked()
+
+            val priorItems = db.getItemsAtOrBefore(cutoffTimestampMs, unreadOnly = false)
+            val smsMmsTargets = priorItems.filter {
+                it.source == HubSource.SMS || it.source == HubSource.MMS
+            }
+            val (undoMetas, activeSbnKeys) = db.softDeletePrior(cutoffTimestampMs)
+
+            val mailDeleteKeys = latestBridgeMailItems
+                .filter { it.timestampMs <= cutoffTimestampMs && it.id !in pendingHiddenMailKeys }
+                .map { it.id }
+            if (mailDeleteKeys.isNotEmpty()) {
+                pendingHiddenMailKeys.addAll(mailDeleteKeys)
+            }
+
+            if (undoMetas.isNotEmpty() || mailDeleteKeys.isNotEmpty()) {
+                lastUndoRecord = UndoDeleteRecord(
+                    rows = undoMetas,
+                    pendingProviderSmsDeletes = smsMmsTargets,
+                    pendingMailDeleteKeys = mailDeleteKeys,
+                )
+                schedulePendingDeleteCommitLocked()
+            }
+
+            fusedDirty = true
+            cancelLiveStatusBarOnly(activeSbnKeys, evictCachedIntent = true)
+            rebuildAndEmitLocked()
+        }
+    }
+
     fun undoLastDelete() {
         scope.launch {
+            pendingDeleteCommitJob?.cancel()
+            pendingDeleteCommitJob = null
             val record = lastUndoRecord ?: return@launch
             lastUndoRecord = null
-            db.restoreSoftDeleted(record.rows)
+
+            if (record.rows.isNotEmpty()) {
+                db.restoreSoftDeleted(record.rows)
+            }
+            if (record.pendingMailDeleteKeys.isNotEmpty()) {
+                pendingHiddenMailKeys.removeAll(record.pendingMailDeleteKeys.toSet())
+            }
             fusedDirty = true
             rebuildAndEmitLocked()
+        }
+    }
+
+    private fun schedulePendingDeleteCommitLocked() {
+        pendingDeleteCommitJob?.cancel()
+        val record = lastUndoRecord ?: return
+        if (record.pendingProviderSmsDeletes.isEmpty() && record.pendingMailDeleteKeys.isEmpty()) {
+            return
+        }
+        pendingDeleteCommitJob = scope.launch {
+            delay(UNDO_COMMIT_DELAY_MS)
+            commitPendingDeletesImmediateLocked()
+        }
+    }
+
+    private fun commitPendingDeletesImmediateLocked() {
+        pendingDeleteCommitJob?.cancel()
+        pendingDeleteCommitJob = null
+        val record = lastUndoRecord ?: return
+        lastUndoRecord = null
+
+        if (record.pendingProviderSmsDeletes.isNotEmpty()) {
+            providerSync.deleteSmsMmsInProvider(record.pendingProviderSmsDeletes)
+        }
+        if (record.pendingMailDeleteKeys.isNotEmpty()) {
+            val deletedSet = record.pendingMailDeleteKeys.toSet()
+            // Remove from cached bridge items BEFORE unhiding so deleted emails never ghost-flash back
+            latestBridgeMailItems = latestBridgeMailItems.filterNot { it.id in deletedSet }
+            val bridge = externalMailBridge
+            for (mKey in record.pendingMailDeleteKeys) {
+                runCatching { bridge?.onDelete(mKey) }
+            }
+            pendingHiddenMailKeys.removeAll(deletedSet)
+            fusedDirty = true
         }
     }
 
@@ -520,7 +993,10 @@ class HubRepository(
 
     fun clearHistory() {
         scope.launch {
+            pendingDeleteCommitJob?.cancel()
+            pendingDeleteCommitJob = null
             lastUndoRecord = null
+            pendingHiddenMailKeys.clear()
             recentDeletedFingerprints.clear()
             cachedContentIntents.evictAll()
             prefs.hubClearedBeforeMs = System.currentTimeMillis()
@@ -533,6 +1009,105 @@ class HubRepository(
                 syncLiveSnapshotsLocked(service.extractAllActiveSnapshots())
             }
             rebuildAndEmitLocked()
+        }
+    }
+
+    /**
+     * Loads inline multi-bubble SMS/MMS conversation history for `HubItemDetailView`.
+     */
+    suspend fun loadSmsThreadHistory(threadId: Long, address: String?): List<SmsThreadBubble> {
+        return withContext(Dispatchers.IO) {
+            providerSync.querySmsThreadHistory(threadId, address)
+        }
+    }
+
+    /**
+     * Validates non-blank [address]/[body] and `SEND_SMS` permission synchronously, then dispatches
+     * `OP_WRITE_SMS`, `SmsManager.sendMultipartTextMessage`, and `Telephony.Sms` refresh
+     * asynchronously on [scope] (`Dispatchers.IO`) so UI never blocks on Binder IPC.
+     */
+    fun sendSmsDirect(address: String, body: String): Boolean {
+        val cleanAddr = address.trim()
+        val cleanBody = body.trim()
+        if (cleanAddr.isEmpty() || cleanBody.isEmpty()) return false
+        if (!providerSync.hasPermission(Manifest.permission.SEND_SMS)) return false
+
+        scope.launch {
+            val sent = providerSync.sendSmsDirect(cleanAddr, cleanBody)
+            if (sent) {
+                delay(220L)
+                if (modeEnabled) {
+                    syncAllProvidersLocked(markNewUnreadAsUnseen = false)
+                    rebuildAndEmitLocked()
+                }
+                delay(950L)
+                if (modeEnabled) {
+                    syncAllProvidersLocked(markNewUnreadAsUnseen = false)
+                    rebuildAndEmitLocked()
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Queries unified BB10 Contact X-Ray history across Calls, SMS/MMS, Native Mail, IMs, and
+     * shared `CalendarContract.Attendees` events (applying Work Profile DLP sanitization).
+     */
+    suspend fun queryContactXRay(
+        queryKeyOrAddress: String,
+        displayName: String,
+    ): HubContactXRayResult {
+        return withContext(Dispatchers.IO) {
+            val dlpCache = HashMap<Int, ProfileDlpState>(4)
+        val allItemsSnapshot = cachedRawEvaluatedAll.map { sanitizeItemForProfileDlp(it, dlpCache) }
+            val eventsSnapshot = cachedCalendarEvents
+            providerSync.buildContactXRay(
+                queryKeyOrAddress = queryKeyOrAddress,
+                fallbackDisplayName = displayName,
+                allHubItems = allItemsSnapshot,
+                upcomingEvents = eventsSnapshot,
+            )
+        }
+    }
+
+    /**
+     * Writes inline calendar RSVP response (`ATTENDEE_STATUS_ACCEPTED`, `ATTENDEE_STATUS_TENTATIVE`,
+     * or `ATTENDEE_STATUS_DECLINED`) to `CalendarContract.Attendees` and refreshes the agenda.
+     * Returns `false` for read-only cross-profile Enterprise calendar events or missing permission.
+     */
+    fun respondToCalendarEvent(eventId: Long, status: Int): Boolean {
+        if (eventId <= 0L || eventId >= HubProviderSync.ENTERPRISE_ID_OFFSET) return false
+        if (!providerSync.hasPermission(Manifest.permission.WRITE_CALENDAR)) return false
+        val knownEnterprise = cachedCalendarEvents.firstOrNull { it.eventId == eventId }?.isEnterprise == true
+        if (knownEnterprise) return false
+
+        scope.launch {
+            providerSync.respondToCalendarEvent(eventId, status)
+            refreshCalendarLocked()
+            rebuildAndEmitLocked()
+        }
+        return true
+    }
+
+    /**
+     * Builds a pre-addressed BB10 `"I'll be late"` meeting email intent (`Intent.ACTION_SENDTO`,
+     * `mailto:`) populated with all meeting attendees / organizer, subject, and polite message body.
+     */
+    fun buildLateToMeetingEmailIntent(event: HubCalendarEvent): Intent {
+        val recipients = LinkedHashSet<String>().apply {
+            event.attendeeEmails.forEach { if (it.contains('@')) add(it.trim()) }
+            event.organizerEmail?.takeIf { it.contains('@') }?.let { add(it.trim()) }
+        }.toTypedArray()
+
+        val subject = "Running late: ${event.title}"
+        val body = "Hi,\n\nI'm running a few minutes late for \"${event.title}\". Please start without me and I'll join shortly."
+
+        return Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            putExtra(Intent.EXTRA_EMAIL, recipients)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 
@@ -562,8 +1137,10 @@ class HubRepository(
                     .toBundle()
                 replyAction.pendingIntent.send(context, 0, fillInIntent, null, null, null, balOpts)
 
-                recentSelfReplies[key] = trimmed to System.currentTimeMillis()
-                markReadInDbOnly(item)
+                val now = System.currentTimeMillis()
+                recentSelfReplies[key] = trimmed to now
+                persistOutgoingReplyContext(item.id, key, trimmed, now)
+                markRead(item, read = true)
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Inline RemoteInput reply failed for ${item.id}", e)
@@ -571,11 +1148,15 @@ class HubRepository(
             }
         }
 
-        // For historical SMS items without an active RemoteInput notification, hand off pre-filled
-        // SMS body cleanly to the default SMS composer!
+        // For historical SMS/MMS items without an active RemoteInput notification, dispatch
+        // directly via SmsManager first, falling back to external SMS composer only if needed!
         if ((item.source == HubSource.SMS || item.source == HubSource.MMS) &&
             !item.contactAddress.isNullOrBlank()
         ) {
+            if (sendSmsDirect(item.contactAddress, trimmed)) {
+                markRead(item, read = true)
+                return true
+            }
             return try {
                 val intent = Intent(
                     Intent.ACTION_SENDTO,
@@ -585,13 +1166,33 @@ class HubRepository(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-                markReadInDbOnly(item)
+                markRead(item, read = true)
                 true
             } catch (_: Exception) {
                 false
             }
         }
         return false
+    }
+
+    private fun persistOutgoingReplyContext(
+        itemId: String,
+        sbnKey: String?,
+        replyText: String,
+        nowMs: Long,
+    ) {
+        val timeLabel = runCatching {
+            DateFormat.getTimeFormat(context.applicationContext).format(Date(nowMs))
+        }.getOrDefault("")
+        val sentText = context.getString(R.string.hub_sent_prefix, replyText)
+        val line = if (timeLabel.isNotEmpty()) "[$timeLabel] $sentText" else sentText
+        scope.launch {
+            db.appendConversationReply(itemId, sbnKey, line, nowMs)
+            fusedDirty = true
+            if (modeEnabled) {
+                rebuildAndEmitLocked()
+            }
+        }
     }
 
     fun triggerQuickAction(
@@ -606,7 +1207,7 @@ class HubRepository(
                 )
                 .toBundle()
             action.pendingIntent.send(activityContext, 0, null, null, null, null, balOpts)
-            markReadInDbOnly(item)
+            markRead(item, read = true)
             true
         } catch (e: Exception) {
             Log.w(TAG, "Quick action '${action.label}' failed for ${item.id}", e)
@@ -616,12 +1217,24 @@ class HubRepository(
 
     /**
      * Executes the 4-layer BB10 × Android re-open chain when a Hub row is tapped:
-     * 1. Live or cached [PendingIntent] (if still valid)
-     * 2. Deterministic system/provider URI (`SMS`, `CALL`, `BLUETOOTH` history, `DOWNLOADS`)
-     * 3. Privileged `LauncherApps.startShortcut(packageName, conversationShortcutId, ...)`
-     * 4. [HubOpenOutcome.ShowInHubDetail] — opens the native BB10 In-Hub Detail Viewer!
+     * 1. Native In-Hub Detail Viewer directly for native Email (`mail:*`), SMS/MMS (inline bubble
+     *    conversation thread!), and Voicemail items!
+     * 2. Live or cached [PendingIntent] (if still valid)
+     * 3. Deterministic system/provider URI (`CALL`, `BLUETOOTH` history, `DOWNLOADS`)
+     * 4. Privileged `LauncherApps.startShortcut(packageName, conversationShortcutId, ...)`
+     * 5. [HubOpenOutcome.ShowInHubDetail] — opens the native BB10 In-Hub Detail Viewer!
      */
     fun openItem(activityContext: Context, item: HubItem): HubOpenOutcome {
+        // Native Phase 2 emails & Phase 1 inline SMS bubble threads open directly inside Hub!
+        if (item.isNativeMail ||
+            item.isVoicemail ||
+            item.source == HubSource.SMS ||
+            item.source == HubSource.MMS
+        ) {
+            markRead(item, read = true)
+            return HubOpenOutcome.ShowInHubDetail(item.copy(isRead = true, isUnseen = false))
+        }
+
         val allKeys = item.allSbnKeys()
 
         // Capture live/cached PendingIntent synchronously BEFORE scheduling async read/cancel
@@ -708,6 +1321,10 @@ class HubRepository(
     }
 
     fun canLaunchPackageExternally(item: HubItem): Boolean {
+        if (item.isNativeMail) return false
+        if (item.source == HubSource.SMS || item.source == HubSource.MMS || item.source == HubSource.CALL) {
+            return true
+        }
         if (item.category == HubCategory.BLUETOOTH || item.category == HubCategory.DOWNLOAD) {
             return true
         }
@@ -723,6 +1340,12 @@ class HubRepository(
     }
 
     fun launchItemTargetAppExplicitly(activityContext: Context, item: HubItem): Boolean {
+        if (item.source == HubSource.SMS || item.source == HubSource.MMS) {
+            if (openSmsConversation(activityContext, item)) return true
+        }
+        if (item.source == HubSource.CALL) {
+            if (openCallNumber(activityContext, item.contactAddress)) return true
+        }
         if (item.category == HubCategory.BLUETOOTH && openBluetoothReceivedFiles(activityContext)) {
             return true
         }
@@ -800,17 +1423,47 @@ class HubRepository(
         }
     }
 
+    /**
+     * Places an immediate voice call via `Intent.ACTION_CALL` when privileged `CALL_PHONE` is
+     * granted (preserving DTMF pauses/PINs like `tel:+16505550199,,123456#`), falling back cleanly
+     * to `Intent.ACTION_DIAL`.
+     */
     fun openCallNumber(activityContext: Context, number: String?): Boolean {
         val clean = number?.trim().orEmpty()
-        val intent = if (clean.isNotEmpty()) {
-            Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", clean, null))
-        } else {
-            Intent(Intent.ACTION_DIAL)
-        }.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (clean.isEmpty()) {
+            return try {
+                activityContext.startActivity(
+                    Intent(Intent.ACTION_DIAL).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
+
+        val telUri = if (clean.startsWith("tel:", ignoreCase = true)) {
+            Uri.parse(clean)
+        } else {
+            Uri.fromParts("tel", clean, null)
+        }
+
+        if (providerSync.hasPermission(Manifest.permission.CALL_PHONE)) {
+            try {
+                val callIntent = Intent(Intent.ACTION_CALL, telUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activityContext.startActivity(callIntent)
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "ACTION_CALL failed for $clean, falling back to ACTION_DIAL", e)
+            }
+        }
+
         return try {
-            activityContext.startActivity(intent)
+            val dialIntent = Intent(Intent.ACTION_DIAL, telUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activityContext.startActivity(dialIntent)
             true
         } catch (_: Exception) {
             false
@@ -830,33 +1483,25 @@ class HubRepository(
         }
     }
 
-    fun openAddOrViewContact(activityContext: Context, number: String?, viewExisting: Boolean): Boolean {
-        val clean = number?.trim().orEmpty()
+    fun openAddOrViewContact(activityContext: Context, numberOrEmail: String?, viewExisting: Boolean): Boolean {
+        val clean = numberOrEmail?.trim().orEmpty()
         if (clean.isEmpty()) return false
+        val isEmail = clean.contains('@')
+
         if (viewExisting && providerSync.hasPermission(Manifest.permission.READ_CONTACTS)) {
             try {
-                val lookupUri = Uri.withAppendedPath(
-                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                    Uri.encode(clean),
-                )
-                context.contentResolver.query(
-                    lookupUri,
-                    arrayOf(ContactsContract.PhoneLookup._ID, ContactsContract.PhoneLookup.LOOKUP_KEY),
-                    null,
-                    null,
-                    null,
-                )?.use { c ->
-                    if (c.moveToFirst()) {
-                        val contactUri = ContactsContract.Contacts.getLookupUri(c.getLong(0), c.getString(1))
-                        if (contactUri != null) {
-                            activityContext.startActivity(
-                                Intent(Intent.ACTION_VIEW, contactUri).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                },
-                            )
-                            return true
-                        }
-                    }
+                val resolved = providerSync.resolveContactByAddress(clean)
+                if (!resolved?.lookupKey.isNullOrBlank()) {
+                    val uri = Uri.withAppendedPath(
+                        ContactsContract.Contacts.CONTENT_LOOKUP_URI,
+                        resolved!!.lookupKey,
+                    )
+                    activityContext.startActivity(
+                        Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        },
+                    )
+                    return true
                 }
             } catch (_: Exception) {
             }
@@ -864,7 +1509,11 @@ class HubRepository(
         return try {
             val intent = Intent(Intent.ACTION_INSERT_OR_EDIT).apply {
                 type = ContactsContract.Contacts.CONTENT_ITEM_TYPE
-                putExtra(ContactsContract.Intents.Insert.PHONE, clean)
+                if (isEmail) {
+                    putExtra(ContactsContract.Intents.Insert.EMAIL, clean)
+                } else {
+                    putExtra(ContactsContract.Intents.Insert.PHONE, clean)
+                }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activityContext.startActivity(intent)
@@ -875,17 +1524,160 @@ class HubRepository(
     }
 
     fun openCalendarEvent(activityContext: Context, event: HubCalendarEvent) {
+        openCalendarEvent(activityContext, event.eventId, event.beginMs, event.endMs)
+    }
+
+    fun openCalendarEvent(
+        activityContext: Context,
+        eventId: Long,
+        beginMs: Long,
+        endMs: Long = beginMs,
+    ) {
+        if (eventId >= HubProviderSync.ENTERPRISE_ID_OFFSET) {
+            if (launchManagedProfileCalendar(beginMs)) {
+                return
+            }
+            try {
+                val timeUri = Uri.parse("content://com.android.calendar/time/$beginMs")
+                val intent = Intent(Intent.ACTION_VIEW, timeUri).apply {
+                    putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMs)
+                    putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activityContext.startActivity(intent)
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to open enterprise calendar time URI for $eventId", e)
+                return
+            }
+        }
+
         try {
-            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, event.eventId)
+            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, event.beginMs)
-                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, event.endMs)
+                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMs)
+                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activityContext.startActivity(intent)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to open calendar event ${event.eventId}", e)
+            Log.w(TAG, "Failed to open calendar event $eventId", e)
         }
+    }
+
+    private fun launchManagedProfileCalendar(beginMs: Long): Boolean {
+        return try {
+            val um = context.getSystemService(UserManager::class.java) ?: return false
+            val myUser = Process.myUserHandle()
+            val profiles = runCatching { launcherApps.profiles }.getOrNull() ?: um.userProfiles
+            for (profile in profiles) {
+                if (profile == myUser) continue
+                val uid = profile.identifier
+                if (!HubWorkProfileGuard.isManagedOrPrivateProfile(context, uid)) continue
+                if (HubWorkProfileGuard.isWorkProfileLockedOrQuiet(context, uid)) continue
+                val activities = runCatching { launcherApps.getActivityList(null, profile) }
+                    .getOrDefault(emptyList())
+                val calActivity = activities.firstOrNull { info ->
+                    val pkg = info.componentName.packageName.lowercase()
+                    pkg.contains("calendar") || pkg.contains("etar") || pkg.contains("outlook")
+                }
+                if (calActivity != null) {
+                    launcherApps.startMainActivity(calActivity.componentName, profile, null, null)
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun registerProfileStateReceiverIfNeeded() {
+        if (profileReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
+                addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
+                addAction(Intent.ACTION_USER_UNLOCKED)
+                addAction("android.intent.action.PROFILE_AVAILABLE")
+                addAction("android.intent.action.PROFILE_UNAVAILABLE")
+                addAction("android.intent.action.PROFILE_ACCESSIBLE")
+                addAction("android.intent.action.PROFILE_INACCESSIBLE")
+            }
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                profileStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            profileReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed registering profile-state DLP receiver", e)
+        }
+    }
+
+    private fun unregisterProfileStateReceiverIfNeeded() {
+        if (!profileReceiverRegistered) return
+        profileReceiverRegistered = false
+        runCatching { context.applicationContext.unregisterReceiver(profileStateReceiver) }
+    }
+
+    private data class ProfileDlpState(
+        val isManagedOrPrivate: Boolean,
+        val isLockedOrQuiet: Boolean,
+        val isCopyBlocked: Boolean,
+    )
+
+    private fun resolveProfileDlpState(userId: Int): ProfileDlpState {
+        val appCtx = context.applicationContext
+        if (!HubWorkProfileGuard.isManagedOrForeignProfile(userId)) {
+            return ProfileDlpState(
+                isManagedOrPrivate = false,
+                isLockedOrQuiet = false,
+                isCopyBlocked = false,
+            )
+        }
+        val managedOrPrivate = HubWorkProfileGuard.isManagedOrPrivateProfile(appCtx, userId)
+        if (!managedOrPrivate) {
+            return ProfileDlpState(
+                isManagedOrPrivate = false,
+                isLockedOrQuiet = false,
+                isCopyBlocked = false,
+            )
+        }
+        return ProfileDlpState(
+            isManagedOrPrivate = true,
+            isLockedOrQuiet = HubWorkProfileGuard.isWorkProfileLockedOrQuiet(appCtx, userId),
+            isCopyBlocked = HubWorkProfileGuard.isCrossProfileCopyBlocked(appCtx, userId),
+        )
+    }
+
+    private fun sanitizeItemForProfileDlp(
+        item: HubItem,
+        dlpCache: MutableMap<Int, ProfileDlpState>? = null,
+    ): HubItem {
+        val state = dlpCache?.getOrPut(item.userId) { resolveProfileDlpState(item.userId) }
+            ?: resolveProfileDlpState(item.userId)
+        if (!state.isManagedOrPrivate) {
+            return item
+        }
+        if (state.isLockedOrQuiet) {
+            val mask = context.applicationContext.getString(R.string.hub_work_profile_locked_mask)
+            return item.copy(
+                body = mask,
+                fullBody = mask,
+                conversationContext = "",
+                otpCode = null,
+                isPickupCode = false,
+            )
+        }
+        if (state.isCopyBlocked && (item.otpCode != null || item.isPickupCode)) {
+            return item.copy(
+                otpCode = null,
+                isPickupCode = false,
+            )
+        }
+        return item
     }
 
     fun isNotificationListenerGranted(): Boolean {
@@ -912,7 +1704,9 @@ class HubRepository(
     fun recordSelfReply(sbnKey: String, replyText: String) {
         val trimmed = replyText.trim()
         if (sbnKey.isEmpty() || trimmed.isEmpty()) return
-        recentSelfReplies[sbnKey] = trimmed to System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        recentSelfReplies[sbnKey] = trimmed to now
+        persistOutgoingReplyContext(HubDatabaseHelper.notificationId(sbnKey), sbnKey, trimmed, now)
         markReadBySbnKeyInDbOnly(sbnKey)
     }
 
@@ -927,29 +1721,19 @@ class HubRepository(
     fun markReadBySbnKeyInDbOnly(sbnKey: String) {
         if (sbnKey.isEmpty()) return
         scope.launch {
+            val matchedItems = cachedRawEvaluatedAll.filter { sbnKey in it.allSbnKeys() }
             val dbIds = LinkedHashSet<String>().apply {
                 add(HubDatabaseHelper.notificationId(sbnKey))
-                cachedFusedAll.firstOrNull { sbnKey in it.allSbnKeys() }?.let { matched ->
+                matchedItems.forEach { matched ->
                     add(matched.id)
                     matched.allSbnKeys().forEach { add(HubDatabaseHelper.notificationId(it)) }
                 }
             }
             db.setReadState(dbIds, read = true, explicitUserMarkUnread = false)
-            fusedDirty = true
-            if (modeEnabled) {
-                rebuildAndEmitLocked()
+            if (matchedItems.isNotEmpty()) {
+                providerSync.writeSmsMmsReadState(matchedItems, read = true)
+                providerSync.writeCallLogReadState(matchedItems, read = true)
             }
-        }
-    }
-
-    private fun markReadInDbOnly(item: HubItem) {
-        scope.launch {
-            val allKeys = item.allSbnKeys()
-            val dbIds = LinkedHashSet<String>().apply {
-                add(item.id)
-                allKeys.forEach { add(HubDatabaseHelper.notificationId(it)) }
-            }
-            db.setReadState(dbIds, read = true, explicitUserMarkUnread = false)
             fusedDirty = true
             if (modeEnabled) {
                 rebuildAndEmitLocked()
@@ -1055,6 +1839,10 @@ class HubRepository(
             runCatching { resolver.unregisterContentObserver(callObserver) }
             callObserverRegistered = false
         }
+        if (voicemailObserverRegistered) {
+            runCatching { resolver.unregisterContentObserver(voicemailObserver) }
+            voicemailObserverRegistered = false
+        }
         if (calendarObserverRegistered) {
             runCatching { resolver.unregisterContentObserver(calendarObserver) }
             calendarObserverRegistered = false
@@ -1116,6 +1904,20 @@ class HubRepository(
             callObserverRegistered = false
         }
 
+        if (wantCalls && !voicemailObserverRegistered) {
+            runCatching {
+                resolver.registerContentObserver(
+                    VoicemailContract.Voicemails.CONTENT_URI,
+                    true,
+                    voicemailObserver,
+                )
+                voicemailObserverRegistered = true
+            }
+        } else if (!wantCalls && voicemailObserverRegistered) {
+            runCatching { resolver.unregisterContentObserver(voicemailObserver) }
+            voicemailObserverRegistered = false
+        }
+
         val wantCalendar = prefs.hubIncludeCalendar && providerSync.hasPermission(Manifest.permission.READ_CALENDAR)
         if (wantCalendar && !calendarObserverRegistered) {
             runCatching {
@@ -1127,8 +1929,7 @@ class HubRepository(
             calendarObserverRegistered = false
         }
 
-        val wantContacts = (prefs.hubIncludeSms || prefs.hubIncludeCalls) &&
-            providerSync.hasPermission(Manifest.permission.READ_CONTACTS)
+        val wantContacts = providerSync.hasPermission(Manifest.permission.READ_CONTACTS)
         if (wantContacts && !contactsObserverRegistered) {
             runCatching {
                 resolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, contactsObserver)
@@ -1264,11 +2065,106 @@ class HubRepository(
         return maxOf(retentionCutoff, prefs.hubClearedBeforeMs)
     }
 
+    private fun prepareBridgeMailItems(hasContactsPerm: Boolean): List<HubItem> {
+        val rawMail = latestBridgeMailItems
+        if (rawMail.isEmpty()) return emptyList()
+        return rawMail.mapNotNull { mail ->
+            if (mail.id in pendingHiddenMailKeys) return@mapNotNull null
+
+            val seenTs = seenMailTimestamps[mail.id]
+            val effectiveUnseen = !mail.isRead &&
+                mail.isUnseen &&
+                (seenTs == null || mail.timestampMs > seenTs) &&
+                mail.timestampMs > lastMarkAllSeenMs
+
+            val folder = mail.folderName.ifEmpty { extractMailFolderFromKey(mail.id) }
+            val isFiledFolder = folder.isNotEmpty() &&
+                !folder.equals("INBOX", ignoreCase = true) &&
+                !folder.equals("Sent", ignoreCase = true) &&
+                !folder.equals("Drafts", ignoreCase = true)
+
+            var enrichedTitle = mail.title
+            var enrichedPhoto = mail.contactPhotoUri
+            if (hasContactsPerm && !mail.contactAddress.isNullOrBlank()) {
+                val info = providerSync.resolveContactByAddress(mail.contactAddress)
+                if (info != null) {
+                    if ((enrichedTitle.isBlank() || enrichedTitle.contains('@')) &&
+                        info.displayName.isNotEmpty()
+                    ) {
+                        enrichedTitle = info.displayName
+                    }
+                    if (enrichedPhoto == null) {
+                        enrichedPhoto = info.photoUri
+                    }
+                }
+            }
+
+            mail.copy(
+                title = enrichedTitle,
+                isUnseen = effectiveUnseen,
+                isFiled = mail.isFiled || isFiledFolder,
+                folderName = folder,
+                contactPhotoUri = enrichedPhoto,
+            )
+        }
+    }
+
+    private fun extractMailFolderFromKey(key: String): String {
+        if (!key.startsWith(HubItem.NATIVE_MAIL_PREFIX)) return ""
+        val rest = key.substring(HubItem.NATIVE_MAIL_PREFIX.length)
+        val firstColon = rest.indexOf(':')
+        val lastColon = rest.lastIndexOf(':')
+        return if (firstColon > 0 && lastColon > firstColon) {
+            rest.substring(firstColon + 1, lastColon)
+        } else {
+            ""
+        }
+    }
+
+    private fun extractMailAccountIdLong(key: String): Long {
+        if (!key.startsWith(HubItem.NATIVE_MAIL_PREFIX)) return -1L
+        val rest = key.substring(HubItem.NATIVE_MAIL_PREFIX.length)
+        val firstColon = rest.indexOf(':')
+        return if (firstColon > 0) rest.substring(0, firstColon).toLongOrNull() ?: -1L else -1L
+    }
+
+    private fun enrichDbRowContactAndDuration(item: HubItem, hasContactsPerm: Boolean): HubItem {
+        var photo = item.contactPhotoUri
+        var title = item.title
+        if (hasContactsPerm && !item.contactAddress.isNullOrBlank()) {
+            val info = providerSync.resolveContactByAddress(item.contactAddress)
+            if (info != null) {
+                if (photo == null) photo = info.photoUri
+                if ((title.isBlank() || title == item.contactAddress || title.contains('@')) &&
+                    info.displayName.isNotEmpty()
+                ) {
+                    title = info.displayName
+                }
+            }
+        }
+        val formattedDur = if (item.source == HubSource.CALL && item.formattedCallDuration.isEmpty()) {
+            providerSync.formatCallDurationOnly(item.callType, item.callDurationSec)
+        } else {
+            item.formattedCallDuration
+        }
+        return if (photo != item.contactPhotoUri || title != item.title || formattedDur != item.formattedCallDuration) {
+            item.copy(title = title, contactPhotoUri = photo, formattedCallDuration = formattedDur)
+        } else {
+            item
+        }
+    }
+
     private fun rebuildAndEmitLocked() {
-        val fusedAll = if (fusedDirty) {
-            val dbRows = db.loadVisibleItems()
-            val computed = HubDeduplicator.fuseAndDeduplicate(
-                rawItems = dbRows,
+        val hasContactsPerm = providerSync.hasPermission(Manifest.permission.READ_CONTACTS)
+
+        val wasFusedDirty = fusedDirty
+        val rawEvaluatedAll = if (wasFusedDirty) {
+            val dbRows = db.loadVisibleItems().map { enrichDbRowContactAndDuration(it, hasContactsPerm) }
+            val bridgeMail = prepareBridgeMailItems(hasContactsPerm)
+            val combinedInput = if (bridgeMail.isEmpty()) dbRows else dbRows + bridgeMail
+
+            val deduped = HubDeduplicator.fuseAndDeduplicate(
+                rawItems = combinedInput,
                 liveHandles = liveHandles,
                 mutedPackages = prefs.hubMutedPackages,
                 includeSms = prefs.hubIncludeSms,
@@ -1276,15 +2172,32 @@ class HubRepository(
                 defaultSmsPackage = defaultSmsPackage,
                 defaultDialerPackage = defaultDialerPackage,
             )
-            cachedFusedAll = computed
-            fusedDirty = false
 
+            val prioEvaluated = priorityEngine.applyPriorityRules(
+                items = deduped,
+                manualRules = cachedPriorityRules,
+                hasContactsPermission = hasContactsPerm,
+            )
+            cachedRawEvaluatedAll = prioEvaluated
+            fusedDirty = false
+            prioEvaluated
+        } else {
+            cachedRawEvaluatedAll
+        }
+
+        // Enforce Work/Private Profile DLP masking & cross-profile OTP stripping BEFORE indexing or UI emission
+        val dlpCache = HashMap<Int, ProfileDlpState>(4)
+        val sanitizedEvaluatedAll = rawEvaluatedAll.map { sanitizeItemForProfileDlp(it, dlpCache) }
+
+        if (wasFusedDirty || dlpCache.values.any { it.isManagedOrPrivate }) {
             val warmedKeys = HashSet<String>()
-            val searchDocs = ArrayList<SearchHubDoc>(computed.size)
-            for (item in computed) {
-                val key = item.badgeKey
-                if (warmedKeys.add(key)) {
-                    iconLoader.getPackageIcon(item.packageName, item.userId)
+            val searchDocs = ArrayList<SearchHubDoc>(sanitizedEvaluatedAll.size)
+            for (item in sanitizedEvaluatedAll) {
+                if (wasFusedDirty) {
+                    val key = item.badgeKey
+                    if (warmedKeys.add(key)) {
+                        iconLoader.getPackageIcon(item.packageName, item.userId)
+                    }
                 }
                 searchDocs.add(
                     SearchHubDoc(
@@ -1302,36 +2215,62 @@ class HubRepository(
                 )
             }
             BB10NativeCore.syncHubDocs(searchDocs)
-            computed
+        }
+
+        // Apply Display & Actions visibility preferences (hubHideSent & hubHideFiled)
+        val hideSent = prefs.hubHideSent && activeFilter != HubFilter.Sent
+        val hideFiled = prefs.hubHideFiled
+        val displayVisibleRaw = if (hideSent || hideFiled) {
+            sanitizedEvaluatedAll.filter { item ->
+                if (hideSent && !item.isIncoming) return@filter false
+                if (hideFiled && item.isFiled && item.isRead) return@filter false
+                true
+            }
         } else {
-            cachedFusedAll
+            sanitizedEvaluatedAll
         }
 
-        val unreadItems = fusedAll.filterNot { it.isRead }
-        val unreadPrioCount = unreadItems.count { it.isPriority }
-        val unreadNotifCount = unreadItems.count {
-            it.source == HubSource.NOTIFICATION && it.category != HubCategory.BLUETOOTH
+        val conversationView = prefs.hubConversationView
+        val fusedAll = if (conversationView && activeFilter != HubFilter.Sent) {
+            HubDeduplicator.collapseConversations(displayVisibleRaw)
+        } else {
+            displayVisibleRaw
         }
-        val unreadSmsCount = unreadItems.count { it.source == HubSource.SMS || it.source == HubSource.MMS }
-        val unreadCallCount = unreadItems.count { it.source == HubSource.CALL }
-        val unreadBtCount = unreadItems.count { it.category == HubCategory.BLUETOOTH }
+        cachedFusedAll = fusedAll
 
-        val hasUnseenNotif = unreadItems.any {
-            it.isUnseen && it.source == HubSource.NOTIFICATION && it.category != HubCategory.BLUETOOTH
+        // Counts & unseen state are computed on uncollapsed items so unread/unseen badges stay exact
+        val unreadRaw = sanitizedEvaluatedAll.filterNot { it.isRead }
+        val unreadPrioCount = unreadRaw.count { it.isPriority }
+        val unreadNotifCount = unreadRaw.count {
+            it.source == HubSource.NOTIFICATION && !it.isNativeMail && it.category != HubCategory.BLUETOOTH
         }
-        val hasUnseenSms = unreadItems.any {
+        val unreadSmsCount = unreadRaw.count { it.source == HubSource.SMS || it.source == HubSource.MMS }
+        val unreadCallCount = unreadRaw.count { it.source == HubSource.CALL }
+        val unreadBtCount = unreadRaw.count { it.category == HubCategory.BLUETOOTH }
+        val unreadEmailCount = unreadRaw.count { it.category == HubCategory.EMAIL }
+        val flaggedCount = sanitizedEvaluatedAll.count { it.isFlagged }
+
+        val hasUnseenNotif = unreadRaw.any {
+            it.isUnseen && it.source == HubSource.NOTIFICATION && !it.isNativeMail &&
+                it.category != HubCategory.BLUETOOTH
+        }
+        val hasUnseenSms = unreadRaw.any {
             it.isUnseen && (it.source == HubSource.SMS || it.source == HubSource.MMS)
         }
-        val hasUnseenCall = unreadItems.any { it.isUnseen && it.source == HubSource.CALL }
-        val hasUnseenBt = unreadItems.any { it.isUnseen && it.category == HubCategory.BLUETOOTH }
-        val hasAnyUnseen = unreadItems.any { it.isUnseen }
+        val hasUnseenCall = unreadRaw.any { it.isUnseen && it.source == HubSource.CALL }
+        val hasUnseenBt = unreadRaw.any { it.isUnseen && it.category == HubCategory.BLUETOOTH }
+        val hasUnseenEmail = unreadRaw.any { it.isUnseen && it.category == HubCategory.EMAIL }
+        val hasAnyUnseen = unreadRaw.any { it.isUnseen }
+
+        // Drive Zinwa P26 physical 7-color GPIO notification LED strictly from hasAnyUnseen
+        ledAndAlertController.updateUnseenLedState(hasAnyUnseen)
 
         var peekGeneral = 0
         var peekEmail = 0
         var peekSms = 0
         var peekMessage = 0
         var peekMissedCall = 0
-        for (item in unreadItems) {
+        for (item in unreadRaw) {
             when {
                 item.source == HubSource.CALL || item.category == HubCategory.MISSED_CALL -> peekMissedCall++
                 item.source == HubSource.SMS || item.source == HubSource.MMS || item.category == HubCategory.SMS -> peekSms++
@@ -1348,11 +2287,11 @@ class HubRepository(
             missedCallCount = peekMissedCall,
         )
 
-        // Exclude SMS, Dialer, and Bluetooth from duplicate per-app account rows (they already
-        // have dedicated native BB10 category tabs in the Left Drawer!)
-        val appSummaries = fusedAll
+        // Exclude SMS, Dialer, Bluetooth, and built-in Native Mail from 3rd-party per-app rows
+        val appSummaries = sanitizedEvaluatedAll
             .filterNot {
-                it.source == HubSource.SMS ||
+                it.isNativeMail ||
+                    it.source == HubSource.SMS ||
                     it.source == HubSource.MMS ||
                     it.source == HubSource.CALL ||
                     it.category == HubCategory.BLUETOOTH ||
@@ -1379,16 +2318,22 @@ class HubRepository(
 
         val tabFiltered = when (val f = activeFilter) {
             HubFilter.All -> fusedAll
-            HubFilter.Priority -> fusedAll.filter { it.isPriority || !it.isRead }
-            HubFilter.Unread -> unreadItems
+            HubFilter.Priority -> fusedAll.filter { it.isPriority }
+            HubFilter.Unread -> fusedAll.filterNot { it.isRead }
+            HubFilter.Flagged -> fusedAll.filter { it.isFlagged }
+            HubFilter.Sent -> sanitizedEvaluatedAll.filter { !it.isIncoming }
+            HubFilter.Attachments -> fusedAll.filter { it.hasAttachments }
             HubFilter.Notifications -> fusedAll.filter {
-                it.source == HubSource.NOTIFICATION && it.category != HubCategory.BLUETOOTH
+                it.source == HubSource.NOTIFICATION && !it.isNativeMail && it.category != HubCategory.BLUETOOTH
             }
             HubFilter.Sms -> fusedAll.filter { it.source == HubSource.SMS || it.source == HubSource.MMS }
             HubFilter.Calls -> fusedAll.filter { it.source == HubSource.CALL }
             HubFilter.Bluetooth -> fusedAll.filter { it.category == HubCategory.BLUETOOTH }
             is HubFilter.ByPackage -> fusedAll.filter {
-                it.packageName == f.packageName && it.userId == f.userId
+                !it.isNativeMail && it.packageName == f.packageName && it.userId == f.userId
+            }
+            is HubFilter.MailAccount -> fusedAll.filter {
+                it.isNativeMail && extractMailAccountIdLong(it.id) == f.accountId
             }
         }
 
@@ -1406,13 +2351,19 @@ class HubRepository(
                 val tabById = HashMap<String, HubItem>(tabFiltered.size * 2)
                 for (item in tabFiltered) {
                     tabById[item.id] = item
+                    for (gid in item.groupedItemIds) {
+                        if (!tabById.containsKey(gid)) tabById[gid] = item
+                    }
                 }
+                val seenRowIds = HashSet<String>()
                 val matched = ArrayList<HubItem>(minOf(hits.size, tabFiltered.size))
                 val highlights = HashMap<String, HubRowHighlight>(hits.size * 2)
                 for (hit in hits) {
                     val item = tabById[hit.id] ?: continue
-                    matched.add(item)
-                    if (hit.titleSpans.isNotEmpty() || hit.bodySpans.isNotEmpty()) {
+                    if (seenRowIds.add(item.id)) {
+                        matched.add(item)
+                    }
+                    if (hit.id == item.id && (hit.titleSpans.isNotEmpty() || hit.bodySpans.isNotEmpty())) {
                         highlights[item.id] = HubRowHighlight(
                             titleRanges = hit.titleSpans,
                             bodyRanges = hit.bodySpans,
@@ -1424,22 +2375,26 @@ class HubRepository(
             }
         }
 
-        val showBtTab = isBluetoothEnabledNow() || fusedAll.any { it.category == HubCategory.BLUETOOTH }
+        val showBtTab = isBluetoothEnabledNow() || rawEvaluatedAll.any { it.category == HubCategory.BLUETOOTH }
         val visibleUnreadCount = filtered.count { !it.isRead }
         val missingPerms = computeMissingPermissions()
         val granted = isNotificationListenerGranted()
 
+        // Authentic BB10 Red Splat (`*`) on App Grid icons strictly tracks UNSEEN items!
         val myUserId = Process.myUserHandle().identifier
-        val unreadKeys = LinkedHashSet<String>()
-        for (item in unreadItems) {
-            unreadKeys.add(item.badgeKey)
+        val unseenAppKeys = LinkedHashSet<String>()
+        for (item in unreadRaw) {
+            if (!item.isUnseen) continue
+            if (!item.isNativeMail) {
+                unseenAppKeys.add(item.badgeKey)
+            }
             if (item.source == HubSource.SMS || item.source == HubSource.MMS) {
-                unreadKeys.add(HubItem.makeBadgeKey(defaultSmsPackage, myUserId))
+                unseenAppKeys.add(HubItem.makeBadgeKey(defaultSmsPackage, myUserId))
             } else if (item.source == HubSource.CALL) {
-                unreadKeys.add(HubItem.makeBadgeKey(defaultDialerPackage, myUserId))
+                unseenAppKeys.add(HubItem.makeBadgeKey(defaultDialerPackage, myUserId))
             }
         }
-        onUnreadPackagesChanged(unreadKeys)
+        onUnreadPackagesChanged(unseenAppKeys)
 
         val peekItems = fusedAll.take(30)
 
@@ -1447,18 +2402,22 @@ class HubRepository(
             items = filtered,
             peekItems = peekItems,
             totalItemCount = fusedAll.size,
-            totalUnreadCount = unreadItems.size,
+            totalUnreadCount = unreadRaw.size,
             visibleUnreadCount = visibleUnreadCount,
             unreadPriorityCount = unreadPrioCount,
             unreadNotificationCount = unreadNotifCount,
             unreadSmsCount = unreadSmsCount,
             unreadCallCount = unreadCallCount,
             unreadBluetoothCount = unreadBtCount,
+            unreadEmailCount = unreadEmailCount,
+            flaggedCount = flaggedCount,
             hasAnyUnseen = hasAnyUnseen,
             hasUnseenNotifications = hasUnseenNotif,
             hasUnseenSms = hasUnseenSms,
             hasUnseenCalls = hasUnseenCall,
             hasUnseenBluetooth = hasUnseenBt,
+            hasUnseenEmail = hasUnseenEmail,
+            unseenAppKeys = unseenAppKeys,
             showBluetoothTab = showBtTab,
             peekCounts = peekCounts,
             appSummaries = appSummaries,
@@ -1470,6 +2429,10 @@ class HubRepository(
             listenerGranted = granted,
             missingPermissions = missingPerms,
             calendarEnabled = prefs.hubIncludeCalendar,
+            conversationViewEnabled = conversationView,
+            previewLines = prefs.hubPreviewLines,
+            senderFirst = prefs.hubSenderFirst,
+            pinchFilterMode = prefs.hubPinchFilterMode,
         )
     }
 
@@ -1509,11 +2472,23 @@ class HubRepository(
         if (prefs.hubIncludeSms && !providerSync.hasPermission(Manifest.permission.READ_SMS)) {
             missing.add(Manifest.permission.READ_SMS)
         }
+        if (prefs.hubIncludeSms && !providerSync.hasPermission(Manifest.permission.SEND_SMS)) {
+            missing.add(Manifest.permission.SEND_SMS)
+        }
         if (prefs.hubIncludeCalls && !providerSync.hasPermission(Manifest.permission.READ_CALL_LOG)) {
             missing.add(Manifest.permission.READ_CALL_LOG)
         }
+        if (prefs.hubIncludeCalls && !providerSync.hasPermission(Manifest.permission.WRITE_CALL_LOG)) {
+            missing.add(Manifest.permission.WRITE_CALL_LOG)
+        }
+        if (prefs.hubIncludeCalls && !providerSync.hasPermission(Manifest.permission.CALL_PHONE)) {
+            missing.add(Manifest.permission.CALL_PHONE)
+        }
         if (prefs.hubIncludeCalendar && !providerSync.hasPermission(Manifest.permission.READ_CALENDAR)) {
             missing.add(Manifest.permission.READ_CALENDAR)
+        }
+        if (prefs.hubIncludeCalendar && !providerSync.hasPermission(Manifest.permission.WRITE_CALENDAR)) {
+            missing.add(Manifest.permission.WRITE_CALENDAR)
         }
         if ((prefs.hubIncludeSms || prefs.hubIncludeCalls) &&
             !providerSync.hasPermission(Manifest.permission.READ_CONTACTS)
@@ -1528,5 +2503,6 @@ class HubRepository(
         private const val EMIT_COALESCE_MS = 45L
         private const val SELF_REPLY_ECHO_TTL_MS = 20_000L
         private const val DELETED_FINGERPRINT_TTL_MS = 10_000L
+        private const val UNDO_COMMIT_DELAY_MS = 5_800L
     }
 }

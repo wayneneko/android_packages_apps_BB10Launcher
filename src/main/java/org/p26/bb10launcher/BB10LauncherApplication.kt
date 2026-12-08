@@ -5,14 +5,17 @@
 
 package org.p26.bb10launcher
 
+import android.app.AppOpsManager
 import android.app.Application
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.UserManager
 import android.provider.Settings
+import android.util.Log
 import org.p26.bb10launcher.hub.HubRepository
 import org.p26.bb10launcher.mode.BB10ModeLifecycleManager
 import org.p26.bb10launcher.model.AppRepository
@@ -64,14 +67,20 @@ class BB10LauncherApplication : Application() {
     }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == LauncherPrefs.KEY_ICON_PACK) {
-            syncIconPackFromSettings(forceReload = false)
+        when (key) {
+            LauncherPrefs.KEY_ICON_PACK -> syncIconPackFromSettings(forceReload = false)
+            in HUB_PREF_KEYS -> {
+                if (::hubRepository.isInitialized) {
+                    hubRepository.onPrefsChanged()
+                }
+            }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         lastLocalesTag = resources.configuration.locales.toLanguageTags()
+        ensurePrivilegedWriteSmsAppOp()
         prefs = LauncherPrefs(this)
 
         val initialPack = resolveValidIconPackPackage(prefs.iconPackPackage)
@@ -97,8 +106,8 @@ class BB10LauncherApplication : Application() {
             context = this,
             prefs = prefs,
             iconLoader = iconLoader,
-            onUnreadPackagesChanged = { unreadKeys ->
-                appRepository.updateUnreadPackages(unreadKeys)
+            onUnreadPackagesChanged = { unseenKeys ->
+                appRepository.updateUnreadPackages(unseenKeys)
             },
         )
         frecencyStore = FrecencyStore(this)
@@ -117,6 +126,20 @@ class BB10LauncherApplication : Application() {
         }
 
         modeLifecycleManager.start()
+    }
+
+    private fun ensurePrivilegedWriteSmsAppOp() {
+        try {
+            val appOps = getSystemService(AppOpsManager::class.java)
+            appOps?.setMode(
+                AppOpsManager.OP_WRITE_SMS,
+                Process.myUid(),
+                packageName,
+                AppOpsManager.MODE_ALLOWED,
+            )
+        } catch (e: Exception) {
+            Log.d(TAG, "OP_WRITE_SMS startup unlock skipped", e)
+        }
     }
 
     /**
@@ -200,5 +223,26 @@ class BB10LauncherApplication : Application() {
                 searchRepository.refreshSettingsEntries()
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "BB10LauncherApp"
+
+        private val HUB_PREF_KEYS = setOf(
+            LauncherPrefs.KEY_HUB_RETENTION_DAYS,
+            LauncherPrefs.KEY_HUB_INCLUDE_SMS,
+            LauncherPrefs.KEY_HUB_INCLUDE_CALLS,
+            LauncherPrefs.KEY_HUB_INCLUDE_CALENDAR,
+            LauncherPrefs.KEY_HUB_MUTED_PACKAGES,
+            LauncherPrefs.KEY_HUB_CONVERSATION_VIEW,
+            LauncherPrefs.KEY_HUB_PREVIEW_LINES,
+            LauncherPrefs.KEY_HUB_SENDER_FIRST,
+            LauncherPrefs.KEY_HUB_HIDE_SENT,
+            LauncherPrefs.KEY_HUB_HIDE_FILED,
+            LauncherPrefs.KEY_HUB_RETURN_DEFAULT_ON_IDLE,
+            LauncherPrefs.KEY_HUB_PINCH_FILTER_MODE,
+            LauncherPrefs.KEY_HUB_LEVEL1_ALERTS_ENABLED,
+            LauncherPrefs.KEY_HUB_LED_COLOR_HEX,
+        )
     }
 }

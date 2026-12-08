@@ -265,12 +265,15 @@ class HubNotificationListenerService : NotificationListenerService() {
                 else -> sbn.postTime
             }
 
-            val isPriority = isConversation ||
-                importance >= NotificationManager.IMPORTANCE_HIGH ||
+            val hasHighImp = (isConversation && importance >= NotificationManager.IMPORTANCE_HIGH) ||
+                HIGH_IMPORTANCE_MARKER_REGEX.containsMatchIn("$title $previewBody")
+            val isPriority = hasHighImp ||
+                isConversation ||
                 category == HubCategory.SMS ||
-                category == HubCategory.MISSED_CALL ||
-                category == HubCategory.MESSAGE ||
-                category == HubCategory.EMAIL
+                category == HubCategory.MISSED_CALL
+
+            val contactAddr = extracted.senderAddress
+                ?: EMAIL_EXTRACT_REGEX.find("$title $subText")?.value
 
             val contentHash = "$pkg|$userId|$title|$previewBody|$subText|${extracted.messageCount}"
                 .hashCode()
@@ -304,6 +307,8 @@ class HubNotificationListenerService : NotificationListenerService() {
                 contentHash = contentHash,
                 isSelfSent = extracted.isSelfSent,
                 liveHandle = liveHandle,
+                hasHighImportanceHeader = hasHighImp,
+                contactAddress = contactAddr,
             )
         } catch (e: Exception) {
             Log.w(TAG, "Skipping malformed notification ${sbn.key}", e)
@@ -320,6 +325,7 @@ class HubNotificationListenerService : NotificationListenerService() {
         val isSelfSent: Boolean,
         val latestMessageTimestamp: Long,
         val messageCount: Int,
+        val senderAddress: String? = null,
     )
 
     @Suppress("DEPRECATION")
@@ -342,19 +348,24 @@ class HubNotificationListenerService : NotificationListenerService() {
                 val sender = latestPerson?.name?.toString()?.trim()
                     ?: latest.sender?.toString()?.trim().orEmpty()
                 val text = latest.text?.toString()?.trim().orEmpty()
+                val senderAddr = extractPersonAddress(latestPerson)
 
                 val isSelfSent = (latestPerson == null && latest.sender == null) ||
                     (selfPerson != null && latestPerson != null && samePerson(selfPerson, latestPerson)) ||
                     (selfDisplayName.isNotEmpty() && sender.equals(selfDisplayName, ignoreCase = true))
 
-                val fallbackIncomingSender = messages.lastOrNull { msg ->
+                val fallbackIncomingMsg = messages.lastOrNull { msg ->
                     val p = msg.senderPerson
                     val s = p?.name?.toString()?.trim() ?: msg.sender?.toString()?.trim().orEmpty()
                     val self = (p == null && msg.sender == null) ||
                         (selfPerson != null && p != null && samePerson(selfPerson, p)) ||
                         (selfDisplayName.isNotEmpty() && s.equals(selfDisplayName, ignoreCase = true))
                     !self && s.isNotEmpty()
-                }?.let { it.senderPerson?.name?.toString()?.trim() ?: it.sender?.toString()?.trim() }.orEmpty()
+                }
+                val fallbackIncomingSender = fallbackIncomingMsg?.let {
+                    it.senderPerson?.name?.toString()?.trim() ?: it.sender?.toString()?.trim()
+                }.orEmpty()
+                val fallbackAddr = extractPersonAddress(fallbackIncomingMsg?.senderPerson)
 
                 val title = when {
                     conversationTitle.isNotEmpty() -> conversationTitle
@@ -385,6 +396,7 @@ class HubNotificationListenerService : NotificationListenerService() {
                     isSelfSent = isSelfSent,
                     latestMessageTimestamp = latest.timestamp,
                     messageCount = messages.size,
+                    senderAddress = senderAddr ?: fallbackAddr,
                 )
             }
         }
@@ -412,6 +424,9 @@ class HubNotificationListenerService : NotificationListenerService() {
             else -> plainText
         }
 
+        val peopleList = extras.getParcelableArrayList(Notification.EXTRA_PEOPLE_LIST, Person::class.java)
+        val personAddr = peopleList?.firstNotNullOfOrNull { extractPersonAddress(it) }
+
         return ExtractedText(
             title = title,
             previewBody = preview,
@@ -421,7 +436,18 @@ class HubNotificationListenerService : NotificationListenerService() {
             isSelfSent = false,
             latestMessageTimestamp = 0L,
             messageCount = textLines.size,
+            senderAddress = personAddr,
         )
+    }
+
+    private fun extractPersonAddress(person: Person?): String? {
+        val uri = person?.uri?.trim().orEmpty()
+        if (uri.isEmpty()) return null
+        return when {
+            uri.startsWith("mailto:", ignoreCase = true) -> uri.substring(7).trim().takeIf { it.isNotEmpty() }
+            uri.startsWith("tel:", ignoreCase = true) -> uri.substring(4).trim().takeIf { it.isNotEmpty() }
+            else -> null
+        }
     }
 
     private fun samePerson(a: Person, b: Person): Boolean {
@@ -455,6 +481,11 @@ class HubNotificationListenerService : NotificationListenerService() {
     companion object {
         private const val TAG = "HubNotifListener"
         private val activeInstance = AtomicReference<HubNotificationListenerService?>(null)
+        private val EMAIL_EXTRACT_REGEX = Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,12}")
+        private val HIGH_IMPORTANCE_MARKER_REGEX = Regex(
+            "(\\[urgent\\]|\\[high\\s*importance\\]|\\[重要\\]|\\[紧急\\]|❗)",
+            RegexOption.IGNORE_CASE,
+        )
 
         fun getInstance(): HubNotificationListenerService? = activeInstance.get()
 

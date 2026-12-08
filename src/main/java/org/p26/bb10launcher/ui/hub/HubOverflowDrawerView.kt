@@ -57,6 +57,8 @@ class HubOverflowDrawerView @JvmOverloads constructor(
         MARK_ALL_READ,
         COMPOSE,
         SEARCH,
+        ATTACHMENTS,
+        EMAIL_ACCOUNTS,
         SETTINGS,
         REFRESH,
         SELECT_MORE,
@@ -181,7 +183,7 @@ class HubOverflowDrawerView @JvmOverloads constructor(
             MenuRowSpec(
                 labelRes = R.string.hub_action_mark_all_read,
                 glyph = HubCategoryIcons.Glyph.MARK_READ,
-                shortcut = "R",
+                shortcut = "M",
                 action = Action.MARK_ALL_READ,
             ),
             MenuRowSpec(
@@ -195,6 +197,18 @@ class HubOverflowDrawerView @JvmOverloads constructor(
                 glyph = HubCategoryIcons.Glyph.SEARCH,
                 shortcut = "S",
                 action = Action.SEARCH,
+            ),
+            MenuRowSpec(
+                labelRes = R.string.hub_drawer_attachments,
+                glyph = HubCategoryIcons.Glyph.PAPERCLIP,
+                shortcut = "A",
+                action = Action.ATTACHMENTS,
+            ),
+            MenuRowSpec(
+                labelRes = R.string.hub_drawer_email_accounts,
+                glyph = HubCategoryIcons.Glyph.EMAIL_ENVELOPE,
+                shortcut = "",
+                action = Action.EMAIL_ACCOUNTS,
             ),
             MenuRowSpec(
                 labelRes = R.string.hub_drawer_settings,

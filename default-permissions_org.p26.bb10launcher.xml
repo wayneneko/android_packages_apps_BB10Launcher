@@ -7,8 +7,13 @@
     <exception package="org.p26.bb10launcher">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
         <permission name="android.permission.READ_CALL_LOG" fixed="false" />
+        <permission name="android.permission.WRITE_CALL_LOG" fixed="false" />
+        <permission name="android.permission.CALL_PHONE" fixed="false" />
         <permission name="android.permission.READ_SMS" fixed="false" />
+        <permission name="android.permission.SEND_SMS" fixed="false" />
         <permission name="android.permission.READ_CALENDAR" fixed="false" />
+        <permission name="android.permission.WRITE_CALENDAR" fixed="false" />
         <permission name="android.permission.READ_CONTACTS" fixed="false" />
+        <permission name="com.android.voicemail.permission.ADD_VOICEMAIL" fixed="false" />
     </exception>
 </exceptions>

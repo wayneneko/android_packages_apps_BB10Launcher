@@ -77,6 +77,13 @@ object HubCategoryIcons {
         UNDO_ARROW,
         OPEN_EXTERNAL,
         BACK_ARROW,
+        FLAG,
+        FOLDER,
+        PAPERCLIP,
+        FORWARD_RIGHT,
+        REPLY_ALL,
+        CALENDAR_CHECK,
+        CONTACT_XRAY,
     }
 
     private val NATIVE_GLYPH_SYSTEM_PACKAGES = setOf(
@@ -120,6 +127,7 @@ object HubCategoryIcons {
      * a 3rd-party launcher package icon.
      */
     fun usesNativeCategoryGlyph(item: HubItem): Boolean {
+        if (item.isNativeMail || item.isVoicemail) return true
         return when (item.source) {
             HubSource.SMS,
             HubSource.MMS,
@@ -359,6 +367,13 @@ object HubCategoryIcons {
                 Glyph.UNDO_ARROW -> drawUndoArrow(canvas, u)
                 Glyph.OPEN_EXTERNAL -> drawOpenExternal(canvas, u)
                 Glyph.BACK_ARROW -> drawBackArrow(canvas, u)
+                Glyph.FLAG -> drawFlag(canvas, u)
+                Glyph.FOLDER -> drawFolder(canvas, u)
+                Glyph.PAPERCLIP -> drawPaperclip(canvas, u)
+                Glyph.FORWARD_RIGHT -> drawForwardRight(canvas, u)
+                Glyph.REPLY_ALL -> drawReplyAll(canvas, u)
+                Glyph.CALENDAR_CHECK -> drawCalendarCheck(canvas, u)
+                Glyph.CONTACT_XRAY -> drawContactXRay(canvas, u)
             }
 
             canvas.restoreToCount(saveCount)
@@ -1096,6 +1111,110 @@ object HubCategoryIcons {
             path.moveTo(11.2f * u, 5.6f * u)
             path.lineTo(4.6f * u, 12.0f * u)
             path.lineTo(11.2f * u, 18.4f * u)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawFlag(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 2.0f * u
+            canvas.drawLine(5.4f * u, 3.6f * u, 5.4f * u, 20.6f * u, strokePaint)
+            path.reset()
+            path.fillType = Path.FillType.WINDING
+            path.moveTo(5.8f * u, 4.2f * u)
+            path.lineTo(19.2f * u, 4.2f * u)
+            path.lineTo(16.2f * u, 8.8f * u)
+            path.lineTo(19.2f * u, 13.4f * u)
+            path.lineTo(5.8f * u, 13.4f * u)
+            path.close()
+            canvas.drawPath(path, fillPaint)
+        }
+
+        private fun drawFolder(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 1.95f * u
+            path.reset()
+            path.moveTo(3.2f * u, 6.4f * u)
+            path.lineTo(9.4f * u, 6.4f * u)
+            path.lineTo(11.4f * u, 8.6f * u)
+            path.lineTo(20.8f * u, 8.6f * u)
+            path.lineTo(20.8f * u, 19.0f * u)
+            path.lineTo(3.2f * u, 19.0f * u)
+            path.close()
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawPaperclip(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 1.95f * u
+            path.reset()
+            path.moveTo(16.6f * u, 7.6f * u)
+            path.lineTo(9.2f * u, 15.0f * u)
+            path.quadTo(6.8f * u, 17.4f * u, 9.2f * u, 19.6f * u)
+            path.quadTo(11.6f * u, 21.6f * u, 14.0f * u, 19.2f * u)
+            path.lineTo(19.6f * u, 13.6f * u)
+            path.quadTo(22.2f * u, 10.6f * u, 18.8f * u, 7.0f * u)
+            path.quadTo(15.4f * u, 3.6f * u, 12.2f * u, 6.8f * u)
+            path.lineTo(5.6f * u, 13.4f * u)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawForwardRight(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 2.1f * u
+            path.reset()
+            path.moveTo(14.4f * u, 5.6f * u)
+            path.lineTo(19.8f * u, 10.8f * u)
+            path.lineTo(14.4f * u, 16.0f * u)
+            path.moveTo(19.4f * u, 10.8f * u)
+            path.lineTo(9.6f * u, 10.8f * u)
+            path.quadTo(4.2f * u, 10.8f * u, 4.2f * u, 16.2f * u)
+            path.lineTo(4.2f * u, 18.8f * u)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawReplyAll(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 1.95f * u
+            path.reset()
+            // Outer chevron
+            path.moveTo(8.4f * u, 5.8f * u)
+            path.lineTo(3.2f * u, 10.8f * u)
+            path.lineTo(8.4f * u, 15.8f * u)
+            // Inner chevron + tail
+            path.moveTo(12.6f * u, 5.8f * u)
+            path.lineTo(7.4f * u, 10.8f * u)
+            path.lineTo(12.6f * u, 15.8f * u)
+            path.moveTo(7.8f * u, 10.8f * u)
+            path.lineTo(15.6f * u, 10.8f * u)
+            path.quadTo(20.6f * u, 10.8f * u, 20.6f * u, 15.8f * u)
+            path.lineTo(20.6f * u, 18.8f * u)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawCalendarCheck(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 1.9f * u
+            rect.set(3.4f * u, 5.0f * u, 20.6f * u, 20.2f * u)
+            canvas.drawRoundRect(rect, 1.8f * u, 1.8f * u, strokePaint)
+            path.reset()
+            path.moveTo(7.6f * u, 3.0f * u)
+            path.lineTo(7.6f * u, 6.8f * u)
+            path.moveTo(16.4f * u, 3.0f * u)
+            path.lineTo(16.4f * u, 6.8f * u)
+            path.moveTo(3.6f * u, 9.2f * u)
+            path.lineTo(20.4f * u, 9.2f * u)
+            path.moveTo(8.0f * u, 14.6f * u)
+            path.lineTo(10.8f * u, 17.4f * u)
+            path.lineTo(16.4f * u, 11.8f * u)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        private fun drawContactXRay(canvas: Canvas, u: Float) {
+            strokePaint.strokeWidth = 1.9f * u
+            canvas.drawCircle(9.2f * u, 8.2f * u, 3.2f * u, strokePaint)
+            path.reset()
+            path.moveTo(3.4f * u, 19.2f * u)
+            path.cubicTo(3.4f * u, 14.6f * u, 15.0f * u, 14.6f * u, 15.0f * u, 19.2f * u)
+            path.moveTo(15.6f * u, 7.6f * u)
+            path.lineTo(20.8f * u, 7.6f * u)
+            path.moveTo(16.6f * u, 11.8f * u)
+            path.lineTo(20.8f * u, 11.8f * u)
+            path.moveTo(17.4f * u, 16.0f * u)
+            path.lineTo(20.8f * u, 16.0f * u)
             canvas.drawPath(path, strokePaint)
         }
 

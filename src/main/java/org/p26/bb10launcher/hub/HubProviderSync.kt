@@ -6,7 +6,9 @@
 package org.p26.bb10launcher.hub
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -15,30 +17,61 @@ import android.provider.CalendarContract
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.provider.VoicemailContract
 import android.telecom.TelecomManager
+import android.telephony.SmsManager
 import android.util.Log
 import android.util.LruCache
 import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
 import java.nio.charset.Charset
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Permission-safe reader for Android system communication & schedule providers:
- * - Telephony SMS & MMS (with MMS subject charset decoding and direction tracking)
- * - CallLog (AOSP-consistent missed-call unread predicate)
- * - CalendarContract.Instances (timezone-correct UTC all-day handling)
- * - ContactsContract.PhoneLookup (cached display-name resolution with live invalidation)
+ * Permission-safe reader & privileged writer for Android 17 communication & schedule providers:
+ * - Telephony SMS & MMS (with `OP_WRITE_SMS` unlock, read/delete writeback, inline thread bubble
+ *   history, and direct `SmsManager.sendMultipartTextMessage` dispatch)
+ * - CallLog & `VoicemailContract.Voicemails` (call duration formatting & `IS_READ=1, NEW=0` writeback)
+ * - CalendarContract.Instances + `ENTERPRISE_CONTENT_URI` (conflict detection, conference dial-in
+ *   extraction, attendee emails, and inline RSVP status writeback)
+ * - ContactsContract Phone + Email + Enterprise Lookup & BB10 Contact X-Ray cross-channel query
  */
 class HubProviderSync(private val context: Context) {
 
-    private val contactNameCache = object : LruCache<String, String>(256) {}
-    private val appLabelCache = object : LruCache<String, String>(32) {}
+    data class ResolvedContactInfo(
+        val displayName: String,
+        val photoUri: String? = null,
+        val lookupKey: String? = null,
+    )
+
+    private val phoneContactCache = object : LruCache<String, ResolvedContactInfo>(256) {}
+    private val emailContactCache = object : LruCache<String, ResolvedContactInfo>(256) {}
+    private val appLabelCache = object : LruCache<String, String>(48) {}
 
     fun hasPermission(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Unlocks `AppOpsManager.OP_WRITE_SMS` for `BB10Launcher` (`system_ext/priv-app` holding
+     * `UPDATE_APP_OPS_STATS`) so non-default-SMS writeback to `Telephony.Sms` / `Telephony.Mms`
+     * succeeds on Android 17 without hijacking the user's `ROLE_SMS` default messaging app.
+     */
+    fun ensureWriteSmsAppOpAllowed() {
+        try {
+            val appOps = context.getSystemService(AppOpsManager::class.java) ?: return
+            appOps.setMode(
+                AppOpsManager.OP_WRITE_SMS,
+                Process.myUid(),
+                context.packageName,
+                AppOpsManager.MODE_ALLOWED,
+            )
+        } catch (e: Exception) {
+            Log.d(TAG, "OP_WRITE_SMS unlock skipped or unavailable", e)
+        }
     }
 
     fun getDefaultSmsPackage(): String {
@@ -99,9 +132,9 @@ class HubProviderSync(private val context: Context) {
                     val msgType = cursor.getInt(6)
 
                     val isIncoming = msgType == Telephony.Sms.MESSAGE_TYPE_INBOX
-                    val displayName = resolveContactName(address).ifEmpty {
-                        address.ifEmpty { context.getString(R.string.hub_unknown_sender) }
-                    }
+                    val contact = resolvePhoneContact(address)
+                    val displayName = contact?.displayName?.takeIf { it.isNotEmpty() }
+                        ?: address.ifEmpty { context.getString(R.string.hub_unknown_sender) }
                     val formattedBody = if (!isIncoming && body.isNotEmpty()) {
                         context.getString(R.string.hub_sent_prefix, body)
                     } else {
@@ -118,6 +151,7 @@ class HubProviderSync(private val context: Context) {
                             userId = userId,
                             title = displayName,
                             body = formattedBody,
+                            fullBody = body.ifEmpty { formattedBody },
                             subText = if (displayName != address) address else "",
                             timestampMs = dateMs,
                             isRead = !isIncoming || isReadFlag,
@@ -126,6 +160,7 @@ class HubProviderSync(private val context: Context) {
                             contactAddress = address.ifEmpty { null },
                             threadId = threadId,
                             contentHash = "sms:$rowId:$dateMs:${body.hashCode()}",
+                            contactPhotoUri = contact?.photoUri,
                         ),
                     )
                     count++
@@ -173,16 +208,17 @@ class HubProviderSync(private val context: Context) {
 
                     val isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX
                     val address = queryMmsAddress(rowId, isIncoming)
-                    val displayName = resolveContactName(address).ifEmpty {
-                        address.ifEmpty { context.getString(R.string.hub_unknown_sender) }
-                    }
+                    val contact = resolvePhoneContact(address)
+                    val displayName = contact?.displayName?.takeIf { it.isNotEmpty() }
+                        ?: address.ifEmpty { context.getString(R.string.hub_unknown_sender) }
                     val decodedSubject = decodeMmsSubject(rawSubject, subjectCharset)
-                    val mmsText = queryMmsTextSnippet(rowId).ifEmpty { decodedSubject }
+                    val (mmsText, hasMediaPart) = queryMmsTextAndMediaFlag(rowId)
+                    val snippet = mmsText.ifEmpty { decodedSubject }
                         .ifEmpty { context.getString(R.string.hub_mms_attachment) }
                     val formattedBody = if (!isIncoming) {
-                        context.getString(R.string.hub_sent_prefix, mmsText)
+                        context.getString(R.string.hub_sent_prefix, snippet)
                     } else {
-                        mmsText
+                        snippet
                     }
 
                     results.add(
@@ -195,6 +231,7 @@ class HubProviderSync(private val context: Context) {
                             userId = userId,
                             title = displayName,
                             body = formattedBody,
+                            fullBody = snippet,
                             subText = if (displayName != address) address else "",
                             timestampMs = dateMs,
                             isRead = !isIncoming || isReadFlag,
@@ -203,6 +240,8 @@ class HubProviderSync(private val context: Context) {
                             contactAddress = address.ifEmpty { null },
                             threadId = threadId,
                             contentHash = "mms:$rowId:$dateMs:${formattedBody.hashCode()}",
+                            hasAttachments = hasMediaPart,
+                            contactPhotoUri = contact?.photoUri,
                         ),
                     )
                     count++
@@ -215,6 +254,305 @@ class HubProviderSync(private val context: Context) {
         }
 
         return results
+    }
+
+    /**
+     * Loads chronological SMS/MMS bubble history for inline conversation rendering inside
+     * `HubItemDetailView` (sorted oldest first -> newest last).
+     */
+    fun querySmsThreadHistory(
+        threadId: Long,
+        address: String?,
+        maxMessages: Int = MAX_THREAD_BUBBLES,
+    ): List<SmsThreadBubble> {
+        if (!hasPermission(Manifest.permission.READ_SMS)) return emptyList()
+        val normalizedTarget = HubDeduplicator.normalizePhoneDigits(address)
+        if (threadId <= 0L && normalizedTarget.isEmpty() && address.isNullOrBlank()) {
+            return emptyList()
+        }
+
+        val bubbles = ArrayList<SmsThreadBubble>(maxMessages)
+
+        // 1. SMS messages in thread (or matching normalized phone address)
+        try {
+            val selection: String
+            val selectionArgs: Array<String>
+            if (threadId > 0L) {
+                selection = "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.TYPE} IN (?, ?, ?, ?)"
+                selectionArgs = arrayOf(
+                    threadId.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_OUTBOX.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_QUEUED.toString(),
+                )
+            } else {
+                selection = "${Telephony.Sms.TYPE} IN (?, ?)"
+                selectionArgs = arrayOf(
+                    Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
+                    Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
+                )
+            }
+
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(
+                    Telephony.Sms._ID,
+                    Telephony.Sms.BODY,
+                    Telephony.Sms.DATE,
+                    Telephony.Sms.TYPE,
+                    Telephony.Sms.ADDRESS,
+                ),
+                selection,
+                selectionArgs,
+                "${Telephony.Sms.DATE} DESC",
+            )?.use { cursor ->
+                var scanned = 0
+                while (cursor.moveToNext() && bubbles.size < maxMessages && scanned < 400) {
+                    scanned++
+                    if (threadId <= 0L) {
+                        val rowAddr = cursor.getString(4).orEmpty().trim()
+                        val rowDigits = HubDeduplicator.normalizePhoneDigits(rowAddr)
+                        val addrMatches = (normalizedTarget.length >= 7 && rowDigits == normalizedTarget) ||
+                            rowAddr.equals(address?.trim(), ignoreCase = true)
+                        if (!addrMatches) continue
+                    }
+                    val rowId = cursor.getLong(0)
+                    val body = cursor.getString(1).orEmpty().trim()
+                        .ifEmpty { context.getString(R.string.hub_empty_message) }
+                    val dateMs = cursor.getLong(2)
+                    val type = cursor.getInt(3)
+                    bubbles.add(
+                        SmsThreadBubble(
+                            id = rowId,
+                            body = body,
+                            timestampMs = dateMs,
+                            isIncoming = type == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                        ),
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed querying SMS thread history (threadId=$threadId)", e)
+        }
+
+        // 2. MMS messages in same thread
+        if (threadId > 0L) {
+            try {
+                context.contentResolver.query(
+                    Telephony.Mms.CONTENT_URI,
+                    arrayOf(
+                        Telephony.Mms._ID,
+                        Telephony.Mms.SUBJECT,
+                        Telephony.Mms.SUBJECT_CHARSET,
+                        Telephony.Mms.DATE,
+                        Telephony.Mms.MESSAGE_BOX,
+                    ),
+                    "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.MESSAGE_BOX} IN (?, ?)",
+                    arrayOf(
+                        threadId.toString(),
+                        Telephony.Mms.MESSAGE_BOX_INBOX.toString(),
+                        Telephony.Mms.MESSAGE_BOX_SENT.toString(),
+                    ),
+                    "${Telephony.Mms.DATE} DESC",
+                )?.use { cursor ->
+                    var count = 0
+                    while (cursor.moveToNext() && count < 25) {
+                        count++
+                        val mmsId = cursor.getLong(0)
+                        val subj = decodeMmsSubject(cursor.getString(1).orEmpty().trim(), cursor.getInt(2))
+                        val dateMs = cursor.getLong(3) * 1000L
+                        val msgBox = cursor.getInt(4)
+                        val (textPart, _) = queryMmsTextAndMediaFlag(mmsId)
+                        val body = textPart.ifEmpty { subj }
+                            .ifEmpty { context.getString(R.string.hub_mms_attachment) }
+                        bubbles.add(
+                            SmsThreadBubble(
+                                id = -mmsId,
+                                body = body,
+                                timestampMs = dateMs,
+                                isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX,
+                            ),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Failed merging MMS into thread history", e)
+            }
+        }
+
+        return bubbles
+            .sortedByDescending { it.timestampMs }
+            .take(maxMessages)
+            .asReversed()
+    }
+
+    /**
+     * Dispatches an outgoing SMS directly via privileged [SmsManager] without leaving BlackBerry Hub.
+     */
+    @Suppress("DEPRECATION")
+    fun sendSmsDirect(address: String, body: String): Boolean {
+        val cleanAddr = address.trim()
+        val cleanBody = body.trim()
+        if (cleanAddr.isEmpty() || cleanBody.isEmpty()) return false
+        if (!hasPermission(Manifest.permission.SEND_SMS)) {
+            Log.w(TAG, "SEND_SMS permission not granted; cannot send direct SMS")
+            return false
+        }
+
+        ensureWriteSmsAppOpAllowed()
+        return try {
+            val smsManager = context.getSystemService(SmsManager::class.java)
+                ?: SmsManager.getDefault()
+            val parts = smsManager.divideMessage(cleanBody)
+            if (parts != null && parts.size > 1) {
+                smsManager.sendMultipartTextMessage(cleanAddr, null, parts, null, null)
+            } else {
+                smsManager.sendTextMessage(cleanAddr, null, cleanBody, null, null)
+            }
+
+            // Android's SMSDispatcher automatically persists sent messages to Telephony.Sms.Sent
+            // for non-default SMS apps; only insert manually if BB10Launcher itself holds ROLE_SMS.
+            if (getDefaultSmsPackage() == context.packageName) {
+                runCatching {
+                    val cv = ContentValues().apply {
+                        put(Telephony.Sms.ADDRESS, cleanAddr)
+                        put(Telephony.Sms.BODY, cleanBody)
+                        put(Telephony.Sms.DATE, System.currentTimeMillis())
+                        put(Telephony.Sms.READ, 1)
+                        put(Telephony.Sms.SEEN, 1)
+                    }
+                    context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, cv)
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Direct SmsManager send failed to $cleanAddr", e)
+            false
+        }
+    }
+
+    /**
+     * Writes `READ = 1` (or `0`) back to `Telephony.Sms` and `Telephony.Mms` via `OP_WRITE_SMS`.
+     */
+    fun writeSmsMmsReadState(items: Collection<HubItem>, read: Boolean) {
+        if (items.isEmpty() || !hasPermission(Manifest.permission.READ_SMS)) return
+        val smsIds = LinkedHashSet<Long>()
+        val mmsIds = LinkedHashSet<Long>()
+        val smsThreadsToMarkRead = LinkedHashSet<Long>()
+
+        for (item in items) {
+            for (id in item.allItemIds()) {
+                HubDatabaseHelper.parseSmsRowId(id)?.let { smsIds.add(it) }
+                HubDatabaseHelper.parseMmsRowId(id)?.let { mmsIds.add(it) }
+            }
+            if (read && item.threadId > 0L && item.threadCount > 1 &&
+                (item.source == HubSource.SMS || item.source == HubSource.MMS)
+            ) {
+                smsThreadsToMarkRead.add(item.threadId)
+            }
+        }
+        if (smsIds.isEmpty() && mmsIds.isEmpty() && smsThreadsToMarkRead.isEmpty()) return
+
+        ensureWriteSmsAppOpAllowed()
+        val readFlag = if (read) 1 else 0
+
+        if (smsIds.isNotEmpty()) {
+            try {
+                val cv = ContentValues().apply {
+                    put(Telephony.Sms.READ, readFlag)
+                    if (read) put(Telephony.Sms.SEEN, 1)
+                }
+                val placeholders = smsIds.joinToString(",") { "?" }
+                val args = smsIds.map { it.toString() }.toTypedArray()
+                context.contentResolver.update(
+                    Telephony.Sms.CONTENT_URI,
+                    cv,
+                    "${Telephony.Sms._ID} IN ($placeholders)",
+                    args,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed writing SMS READ=$readFlag to Telephony.Sms", e)
+            }
+        }
+
+        if (smsThreadsToMarkRead.isNotEmpty()) {
+            try {
+                val cv = ContentValues().apply {
+                    put(Telephony.Sms.READ, 1)
+                    put(Telephony.Sms.SEEN, 1)
+                }
+                val placeholders = smsThreadsToMarkRead.joinToString(",") { "?" }
+                val args = smsThreadsToMarkRead.map { it.toString() }.toTypedArray()
+                context.contentResolver.update(
+                    Telephony.Sms.CONTENT_URI,
+                    cv,
+                    "${Telephony.Sms.THREAD_ID} IN ($placeholders) AND ${Telephony.Sms.READ} = 0",
+                    args,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed marking SMS threads read", e)
+            }
+        }
+
+        if (mmsIds.isNotEmpty()) {
+            try {
+                val cv = ContentValues().apply {
+                    put(Telephony.Mms.READ, readFlag)
+                    if (read) put(Telephony.Mms.SEEN, 1)
+                }
+                val placeholders = mmsIds.joinToString(",") { "?" }
+                val args = mmsIds.map { it.toString() }.toTypedArray()
+                context.contentResolver.update(
+                    Telephony.Mms.CONTENT_URI,
+                    cv,
+                    "${Telephony.Mms._ID} IN ($placeholders)",
+                    args,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed writing MMS READ=$readFlag to Telephony.Mms", e)
+            }
+        }
+    }
+
+    /**
+     * Deletes committed SMS/MMS rows from `Telephony.Sms` and `Telephony.Mms` via `OP_WRITE_SMS`.
+     */
+    fun deleteSmsMmsInProvider(items: Collection<HubItem>) {
+        if (items.isEmpty() || !hasPermission(Manifest.permission.READ_SMS)) return
+        val smsIds = LinkedHashSet<Long>()
+        val mmsIds = LinkedHashSet<Long>()
+        for (item in items) {
+            for (id in item.allItemIds()) {
+                HubDatabaseHelper.parseSmsRowId(id)?.let { smsIds.add(it) }
+                HubDatabaseHelper.parseMmsRowId(id)?.let { mmsIds.add(it) }
+            }
+        }
+        if (smsIds.isEmpty() && mmsIds.isEmpty()) return
+
+        ensureWriteSmsAppOpAllowed()
+        for (smsId in smsIds) {
+            try {
+                context.contentResolver.delete(
+                    ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, smsId),
+                    null,
+                    null,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed deleting SMS row $smsId from Telephony.Sms", e)
+            }
+        }
+        for (mmsId in mmsIds) {
+            try {
+                context.contentResolver.delete(
+                    ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, mmsId),
+                    null,
+                    null,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed deleting MMS row $mmsId from Telephony.Mms", e)
+            }
+        }
     }
 
     fun queryCallLog(cutoffMs: Long): List<HubItem>? {
@@ -255,13 +593,17 @@ class HubProviderSync(private val context: Context) {
                     val isNewCol = cursor.getInt(7)
 
                     val isMissed = callType == CallLog.Calls.MISSED_TYPE ||
-                        callType == CallLog.Calls.REJECTED_TYPE
-                    val title = cachedName.ifEmpty { resolveContactName(number) }
+                        callType == CallLog.Calls.REJECTED_TYPE ||
+                        callType == CallLog.Calls.VOICEMAIL_TYPE
+                    val contact = resolvePhoneContact(number)
+                    val title = cachedName.ifEmpty { contact?.displayName.orEmpty() }
                         .ifEmpty { number.ifEmpty { context.getString(R.string.hub_unknown_caller) } }
 
+                    val formattedDur = formatCallDurationOnly(callType, durationSec)
                     val body = formatCallSummary(callType, durationSec)
                     // Match AOSP Telecom missed-call unread predicate: NEW=1 AND IS_READ=0
-                    val unreadMissed = callType == CallLog.Calls.MISSED_TYPE &&
+                    val unreadMissed = (callType == CallLog.Calls.MISSED_TYPE ||
+                        callType == CallLog.Calls.VOICEMAIL_TYPE) &&
                         isNewCol == 1 && isReadCol == 0
 
                     results.add(
@@ -274,6 +616,7 @@ class HubProviderSync(private val context: Context) {
                             userId = userId,
                             title = title,
                             body = body,
+                            fullBody = body,
                             subText = if (title != number) number else "",
                             timestampMs = dateMs,
                             isRead = !unreadMissed,
@@ -283,6 +626,8 @@ class HubProviderSync(private val context: Context) {
                             callType = callType,
                             callDurationSec = durationSec,
                             contentHash = "call:$rowId:$callType:$dateMs",
+                            contactPhotoUri = contact?.photoUri,
+                            formattedCallDuration = formattedDur,
                         ),
                     )
                     count++
@@ -295,7 +640,153 @@ class HubProviderSync(private val context: Context) {
             Log.e(TAG, "Failed to query CallLog", e)
         }
 
+        // Merge VoicemailContract.Voicemails safely
+        val voicemails = queryVoicemails(cutoffMs, dialerPkg, dialerName, userId)
+        if (voicemails.isNotEmpty()) {
+            results.addAll(voicemails)
+            results.sortByDescending { it.timestampMs }
+        }
+
         return results
+    }
+
+    private fun queryVoicemails(
+        cutoffMs: Long,
+        dialerPkg: String,
+        dialerName: String,
+        userId: Int,
+    ): List<HubItem> {
+        val results = mutableListOf<HubItem>()
+        try {
+            val projection = arrayOf(
+                VoicemailContract.Voicemails._ID,
+                VoicemailContract.Voicemails.NUMBER,
+                VoicemailContract.Voicemails.DATE,
+                VoicemailContract.Voicemails.DURATION,
+                VoicemailContract.Voicemails.IS_READ,
+                VoicemailContract.Voicemails.TRANSCRIPTION,
+                VoicemailContract.Voicemails.SOURCE_PACKAGE,
+            )
+            context.contentResolver.query(
+                VoicemailContract.Voicemails.CONTENT_URI,
+                projection,
+                "${VoicemailContract.Voicemails.DELETED} = 0 AND ${VoicemailContract.Voicemails.DATE} >= ?",
+                arrayOf(cutoffMs.toString()),
+                "${VoicemailContract.Voicemails.DATE} DESC",
+            )?.use { cursor ->
+                var count = 0
+                while (cursor.moveToNext() && count < MAX_VOICEMAIL_ROWS) {
+                    val rowId = cursor.getLong(0)
+                    val number = cursor.getString(1).orEmpty().trim()
+                    val dateMs = cursor.getLong(2)
+                    val durationSec = cursor.getLong(3).coerceAtLeast(0L)
+                    val isRead = cursor.getInt(4) != 0
+                    val transcription = cursor.getString(5).orEmpty().trim()
+                    val srcPkg = cursor.getString(6).orEmpty().trim().ifEmpty { dialerPkg }
+
+                    val contact = resolvePhoneContact(number)
+                    val title = contact?.displayName?.takeIf { it.isNotEmpty() }
+                        ?: number.ifEmpty { context.getString(R.string.hub_unknown_caller) }
+                    val durText = formatRawDuration(durationSec)
+                    val vmHeader = if (durText.isNotEmpty()) "Voicemail • $durText" else "Voicemail"
+                    val previewBody = if (transcription.isNotEmpty()) {
+                        "$vmHeader — $transcription"
+                    } else {
+                        vmHeader
+                    }
+                    val fullText = if (transcription.isNotEmpty()) {
+                        "$vmHeader\n\n$transcription"
+                    } else {
+                        vmHeader
+                    }
+
+                    results.add(
+                        HubItem(
+                            id = HubDatabaseHelper.voicemailId(rowId),
+                            source = HubSource.CALL,
+                            category = HubCategory.MISSED_CALL,
+                            packageName = srcPkg,
+                            appName = resolveAppLabel(srcPkg, dialerName),
+                            userId = userId,
+                            title = title,
+                            body = previewBody,
+                            fullBody = fullText,
+                            subText = if (title != number) number else "",
+                            timestampMs = dateMs,
+                            isRead = isRead,
+                            isPriority = true,
+                            isActiveNotification = false,
+                            isIncoming = true,
+                            contactAddress = number.ifEmpty { null },
+                            callType = CallLog.Calls.VOICEMAIL_TYPE,
+                            callDurationSec = durationSec,
+                            contentHash = "vm:$rowId:$dateMs:${transcription.hashCode()}",
+                            contactPhotoUri = contact?.photoUri,
+                            formattedCallDuration = durText,
+                        ),
+                    )
+                    count++
+                }
+            }
+        } catch (_: SecurityException) {
+            // Ignore when READ_VOICEMAIL is not granted on current build
+        } catch (e: Exception) {
+            Log.d(TAG, "VoicemailContract query skipped", e)
+        }
+        return results
+    }
+
+    /**
+     * Writes `CallLog.Calls.IS_READ = 1, NEW = 0` (and `Voicemails.IS_READ = 1`) when missed call
+     * or voicemail items are marked read in Hub.
+     */
+    fun writeCallLogReadState(items: Collection<HubItem>, read: Boolean) {
+        if (!read || items.isEmpty()) return
+        val callIds = LinkedHashSet<Long>()
+        val vmIds = LinkedHashSet<Long>()
+        for (item in items) {
+            for (id in item.allItemIds()) {
+                HubDatabaseHelper.parseCallRowId(id)?.let { callIds.add(it) }
+                HubDatabaseHelper.parseVoicemailRowId(id)?.let { vmIds.add(it) }
+            }
+        }
+
+        if (callIds.isNotEmpty() && hasPermission(Manifest.permission.WRITE_CALL_LOG)) {
+            try {
+                val cv = ContentValues().apply {
+                    put(CallLog.Calls.IS_READ, 1)
+                    put(CallLog.Calls.NEW, 0)
+                }
+                val placeholders = callIds.joinToString(",") { "?" }
+                val args = callIds.map { it.toString() }.toTypedArray()
+                context.contentResolver.update(
+                    CallLog.Calls.CONTENT_URI,
+                    cv,
+                    "${CallLog.Calls._ID} IN ($placeholders)",
+                    args,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed writing IS_READ=1 to CallLog.Calls", e)
+            }
+        }
+
+        if (vmIds.isNotEmpty()) {
+            try {
+                val cv = ContentValues().apply {
+                    put(VoicemailContract.Voicemails.IS_READ, 1)
+                }
+                val placeholders = vmIds.joinToString(",") { "?" }
+                val args = vmIds.map { it.toString() }.toTypedArray()
+                context.contentResolver.update(
+                    VoicemailContract.Voicemails.CONTENT_URI,
+                    cv,
+                    "${VoicemailContract.Voicemails._ID} IN ($placeholders)",
+                    args,
+                )
+            } catch (e: Exception) {
+                Log.d(TAG, "Failed writing IS_READ=1 to VoicemailContract", e)
+            }
+        }
     }
 
     fun queryUpcomingCalendarEvents(nowMs: Long = System.currentTimeMillis()): List<HubCalendarEvent> {
@@ -304,76 +795,677 @@ class HubProviderSync(private val context: Context) {
         // Query window starts 24h early so UTC-midnight all-day events in negative offsets are included
         val startMs = nowMs - TimeUnit.HOURS.toMillis(24)
         val endMs = nowMs + TimeUnit.DAYS.toMillis(7)
-        val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-        ContentUris.appendId(builder, startMs)
-        ContentUris.appendId(builder, endMs)
-
-        val projection = arrayOf(
-            CalendarContract.Instances.EVENT_ID,
-            CalendarContract.Instances.TITLE,
-            CalendarContract.Instances.EVENT_LOCATION,
-            CalendarContract.Instances.BEGIN,
-            CalendarContract.Instances.END,
-            CalendarContract.Instances.ALL_DAY,
-            CalendarContract.Instances.DISPLAY_COLOR,
-            CalendarContract.Instances.SELF_ATTENDEE_STATUS,
-        )
-
         val defaultColor = ContextCompat.getColor(context, R.color.bb10_hub_cat_calendar)
         val localTodayUtcMidnight = localTodayStartAsUtcMillis(nowMs)
-        val events = mutableListOf<HubCalendarEvent>()
 
-        try {
-            context.contentResolver.query(
-                builder.build(),
-                projection,
-                "${CalendarContract.Instances.VISIBLE} = 1",
-                null,
-                "${CalendarContract.Instances.BEGIN} ASC",
-            )?.use { cursor ->
-                var count = 0
-                while (cursor.moveToNext() && count < MAX_CALENDAR_EVENTS) {
-                    val attendeeStatus = cursor.getInt(7)
-                    if (attendeeStatus == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED) {
-                        continue
+        data class RawEvent(
+            val eventId: Long,
+            val title: String,
+            val location: String,
+            val description: String,
+            val organizer: String,
+            val beginMs: Long,
+            val endMs: Long,
+            val allDay: Boolean,
+            val color: Int,
+            val selfStatus: Int,
+            val isEnterprise: Boolean,
+        )
+
+        val seenKeys = HashSet<String>()
+        val rawEvents = ArrayList<RawEvent>()
+
+        fun collectFromBaseUri(baseUri: Uri, isEnterpriseUri: Boolean) {
+            val builder = baseUri.buildUpon()
+            ContentUris.appendId(builder, startMs)
+            ContentUris.appendId(builder, endMs)
+            val projection = arrayOf(
+                CalendarContract.Instances.EVENT_ID,
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.EVENT_LOCATION,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY,
+                CalendarContract.Instances.DISPLAY_COLOR,
+                CalendarContract.Instances.SELF_ATTENDEE_STATUS,
+                CalendarContract.Instances.DESCRIPTION,
+                CalendarContract.Instances.ORGANIZER,
+            )
+            try {
+                context.contentResolver.query(
+                    builder.build(),
+                    projection,
+                    "${CalendarContract.Instances.VISIBLE} = 1",
+                    null,
+                    "${CalendarContract.Instances.BEGIN} ASC",
+                )?.use { cursor ->
+                    while (cursor.moveToNext() && rawEvents.size < MAX_CALENDAR_EVENTS * 2) {
+                        val attendeeStatus = cursor.getInt(7)
+                        if (attendeeStatus == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED) {
+                            continue
+                        }
+                        val eventId = cursor.getLong(0)
+                        val title = cursor.getString(1).orEmpty().trim()
+                            .ifEmpty { context.getString(R.string.hub_calendar_untitled) }
+                        val location = cursor.getString(2).orEmpty().trim()
+                        val begin = cursor.getLong(3)
+                        val end = cursor.getLong(4)
+                        val allDay = cursor.getInt(5) != 0
+                        val color = cursor.getInt(6).takeIf { it != 0 } ?: defaultColor
+                        val description = cursor.getString(8).orEmpty().trim()
+                        val organizer = cursor.getString(9).orEmpty().trim()
+
+                        if (allDay) {
+                            if (end > 0L && end <= localTodayUtcMidnight) continue
+                        } else {
+                            if (end > 0L && end < nowMs) continue
+                        }
+
+                        // CalendarProvider2 offsets cross-profile work event IDs >= 1_000_000_000L
+                        val effectiveEnterprise = isEnterpriseUri && eventId >= ENTERPRISE_ID_OFFSET
+                        val dedupKey = "$eventId:$begin"
+                        if (!seenKeys.add(dedupKey)) continue
+
+                        rawEvents.add(
+                            RawEvent(
+                                eventId = eventId,
+                                title = title,
+                                location = location,
+                                description = description,
+                                organizer = organizer,
+                                beginMs = begin,
+                                endMs = end,
+                                allDay = allDay,
+                                color = color or 0xFF000000.toInt(),
+                                selfStatus = attendeeStatus,
+                                isEnterprise = effectiveEnterprise,
+                            ),
+                        )
                     }
-                    val eventId = cursor.getLong(0)
-                    val title = cursor.getString(1).orEmpty().trim()
-                        .ifEmpty { context.getString(R.string.hub_calendar_untitled) }
-                    val location = cursor.getString(2).orEmpty().trim()
-                    val begin = cursor.getLong(3)
-                    val end = cursor.getLong(4)
-                    val allDay = cursor.getInt(5) != 0
-                    val color = cursor.getInt(6).takeIf { it != 0 } ?: defaultColor
-
-                    if (allDay) {
-                        // All-day events are stored as UTC midnight; drop those that ended on or before today 00:00 UTC
-                        if (end > 0L && end <= localTodayUtcMidnight) continue
-                    } else {
-                        if (end > 0L && end < nowMs) continue
-                    }
-
-                    events.add(
-                        HubCalendarEvent(
-                            eventId = eventId,
-                            title = title,
-                            location = location,
-                            beginMs = begin,
-                            endMs = end,
-                            allDay = allDay,
-                            calendarColor = color or 0xFF000000.toInt(),
-                        ),
-                    )
-                    count++
+                }
+            } catch (e: SecurityException) {
+                if (!isEnterpriseUri) Log.w(TAG, "READ_CALENDAR denied during query", e)
+            } catch (e: Exception) {
+                if (!isEnterpriseUri) {
+                    Log.e(TAG, "Failed to query CalendarContract.Instances", e)
+                } else {
+                    Log.d(TAG, "Enterprise calendar instances unavailable", e)
                 }
             }
-        } catch (e: SecurityException) {
-            Log.w(TAG, "READ_CALENDAR denied during query", e)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to query CalendarContract.Instances", e)
         }
 
-        return events
+        // 1. Primary personal calendar instances
+        collectFromBaseUri(CalendarContract.Instances.CONTENT_URI, isEnterpriseUri = false)
+        // 2. Enterprise / Work Profile cross-profile calendar instances (if allowed by MDM policy)
+        collectFromBaseUri(CalendarContract.Instances.ENTERPRISE_CONTENT_URI, isEnterpriseUri = true)
+
+        if (rawEvents.isEmpty()) return emptyList()
+
+        rawEvents.sortBy { it.beginMs }
+        val trimmed = rawEvents.take(MAX_CALENDAR_EVENTS)
+
+        // Batch-fetch attendee emails for primary-profile events
+        val primaryIds = trimmed.filter { !it.isEnterprise && it.eventId > 0L }
+            .map { it.eventId }
+            .distinct()
+        val attendeesByEvent = queryAttendeeEmailsForEvents(primaryIds)
+
+        return trimmed.mapIndexed { idx, raw ->
+            val durationMin = when {
+                raw.endMs > raw.beginMs -> ((raw.endMs - raw.beginMs) / 60_000L).toInt()
+                raw.allDay -> 24 * 60
+                else -> 0
+            }
+            val hasConflict = !raw.allDay && raw.endMs > raw.beginMs && trimmed.indices.any { otherIdx ->
+                if (otherIdx == idx) return@any false
+                val other = trimmed[otherIdx]
+                !other.allDay &&
+                    other.endMs > other.beginMs &&
+                    raw.beginMs < other.endMs &&
+                    other.beginMs < raw.endMs
+            }
+            val dialIn = extractConferenceDialIn(raw.location, raw.description)
+            val emails = buildList {
+                attendeesByEvent[raw.eventId]?.let { addAll(it) }
+                if (raw.organizer.contains('@') &&
+                    none { it.equals(raw.organizer, ignoreCase = true) }
+                ) {
+                    add(raw.organizer)
+                }
+            }
+
+            HubCalendarEvent(
+                eventId = raw.eventId,
+                title = raw.title,
+                location = raw.location,
+                beginMs = raw.beginMs,
+                endMs = raw.endMs,
+                allDay = raw.allDay,
+                calendarColor = raw.color,
+                endTimestampMs = raw.endMs,
+                durationMinutes = durationMin,
+                hasConflict = hasConflict,
+                conferenceDialIn = dialIn,
+                attendeeEmails = emails,
+                selfAttendeeStatus = raw.selfStatus,
+                organizerEmail = raw.organizer.takeIf { it.contains('@') },
+                isEnterprise = raw.isEnterprise,
+            )
+        }
+    }
+
+    /**
+     * Writes inline calendar RSVP status (`ATTENDEE_STATUS_ACCEPTED`, `ATTENDEE_STATUS_TENTATIVE`,
+     * or `ATTENDEE_STATUS_DECLINED`) into `CalendarContract.Attendees` for [eventId].
+     */
+    fun respondToCalendarEvent(eventId: Long, status: Int): Boolean {
+        if (eventId <= 0L || eventId >= ENTERPRISE_ID_OFFSET) return false
+        if (!hasPermission(Manifest.permission.WRITE_CALENDAR)) return false
+
+        return try {
+            var ownerAccount = ""
+            context.contentResolver.query(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                arrayOf(CalendarContract.Events.ACCOUNT_NAME),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    ownerAccount = c.getString(0).orEmpty().trim()
+                }
+            }
+
+            val cv = ContentValues().apply {
+                put(CalendarContract.Attendees.ATTENDEE_STATUS, status)
+            }
+            var updated = 0
+            if (ownerAccount.isNotEmpty()) {
+                updated = context.contentResolver.update(
+                    CalendarContract.Attendees.CONTENT_URI,
+                    cv,
+                    "${CalendarContract.Attendees.EVENT_ID} = ? AND ${CalendarContract.Attendees.ATTENDEE_EMAIL} = ?",
+                    arrayOf(eventId.toString(), ownerAccount),
+                )
+            }
+            if (updated == 0) {
+                updated = context.contentResolver.update(
+                    CalendarContract.Attendees.CONTENT_URI,
+                    cv,
+                    "${CalendarContract.Attendees.EVENT_ID} = ? AND ${CalendarContract.Attendees.ATTENDEE_RELATIONSHIP} = ?",
+                    arrayOf(
+                        eventId.toString(),
+                        CalendarContract.Attendees.RELATIONSHIP_ATTENDEE.toString(),
+                    ),
+                )
+            }
+            updated > 0
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed updating RSVP status for calendar event $eventId", e)
+            false
+        }
+    }
+
+    private fun queryAttendeeEmailsForEvents(eventIds: List<Long>): Map<Long, List<String>> {
+        if (eventIds.isEmpty() || !hasPermission(Manifest.permission.READ_CALENDAR)) {
+            return emptyMap()
+        }
+        val map = HashMap<Long, MutableList<String>>()
+        try {
+            val placeholders = eventIds.joinToString(",") { "?" }
+            val args = eventIds.map { it.toString() }.toTypedArray()
+            context.contentResolver.query(
+                CalendarContract.Attendees.CONTENT_URI,
+                arrayOf(
+                    CalendarContract.Attendees.EVENT_ID,
+                    CalendarContract.Attendees.ATTENDEE_EMAIL,
+                ),
+                "${CalendarContract.Attendees.EVENT_ID} IN ($placeholders)",
+                args,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val evId = cursor.getLong(0)
+                    val email = cursor.getString(1).orEmpty().trim()
+                    if (email.contains('@')) {
+                        val list = map.getOrPut(evId) { mutableListOf() }
+                        if (list.none { it.equals(email, ignoreCase = true) }) {
+                            list.add(email)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Failed querying calendar attendees", e)
+        }
+        return map
+    }
+
+    /**
+     * Extracts a one-tap conference dial-in `tel:` URI (including pause commas + PIN/extension `#`
+     * e.g. `tel:+16505550199,,123456#`) from meeting location & description text.
+     */
+    fun extractConferenceDialIn(location: String, description: String): String? {
+        val combined = "$location\n$description".trim()
+        if (combined.isEmpty()) return null
+
+        // 1. Direct tel: URI already containing optional pauses/PIN
+        DIRECT_TEL_URI_REGEX.find(combined)?.let { m ->
+            val raw = m.groupValues[1].trim()
+            if (raw.count { it.isDigit() } >= 7) {
+                return "tel:$raw"
+            }
+        }
+
+        // 2. Inline phone followed immediately by ,,1234# or ;1234#
+        INLINE_PIN_PHONE_REGEX.find(combined)?.let { m ->
+            val phone = sanitizeDialableNumber(m.groupValues[1])
+            val pin = m.groupValues[2].filter { it.isDigit() || it == '#' || it == '*' }
+            if (phone.count { it.isDigit() } >= 7 && pin.isNotEmpty()) {
+                val suffix = if (pin.endsWith('#')) pin else "$pin#"
+                return "tel:$phone,,$suffix"
+            }
+        }
+
+        // 3. Conference keywords + phone number + optional PIN / Passcode / Meeting ID
+        val hasConfHint = CONFERENCE_HINT_REGEX.containsMatchIn(combined)
+        val phoneMatch = DIAL_PHONE_REGEX.find(combined) ?: return null
+        val phone = sanitizeDialableNumber(phoneMatch.value)
+        val digitCount = phone.count { it.isDigit() }
+        if (digitCount < 7 || digitCount > 16) return null
+        // Avoid treating plain street numbers as conference dial-in unless conference keywords or PIN exist
+        val pinMatch = CONFERENCE_PIN_REGEX.find(combined)
+        if (!hasConfHint && pinMatch == null && !location.startsWith("+") &&
+            !location.all { it.isDigit() || it in "+- ()" }
+        ) {
+            return null
+        }
+
+        return if (pinMatch != null) {
+            val pinDigits = pinMatch.groupValues[1].filter { it.isDigit() }
+            if (pinDigits.length in 3..12) {
+                "tel:$phone,,$pinDigits#"
+            } else {
+                "tel:$phone"
+            }
+        } else {
+            "tel:$phone"
+        }
+    }
+
+    private fun sanitizeDialableNumber(raw: String): String {
+        return buildString(raw.length) {
+            for (ch in raw.trim()) {
+                if (ch.isDigit() || (ch == '+' && isEmpty())) {
+                    append(ch)
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves contact display name, thumbnail photo URI, and lookupKey from either an email
+     * address (`ContactsContract.CommonDataKinds.Email.CONTENT_LOOKUP_URI`) or phone number
+     * (`ContactsContract.PhoneLookup`).
+     */
+    fun resolveContactByAddress(addressOrEmail: String?): ResolvedContactInfo? {
+        val raw = addressOrEmail?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return if (raw.contains('@')) {
+            resolveEmailContact(raw)
+        } else {
+            resolvePhoneContact(raw)
+        }
+    }
+
+    fun resolveEmailContact(rawEmail: String): ResolvedContactInfo? {
+        if (rawEmail.isBlank() || !hasPermission(Manifest.permission.READ_CONTACTS)) return null
+        val email = extractCleanEmail(rawEmail)
+        if (!email.contains('@')) return null
+
+        emailContactCache.get(email)?.let { cached ->
+            return if (cached.displayName == CACHE_MISS_SENTINEL) null else cached
+        }
+
+        val lookupBases = listOf(
+            ContactsContract.CommonDataKinds.Email.ENTERPRISE_CONTENT_LOOKUP_URI,
+            ContactsContract.CommonDataKinds.Email.CONTENT_LOOKUP_URI,
+        )
+        var resolved: ResolvedContactInfo? = null
+        for (base in lookupBases) {
+            try {
+                val uri = Uri.withAppendedPath(base, Uri.encode(email))
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(
+                        ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
+                        ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
+                        ContactsContract.Contacts.LOOKUP_KEY,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val name = c.getString(0).orEmpty().trim()
+                        val photo = c.getString(1)?.takeIf { it.isNotBlank() }
+                        val key = c.getString(2)?.takeIf { it.isNotBlank() }
+                        if (name.isNotEmpty() || photo != null) {
+                            resolved = ResolvedContactInfo(
+                                displayName = name,
+                                photoUri = photo,
+                                lookupKey = key,
+                            )
+                        }
+                    }
+                }
+                if (resolved != null) break
+            } catch (_: Exception) {
+            }
+        }
+
+        emailContactCache.put(email, resolved ?: MISS_CONTACT_INFO)
+        return resolved
+    }
+
+    fun resolvePhoneContact(phoneNumber: String): ResolvedContactInfo? {
+        if (phoneNumber.isBlank() || !hasPermission(Manifest.permission.READ_CONTACTS)) return null
+        val key = HubDeduplicator.normalizePhoneDigits(phoneNumber).ifEmpty { phoneNumber }
+        phoneContactCache.get(key)?.let { cached ->
+            return if (cached.displayName == CACHE_MISS_SENTINEL) null else cached
+        }
+
+        val lookupBases = listOf(
+            ContactsContract.PhoneLookup.ENTERPRISE_CONTENT_FILTER_URI,
+            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+        )
+        var resolved: ResolvedContactInfo? = null
+        for (base in lookupBases) {
+            try {
+                val lookupUri = Uri.withAppendedPath(base, Uri.encode(phoneNumber))
+                context.contentResolver.query(
+                    lookupUri,
+                    arrayOf(
+                        ContactsContract.PhoneLookup.DISPLAY_NAME,
+                        ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI,
+                        ContactsContract.PhoneLookup.LOOKUP_KEY,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val name = c.getString(0).orEmpty().trim()
+                        val photo = c.getString(1)?.takeIf { it.isNotBlank() }
+                        val lookupKey = c.getString(2)?.takeIf { it.isNotBlank() }
+                        if (name.isNotEmpty() || photo != null) {
+                            resolved = ResolvedContactInfo(
+                                displayName = name,
+                                photoUri = photo,
+                                lookupKey = lookupKey,
+                            )
+                        }
+                    }
+                }
+                if (resolved != null) break
+            } catch (_: Exception) {
+            }
+        }
+
+        phoneContactCache.put(key, resolved ?: MISS_CONTACT_INFO)
+        return resolved
+    }
+
+    /**
+     * Builds the unified BB10 Contact X-Ray snapshot across Calls, SMS/MMS, Native Mail, IM/Social
+     * notifications, and shared `CalendarContract.Attendees` meetings!
+     */
+    fun buildContactXRay(
+        queryKeyOrAddress: String,
+        fallbackDisplayName: String,
+        allHubItems: List<HubItem>,
+        upcomingEvents: List<HubCalendarEvent>,
+    ): HubContactXRayResult {
+        val trimmedQuery = queryKeyOrAddress.trim()
+        var resolvedName = fallbackDisplayName.trim()
+        var lookupKey: String? = null
+        var photoUri: String? = null
+        val phones = LinkedHashSet<String>()
+        val emails = LinkedHashSet<String>()
+
+        if (trimmedQuery.contains('@')) {
+            emails.add(extractCleanEmail(trimmedQuery))
+            resolveEmailContact(trimmedQuery)?.let { info ->
+                if (info.displayName.isNotEmpty()) resolvedName = info.displayName
+                if (photoUri == null) photoUri = info.photoUri
+                if (lookupKey == null) lookupKey = info.lookupKey
+            }
+        } else if (HubDeduplicator.normalizePhoneDigits(trimmedQuery).length >= 7) {
+            phones.add(trimmedQuery)
+            resolvePhoneContact(trimmedQuery)?.let { info ->
+                if (info.displayName.isNotEmpty()) resolvedName = info.displayName
+                if (photoUri == null) photoUri = info.photoUri
+                if (lookupKey == null) lookupKey = info.lookupKey
+            }
+        } else if (trimmedQuery.isNotEmpty()) {
+            lookupKey = trimmedQuery
+        }
+
+        // Enrich all phone numbers & email addresses belonging to the matched Contact in ContactsContract
+        if (hasPermission(Manifest.permission.READ_CONTACTS)) {
+            var contactId = -1L
+            try {
+                if (!lookupKey.isNullOrBlank()) {
+                    val uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_LOOKUP_URI, lookupKey)
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(
+                            ContactsContract.Contacts._ID,
+                            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
+                            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
+                            ContactsContract.Contacts.LOOKUP_KEY,
+                        ),
+                        null,
+                        null,
+                        null,
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            contactId = c.getLong(0)
+                            val n = c.getString(1).orEmpty().trim()
+                            if (n.isNotEmpty()) resolvedName = n
+                            if (photoUri == null) photoUri = c.getString(2)?.takeIf { it.isNotBlank() }
+                            lookupKey = c.getString(3)?.takeIf { it.isNotBlank() } ?: lookupKey
+                        }
+                    }
+                } else if (resolvedName.isNotEmpty()) {
+                    context.contentResolver.query(
+                        ContactsContract.Contacts.CONTENT_URI,
+                        arrayOf(
+                            ContactsContract.Contacts._ID,
+                            ContactsContract.Contacts.PHOTO_THUMBNAIL_URI,
+                            ContactsContract.Contacts.LOOKUP_KEY,
+                        ),
+                        "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} = ?",
+                        arrayOf(resolvedName),
+                        null,
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            contactId = c.getLong(0)
+                            if (photoUri == null) photoUri = c.getString(1)?.takeIf { it.isNotBlank() }
+                            lookupKey = c.getString(2)?.takeIf { it.isNotBlank() }
+                        }
+                    }
+                }
+
+                if (contactId > 0L) {
+                    context.contentResolver.query(
+                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                        "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
+                        arrayOf(contactId.toString()),
+                        null,
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            val num = c.getString(0).orEmpty().trim()
+                            if (num.isNotEmpty()) phones.add(num)
+                        }
+                    }
+                    context.contentResolver.query(
+                        ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                        arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS),
+                        "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} = ?",
+                        arrayOf(contactId.toString()),
+                        null,
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            val em = extractCleanEmail(c.getString(0).orEmpty())
+                            if (em.contains('@')) emails.add(em)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Contact X-Ray ContactsContract enrichment skipped", e)
+            }
+        }
+
+        val normalizedPhoneSet = phones.mapNotNull {
+            HubDeduplicator.normalizePhoneDigits(it).takeIf { d -> d.length >= 7 }
+        }.toSet()
+        val normalizedEmailSet = emails.map { it.lowercase(Locale.ROOT) }.toSet()
+        val nameLower = resolvedName.trim().lowercase(Locale.ROOT)
+
+        val matchedAll = allHubItems.filter { item ->
+            val addr = item.contactAddress.orEmpty().trim()
+            val itemDigits = HubDeduplicator.normalizePhoneDigits(addr)
+            val itemEmail = if (addr.contains('@')) extractCleanEmail(addr) else ""
+            val titleLower = item.title.trim().lowercase(Locale.ROOT)
+
+            (itemDigits.length >= 7 && itemDigits in normalizedPhoneSet) ||
+                (itemEmail.isNotEmpty() && itemEmail in normalizedEmailSet) ||
+                (nameLower.isNotEmpty() && titleLower == nameLower)
+        }.sortedByDescending { it.timestampMs }
+
+        val callItems = matchedAll.filter {
+            it.source == HubSource.CALL ||
+                it.category == HubCategory.CALL ||
+                it.category == HubCategory.MISSED_CALL
+        }
+        val smsItems = matchedAll.filter {
+            it.source == HubSource.SMS ||
+                it.source == HubSource.MMS ||
+                (it.source == HubSource.NOTIFICATION && it.category == HubCategory.SMS)
+        }
+        val mailAndSocialItems = matchedAll.filterNot { item ->
+            item in callItems || item in smsItems
+        }
+
+        // Match shared Calendar events via attendeeEmails or CalendarContract.Attendees
+        val sharedEventIds = HashSet<Long>()
+        if (hasPermission(Manifest.permission.READ_CALENDAR) &&
+            (normalizedEmailSet.isNotEmpty() || nameLower.isNotEmpty())
+        ) {
+            try {
+                if (normalizedEmailSet.isNotEmpty()) {
+                    val placeholders = normalizedEmailSet.joinToString(",") { "?" }
+                    context.contentResolver.query(
+                        CalendarContract.Attendees.CONTENT_URI,
+                        arrayOf(CalendarContract.Attendees.EVENT_ID),
+                        "LOWER(${CalendarContract.Attendees.ATTENDEE_EMAIL}) IN ($placeholders)",
+                        normalizedEmailSet.toTypedArray(),
+                        null,
+                    )?.use { c ->
+                        while (c.moveToNext()) sharedEventIds.add(c.getLong(0))
+                    }
+                }
+                if (nameLower.isNotEmpty()) {
+                    context.contentResolver.query(
+                        CalendarContract.Attendees.CONTENT_URI,
+                        arrayOf(CalendarContract.Attendees.EVENT_ID),
+                        "LOWER(${CalendarContract.Attendees.ATTENDEE_NAME}) = ?",
+                        arrayOf(nameLower),
+                        null,
+                    )?.use { c ->
+                        while (c.moveToNext()) sharedEventIds.add(c.getLong(0))
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "Contact X-Ray Attendees lookup skipped", e)
+            }
+        }
+
+        val sharedEvents = ArrayList<HubCalendarEvent>()
+        val seenEvIds = HashSet<Long>()
+        for (ev in upcomingEvents) {
+            val emailMatch = ev.attendeeEmails.any { it.lowercase(Locale.ROOT) in normalizedEmailSet } ||
+                (ev.organizerEmail?.lowercase(Locale.ROOT) in normalizedEmailSet)
+            if ((ev.eventId in sharedEventIds || emailMatch) && seenEvIds.add(ev.eventId)) {
+                sharedEvents.add(ev)
+            }
+        }
+        // Also fetch up to 15 recent/future shared events from CalendarContract.Events if not in 7-day window
+        val missingSharedIds = sharedEventIds.filterNot { it in seenEvIds }.take(15)
+        if (missingSharedIds.isNotEmpty() && hasPermission(Manifest.permission.READ_CALENDAR)) {
+            val defaultCalColor = ContextCompat.getColor(context, R.color.bb10_hub_cat_calendar)
+            try {
+                val placeholders = missingSharedIds.joinToString(",") { "?" }
+                context.contentResolver.query(
+                    CalendarContract.Events.CONTENT_URI,
+                    arrayOf(
+                        CalendarContract.Events._ID,
+                        CalendarContract.Events.TITLE,
+                        CalendarContract.Events.EVENT_LOCATION,
+                        CalendarContract.Events.DTSTART,
+                        CalendarContract.Events.DTEND,
+                        CalendarContract.Events.ALL_DAY,
+                        CalendarContract.Events.DISPLAY_COLOR,
+                    ),
+                    "${CalendarContract.Events._ID} IN ($placeholders) AND ${CalendarContract.Events.DELETED} = 0",
+                    missingSharedIds.map { it.toString() }.toTypedArray(),
+                    "${CalendarContract.Events.DTSTART} DESC",
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val evId = c.getLong(0)
+                        val begin = c.getLong(3)
+                        val end = c.getLong(4).let { if (it >= begin) it else begin }
+                        sharedEvents.add(
+                            HubCalendarEvent(
+                                eventId = evId,
+                                title = c.getString(1).orEmpty().trim()
+                                    .ifEmpty { context.getString(R.string.hub_calendar_untitled) },
+                                location = c.getString(2).orEmpty().trim(),
+                                beginMs = begin,
+                                endMs = end,
+                                allDay = c.getInt(5) != 0,
+                                calendarColor = (c.getInt(6).takeIf { it != 0 } ?: defaultCalColor) or
+                                    0xFF000000.toInt(),
+                            ),
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        sharedEvents.sortByDescending { it.beginMs }
+
+        return HubContactXRayResult(
+            displayName = resolvedName.ifEmpty { trimmedQuery },
+            lookupKey = lookupKey,
+            photoUri = photoUri,
+            phoneNumbers = phones.toList(),
+            emailAddresses = emails.toList(),
+            allItems = matchedAll,
+            callItems = callItems,
+            smsItems = smsItems,
+            mailAndSocialItems = mailAndSocialItems,
+            sharedEvents = sharedEvents,
+        )
+    }
+
+    private fun extractCleanEmail(raw: String): String {
+        val lt = raw.indexOf('<')
+        val gt = raw.indexOf('>', startIndex = (lt + 1).coerceAtLeast(0))
+        val inner = if (lt >= 0 && gt > lt) raw.substring(lt + 1, gt) else raw
+        return inner.trim().lowercase(Locale.ROOT)
     }
 
     private fun localTodayStartAsUtcMillis(nowMs: Long): Long {
@@ -427,54 +1519,32 @@ class HubProviderSync(private val context: Context) {
         }
     }
 
-    private fun queryMmsTextSnippet(mmsId: Long): String {
+    private fun queryMmsTextAndMediaFlag(mmsId: Long): Pair<String, Boolean> {
         val uri = Uri.parse("content://mms/part")
-        return try {
+        var textSnippet = ""
+        var hasMedia = false
+        try {
             context.contentResolver.query(
                 uri,
                 arrayOf("ct", "text"),
-                "mid = ? AND ct = 'text/plain'",
+                "mid = ?",
                 arrayOf(mmsId.toString()),
                 null,
             )?.use { c ->
                 while (c.moveToNext()) {
-                    val text = c.getString(1).orEmpty().trim()
-                    if (text.isNotEmpty()) return text
+                    val ct = c.getString(0).orEmpty().trim().lowercase(Locale.ROOT)
+                    if (ct == "text/plain") {
+                        if (textSnippet.isEmpty()) {
+                            textSnippet = c.getString(1).orEmpty().trim()
+                        }
+                    } else if (ct.isNotEmpty() && ct != "application/smil") {
+                        hasMedia = true
+                    }
                 }
-                ""
-            } ?: ""
+            }
         } catch (_: Exception) {
-            ""
         }
-    }
-
-    private fun resolveContactName(phoneNumber: String): String {
-        if (phoneNumber.isBlank() || !hasPermission(Manifest.permission.READ_CONTACTS)) return ""
-        val key = HubDeduplicator.normalizePhoneDigits(phoneNumber).ifEmpty { phoneNumber }
-        contactNameCache.get(key)?.let { cached ->
-            return if (cached == CACHE_MISS_SENTINEL) "" else cached
-        }
-
-        val resolved = try {
-            val lookupUri = Uri.withAppendedPath(
-                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                Uri.encode(phoneNumber),
-            )
-            context.contentResolver.query(
-                lookupUri,
-                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { c ->
-                if (c.moveToFirst()) c.getString(0).orEmpty().trim() else ""
-            } ?: ""
-        } catch (_: Exception) {
-            ""
-        }
-
-        contactNameCache.put(key, resolved.ifEmpty { CACHE_MISS_SENTINEL })
-        return resolved
+        return textSnippet to hasMedia
     }
 
     private fun resolveAppLabel(packageName: String, fallback: String): String {
@@ -490,6 +1560,28 @@ class HubProviderSync(private val context: Context) {
         return label
     }
 
+    fun formatCallDurationOnly(callType: Int, durationSec: Long): String {
+        if (durationSec <= 0L ||
+            callType == CallLog.Calls.MISSED_TYPE ||
+            callType == CallLog.Calls.REJECTED_TYPE ||
+            callType == CallLog.Calls.BLOCKED_TYPE
+        ) {
+            return ""
+        }
+        return formatRawDuration(durationSec)
+    }
+
+    private fun formatRawDuration(durationSec: Long): String {
+        if (durationSec <= 0L) return ""
+        val min = durationSec / 60
+        val sec = durationSec % 60
+        return if (min > 0) {
+            context.getString(R.string.hub_duration_min_sec, min, sec)
+        } else {
+            context.getString(R.string.hub_duration_sec, sec)
+        }
+    }
+
     private fun formatCallSummary(callType: Int, durationSec: Long): String {
         val typeLabel = when (callType) {
             CallLog.Calls.MISSED_TYPE -> context.getString(R.string.hub_call_missed)
@@ -499,30 +1591,26 @@ class HubProviderSync(private val context: Context) {
             CallLog.Calls.BLOCKED_TYPE -> context.getString(R.string.hub_call_blocked)
             else -> context.getString(R.string.hub_call_generic)
         }
-        if (durationSec <= 0L || callType == CallLog.Calls.MISSED_TYPE || callType == CallLog.Calls.REJECTED_TYPE) {
-            return typeLabel
-        }
-        val min = durationSec / 60
-        val sec = durationSec % 60
-        val dur = if (min > 0) {
-            context.getString(R.string.hub_duration_min_sec, min, sec)
-        } else {
-            context.getString(R.string.hub_duration_sec, sec)
-        }
-        return "$typeLabel • $dur"
+        val dur = formatCallDurationOnly(callType, durationSec)
+        return if (dur.isEmpty()) typeLabel else "$typeLabel • $dur"
     }
 
     fun clearContactCache() {
-        contactNameCache.evictAll()
+        phoneContactCache.evictAll()
+        emailContactCache.evictAll()
     }
 
     companion object {
         private const val TAG = "HubProviderSync"
         private const val MAX_SMS_ROWS = 120
         private const val MAX_MMS_ROWS = 40
+        private const val MAX_THREAD_BUBBLES = 80
         private const val MAX_CALL_ROWS = 100
+        private const val MAX_VOICEMAIL_ROWS = 30
         private const val MAX_CALENDAR_EVENTS = 12
+        const val ENTERPRISE_ID_OFFSET = 1_000_000_000L
         private const val CACHE_MISS_SENTINEL = "\u0000"
+        private val MISS_CONTACT_INFO = ResolvedContactInfo(displayName = CACHE_MISS_SENTINEL)
         private const val FALLBACK_SMS_PACKAGE = "com.android.messaging"
         private const val FALLBACK_DIALER_PACKAGE = "com.android.dialer"
 
@@ -532,5 +1620,24 @@ class HubProviderSync(private val context: Context) {
         private const val MIB_GBK = 113
         private const val MIB_GB2312 = 2025
         private const val MIB_BIG5 = 2026
+
+        private val DIRECT_TEL_URI_REGEX = Regex(
+            "tel:([+0-9][0-9\\-.,;*#]{6,})",
+            RegexOption.IGNORE_CASE,
+        )
+        private val INLINE_PIN_PHONE_REGEX = Regex(
+            "(\\+?[0-9][0-9\\s\\-().]{6,}[0-9])\\s*[,;]{1,3}\\s*([0-9*#]{3,14})",
+        )
+        private val CONFERENCE_HINT_REGEX = Regex(
+            "(dial[\\s-]*in|join\\s+by\\s+phone|conference|passcode|access\\s+code|meeting\\s+id|zoom|teams|webex|电话参会|拨号入会|会议号|参会密码)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DIAL_PHONE_REGEX = Regex(
+            "\\+?[0-9][0-9\\s\\-().]{6,}[0-9]",
+        )
+        private val CONFERENCE_PIN_REGEX = Regex(
+            "(?:pin|passcode|access\\s*code|meeting\\s*id|code|ext\\.?|会议号|密码)\\s*[:#：]?\\s*([0-9\\s\\-]{3,14})#?",
+            RegexOption.IGNORE_CASE,
+        )
     }
 }

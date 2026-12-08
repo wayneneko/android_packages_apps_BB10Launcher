@@ -252,6 +252,77 @@ class LauncherPrefs(context: Context) {
         hubMutedPackages = hubMutedPackages - packageName
     }
 
+    /** BB10 Hub Display & Actions: collapse multi-message conversations into a single row with count pill. */
+    var hubConversationView: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_CONVERSATION_VIEW, true) ?: true
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_CONVERSATION_VIEW, value)?.apply()
+        }
+
+    /** BB10 Hub Display & Actions: body preview line count (0..3, default 1). */
+    var hubPreviewLines: Int
+        get() = (getPrefsOrNull()?.getInt(KEY_HUB_PREVIEW_LINES, 1) ?: 1).coerceIn(0, 3)
+        set(value) {
+            getPrefsOrNull()?.edit()?.putInt(KEY_HUB_PREVIEW_LINES, value.coerceIn(0, 3))?.apply()
+        }
+
+    /** BB10 Hub Display & Actions: show sender name above subject/preview (`true` = Sender First, `false` = Subject First). */
+    var hubSenderFirst: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_SENDER_FIRST, true) ?: true
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_SENDER_FIRST, value)?.apply()
+        }
+
+    /** BB10 Hub Display & Actions: hide outgoing/self-sent items from unified timeline. */
+    var hubHideSent: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_HIDE_SENT, false) ?: false
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_HIDE_SENT, value)?.apply()
+        }
+
+    /** BB10 Hub Display & Actions: hide already-read filed/archived messages from unified timeline. */
+    var hubHideFiled: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_HIDE_FILED, false) ?: false
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_HIDE_FILED, value)?.apply()
+        }
+
+    /** BB10 Hub Display & Actions: return Hub filter/scroll to default All view after screen-off idle. */
+    var hubReturnDefaultOnIdle: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_RETURN_DEFAULT_ON_IDLE, false) ?: false
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_RETURN_DEFAULT_ON_IDLE, value)?.apply()
+        }
+
+    /** BB10 Hub Pinch-to-Filter target mode: `"UNREAD"`, `"FLAGGED"`, `"PRIORITY"`, or `"SENT"`. */
+    var hubPinchFilterMode: String
+        get() {
+            val raw = getPrefsOrNull()?.getString(KEY_HUB_PINCH_FILTER_MODE, PINCH_MODE_UNREAD)
+                ?.trim()?.uppercase()
+            return if (raw in VALID_PINCH_MODES) raw!! else PINCH_MODE_UNREAD
+        }
+        set(value) {
+            val normalized = value.trim().uppercase().let {
+                if (it in VALID_PINCH_MODES) it else PINCH_MODE_UNREAD
+            }
+            getPrefsOrNull()?.edit()?.putString(KEY_HUB_PINCH_FILTER_MODE, normalized)?.apply()
+        }
+
+    /** BB10 Hub Level 1 Priority Alerts: allow DND-bypassing alerts for Priority Hub senders. */
+    var hubLevel1AlertsEnabled: Boolean
+        get() = getPrefsOrNull()?.getBoolean(KEY_HUB_LEVEL1_ALERTS_ENABLED, true) ?: true
+        set(value) {
+            getPrefsOrNull()?.edit()?.putBoolean(KEY_HUB_LEVEL1_ALERTS_ENABLED, value)?.apply()
+        }
+
+    /** Zinwa P26 physical 7-color GPIO notification LED color ARGB (default classic BlackBerry Red `#FFFF0000`). */
+    var hubLedColorHex: Int
+        get() = getPrefsOrNull()?.getInt(KEY_HUB_LED_COLOR_HEX, DEFAULT_HUB_LED_COLOR_HEX)
+            ?: DEFAULT_HUB_LED_COLOR_HEX
+        set(value) {
+            getPrefsOrNull()?.edit()?.putInt(KEY_HUB_LED_COLOR_HEX, value or 0xFF000000.toInt())?.apply()
+        }
+
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         val sp = getPrefsOrNull()
         synchronized(prefsLock) {
@@ -285,6 +356,28 @@ class LauncherPrefs(context: Context) {
         const val KEY_HUB_INCLUDE_CALLS = "hub_include_calls"
         const val KEY_HUB_INCLUDE_CALENDAR = "hub_include_calendar"
         const val KEY_HUB_MUTED_PACKAGES = "hub_muted_packages"
+        const val KEY_HUB_CONVERSATION_VIEW = "hub_conversation_view"
+        const val KEY_HUB_PREVIEW_LINES = "hub_preview_lines"
+        const val KEY_HUB_SENDER_FIRST = "hub_sender_first"
+        const val KEY_HUB_HIDE_SENT = "hub_hide_sent"
+        const val KEY_HUB_HIDE_FILED = "hub_hide_filed"
+        const val KEY_HUB_RETURN_DEFAULT_ON_IDLE = "hub_return_default_on_idle"
+        const val KEY_HUB_PINCH_FILTER_MODE = "hub_pinch_filter_mode"
+        const val KEY_HUB_LEVEL1_ALERTS_ENABLED = "hub_level1_alerts_enabled"
+        const val KEY_HUB_LED_COLOR_HEX = "hub_led_color_hex"
+
+        const val PINCH_MODE_UNREAD = "UNREAD"
+        const val PINCH_MODE_FLAGGED = "FLAGGED"
+        const val PINCH_MODE_PRIORITY = "PRIORITY"
+        const val PINCH_MODE_SENT = "SENT"
+        const val DEFAULT_HUB_LED_COLOR_HEX: Int = 0xFFFF0000.toInt()
+
+        val VALID_PINCH_MODES = setOf(
+            PINCH_MODE_UNREAD,
+            PINCH_MODE_FLAGGED,
+            PINCH_MODE_PRIORITY,
+            PINCH_MODE_SENT,
+        )
 
         fun makeTaskLockKey(packageName: String, userId: Int): String = "$packageName#$userId"
     }
