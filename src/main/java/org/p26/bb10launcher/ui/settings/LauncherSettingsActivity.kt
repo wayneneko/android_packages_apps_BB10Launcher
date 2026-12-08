@@ -11,6 +11,7 @@ import android.content.res.ColorStateList
 import android.database.ContentObserver
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -36,7 +37,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.CompoundButtonCompat
 import org.p26.bb10launcher.BB10LauncherApplication
+import org.p26.bb10launcher.LauncherActivity
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.hub.HubLedAndAlertController
+import org.p26.bb10launcher.hub.mail.MailHubController
 import org.p26.bb10launcher.model.GridSpec
 import org.p26.bb10launcher.model.LauncherPrefs
 import org.p26.bb10launcher.util.IconPackManager
@@ -208,6 +212,25 @@ class LauncherSettingsActivity : AppCompatActivity() {
         ) {
             SystemActions.openNotificationListenerSettings(this)
         }
+        val mailAccountsCount = MailHubController.getInstance(this).getAccounts().size
+        val mailAccountsSummary = if (mailAccountsCount <= 0) {
+            getString(R.string.settings_hub_email_accounts_none)
+        } else {
+            getString(R.string.settings_hub_email_accounts_count, mailAccountsCount)
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_email_accounts),
+            summary = mailAccountsSummary,
+        ) {
+            startActivity(
+                Intent(this, LauncherActivity::class.java).apply {
+                    putExtra(LauncherActivity.EXTRA_TARGET_PAGE, LauncherActivity.TARGET_HUB)
+                    putExtra(EXTRA_OPEN_MAIL_ACCOUNTS, true)
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                },
+            )
+            finish()
+        }
         addSwitchItem(
             title = getString(R.string.settings_hub_include_sms),
             summary = getString(R.string.settings_hub_include_sms_summary),
@@ -263,6 +286,81 @@ class LauncherSettingsActivity : AppCompatActivity() {
                 }
                 .setNegativeButton(R.string.action_cancel, null)
                 .show()
+        }
+
+        // Section 2b: BB10 Hub Display & Actions, Pinch Filter & P26 Physical LED / Level 1 Alerts
+        addSectionHeader(getString(R.string.settings_hub_section_display_actions))
+        addSwitchItem(
+            title = getString(R.string.settings_hub_conversation_view),
+            summary = getString(R.string.settings_hub_conversation_view_summary),
+            checked = prefs.hubConversationView,
+        ) { isChecked ->
+            prefs.hubConversationView = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        val previewLinesSummary = if (prefs.hubPreviewLines <= 0) {
+            getString(R.string.settings_hub_preview_lines_zero)
+        } else {
+            getString(R.string.settings_hub_preview_lines_value, prefs.hubPreviewLines)
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_preview_lines),
+            summary = previewLinesSummary,
+        ) {
+            showHubPreviewLinesDialog()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_sender_first),
+            summary = getString(R.string.settings_hub_sender_first_summary),
+            checked = prefs.hubSenderFirst,
+        ) { isChecked ->
+            prefs.hubSenderFirst = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_hide_sent),
+            summary = getString(R.string.settings_hub_hide_sent_summary),
+            checked = prefs.hubHideSent,
+        ) { isChecked ->
+            prefs.hubHideSent = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_hide_filed),
+            summary = getString(R.string.settings_hub_hide_filed_summary),
+            checked = prefs.hubHideFiled,
+        ) { isChecked ->
+            prefs.hubHideFiled = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_return_default_idle),
+            summary = getString(R.string.settings_hub_return_default_idle_summary),
+            checked = prefs.hubReturnDefaultOnIdle,
+        ) { isChecked ->
+            prefs.hubReturnDefaultOnIdle = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        addClickableItem(
+            title = getString(R.string.settings_hub_pinch_mode),
+            summary = pinchFilterModeLabel(prefs.hubPinchFilterMode),
+        ) {
+            showHubPinchModeDialog()
+        }
+        addSwitchItem(
+            title = getString(R.string.settings_hub_level1_alerts),
+            summary = getString(R.string.settings_hub_level1_alerts_summary),
+            checked = prefs.hubLevel1AlertsEnabled,
+        ) { isChecked ->
+            prefs.hubLevel1AlertsEnabled = isChecked
+            app.hubRepository.onPrefsChanged()
+        }
+        val snappedLed = HubLedAndAlertController.snapToP26PureColor(prefs.hubLedColorHex)
+        addClickableItem(
+            title = getString(R.string.settings_hub_led_color),
+            summary = ledColorLabel(snappedLed),
+        ) {
+            showHubLedColorDialog()
         }
 
         // Section 3: App Grid
@@ -519,6 +617,137 @@ class LauncherSettingsActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showHubPreviewLinesDialog() {
+        val options = intArrayOf(0, 1, 2, 3)
+        val labels = options.map { count ->
+            if (count == 0) {
+                getString(R.string.settings_hub_preview_lines_zero)
+            } else {
+                getString(R.string.settings_hub_preview_lines_value, count)
+            }
+        }.toTypedArray()
+        val currentIdx = options.indexOf(app.prefs.hubPreviewLines).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_hub_preview_lines)
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                app.prefs.hubPreviewLines = options[which]
+                app.hubRepository.onPrefsChanged()
+                dialog.dismiss()
+                rebuildSettingsList()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun pinchFilterModeLabel(mode: String): String = when (mode) {
+        LauncherPrefs.PINCH_MODE_FLAGGED -> getString(R.string.settings_hub_pinch_flagged)
+        LauncherPrefs.PINCH_MODE_PRIORITY -> getString(R.string.settings_hub_pinch_priority)
+        LauncherPrefs.PINCH_MODE_SENT -> getString(R.string.settings_hub_pinch_sent)
+        else -> getString(R.string.settings_hub_pinch_unread)
+    }
+
+    private fun showHubPinchModeDialog() {
+        val modes = arrayOf(
+            LauncherPrefs.PINCH_MODE_UNREAD,
+            LauncherPrefs.PINCH_MODE_FLAGGED,
+            LauncherPrefs.PINCH_MODE_PRIORITY,
+            LauncherPrefs.PINCH_MODE_SENT,
+        )
+        val labels = modes.map { pinchFilterModeLabel(it) }.toTypedArray()
+        val currentIdx = modes.indexOf(app.prefs.hubPinchFilterMode).coerceAtLeast(0)
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_hub_pinch_mode)
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                app.prefs.hubPinchFilterMode = modes[which]
+                app.hubRepository.onPrefsChanged()
+                dialog.dismiss()
+                rebuildSettingsList()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun ledColorLabel(color: Int): String = when (color) {
+        HubLedAndAlertController.LED_BLUE -> getString(R.string.settings_led_blue)
+        HubLedAndAlertController.LED_GREEN -> getString(R.string.settings_led_green)
+        HubLedAndAlertController.LED_CYAN -> getString(R.string.settings_led_cyan)
+        HubLedAndAlertController.LED_MAGENTA -> getString(R.string.settings_led_magenta)
+        HubLedAndAlertController.LED_YELLOW -> getString(R.string.settings_led_yellow)
+        HubLedAndAlertController.LED_WHITE -> getString(R.string.settings_led_white)
+        else -> getString(R.string.settings_led_red)
+    }
+
+    private fun showHubLedColorDialog() {
+        val colors = HubLedAndAlertController.P26_PURE_LED_COLORS
+        val currentSnapped = HubLedAndAlertController.snapToP26PureColor(app.prefs.hubLedColorHex)
+        val d = resources.displayMetrics.density
+        val padH = (18f * d).roundToInt()
+        val padV = (11f * d).roundToInt()
+        val dotSize = (20f * d).roundToInt()
+        val textPrimary = ContextCompat.getColor(this, R.color.bb10_settings_text_primary)
+        val borderColor = ContextCompat.getColor(this, R.color.bb10_settings_divider)
+        val accentColor = ContextCompat.getColor(this, R.color.bb10_accent)
+        val textSecondary = ContextCompat.getColor(this, R.color.bb10_settings_text_secondary)
+        val radioTint = ColorStateList(
+            arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(-android.R.attr.state_checked),
+            ),
+            intArrayOf(accentColor, textSecondary),
+        )
+
+        val entries = colors.map { c -> c to ledColorLabel(c) }
+        val adapter = object : ArrayAdapter<Pair<Int, String>>(this, 0, entries) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = getItem(position)!!
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(padH, padV, padH, padV)
+                }
+                val dot = View(context).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(item.first)
+                        setStroke(maxOf(1, d.toInt()), borderColor)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply {
+                        marginEnd = (14f * d).roundToInt()
+                    }
+                }
+                val tv = TextView(context).apply {
+                    text = item.second
+                    setTextColor(textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val radio = RadioButton(context).apply {
+                    isClickable = false
+                    isFocusable = false
+                    isChecked = item.first == currentSnapped
+                    CompoundButtonCompat.setButtonTintList(this, radioTint)
+                }
+                row.addView(dot)
+                row.addView(tv)
+                row.addView(radio)
+                return row
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_hub_led_color)
+            .setAdapter(adapter) { dialog, which ->
+                app.prefs.hubLedColorHex = entries[which].first
+                app.hubRepository.onPrefsChanged()
+                dialog.dismiss()
+                rebuildSettingsList()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
     private fun showMutedHubAppsDialog() {
         val muted = app.prefs.hubMutedPackages
         if (muted.isEmpty()) {
@@ -738,5 +967,6 @@ class LauncherSettingsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_OPEN_ICON_PACK_PICKER = "org.p26.bb10launcher.extra.OPEN_ICON_PACK_PICKER"
+        const val EXTRA_OPEN_MAIL_ACCOUNTS = "org.p26.bb10launcher.extra.OPEN_MAIL_ACCOUNTS"
     }
 }

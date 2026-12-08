@@ -35,12 +35,17 @@ import androidx.core.content.ContextCompat
 import org.p26.bb10launcher.R
 import org.p26.bb10launcher.hub.HubFilter
 import org.p26.bb10launcher.hub.HubUiState
+import org.p26.bb10launcher.hub.mail.MailHubController
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.BELL
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.BLUETOOTH
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.CALL_BIDIR
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.EMAIL_ENVELOPE
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.FLAG
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.HUB_STACK
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.PAPERCLIP
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.PRIORITY_ARROW
+import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.SETTINGS_GEAR
 import org.p26.bb10launcher.ui.hub.HubCategoryIcons.Glyph.SMS_BUBBLE
 import org.p26.bb10launcher.util.IconLoader
 import kotlin.math.abs
@@ -67,6 +72,8 @@ class HubFilterDrawerView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
     var onFilterSelected: ((HubFilter) -> Unit)? = null
+    var onOpenAttachmentsClicked: (() -> Unit)? = null
+    var onOpenMailAccountsClicked: (() -> Unit)? = null
     var onOpenSettingsClicked: (() -> Unit)? = null
     var onDrawerProgressChanged: ((openFraction: Float, pushOffsetPx: Float) -> Unit)? = null
     var onDrawerOpenedSeen: (() -> Unit)? = null
@@ -315,6 +322,13 @@ class HubFilterDrawerView @JvmOverloads constructor(
         }
     }
 
+    fun refreshDynamicEntries() {
+        needsRender = true
+        if ((isOpen || visibility == VISIBLE) && !isSelfDragging) {
+            renderNow()
+        }
+    }
+
     fun setInteractiveDragFraction(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
         progressAnimator?.cancel()
@@ -500,6 +514,44 @@ class HubFilterDrawerView @JvmOverloads constructor(
             },
         )
 
+        // 2b. Flagged (已标旗)
+        val flagSelected = state.activeFilter == HubFilter.Flagged
+        addRowWithDivider(
+            buildFilterRow(
+                label = context.getString(R.string.hub_filter_flagged),
+                subtitle = null,
+                glyph = FLAG,
+                glyphTint = if (!flagSelected && state.flaggedCount > 0) {
+                    ContextCompat.getColor(context, R.color.bb10_splat_red)
+                } else {
+                    Color.WHITE
+                },
+                iconBitmap = null,
+                unreadCount = state.flaggedCount,
+                hasUnseen = false,
+                selected = flagSelected,
+            ) {
+                selectAndClose(HubFilter.Flagged)
+            },
+        )
+
+        // 2c. Global Attachment View (全局附件视图)
+        addRowWithDivider(
+            buildFilterRow(
+                label = context.getString(R.string.hub_drawer_attachments),
+                subtitle = null,
+                glyph = PAPERCLIP,
+                iconBitmap = null,
+                unreadCount = 0,
+                hasUnseen = false,
+                selected = state.activeFilter == HubFilter.Attachments,
+            ) {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                close()
+                onOpenAttachmentsClicked?.invoke()
+            },
+        )
+
         // 3. Notifications (通知)
         addRowWithDivider(
             buildFilterRow(
@@ -562,10 +614,51 @@ class HubFilterDrawerView @JvmOverloads constructor(
             )
         }
 
-        // 7. Dynamic per-app account rows
-        if (state.appSummaries.isNotEmpty()) {
+        // 7. Native Phase 2 Email Accounts (IMAP / POP3 / JMAP)
+        val mailController = MailHubController.getInstance(context)
+        val mailAccounts = mailController.getAccounts()
+        if (mailAccounts.isNotEmpty()) {
+            val mailItems = mailController.mailItems.value
+            val selectedMailAcc = state.activeFilter as? HubFilter.MailAccount
+            for (acc in mailAccounts) {
+                val accPrefix = "mail:${acc.id}:"
+                val accUnread = mailItems.count { !it.isRead && it.id.startsWith(accPrefix) }
+                val accUnseen = mailItems.any { it.isUnseen && !it.isRead && it.id.startsWith(accPrefix) }
+                val isSelected = selectedMailAcc?.accountId == acc.id
+                val accLabel = acc.displayName.ifBlank { acc.email }
+                val accSub = acc.email.takeIf { !it.equals(accLabel, ignoreCase = true) }
+                addRowWithDivider(
+                    buildFilterRow(
+                        label = accLabel,
+                        subtitle = accSub,
+                        glyph = EMAIL_ENVELOPE,
+                        glyphTint = if (isSelected) Color.WHITE else acc.colorArgb,
+                        iconBitmap = null,
+                        unreadCount = accUnread,
+                        hasUnseen = accUnseen,
+                        selected = isSelected,
+                    ) {
+                        selectAndClose(
+                            HubFilter.MailAccount(
+                                accountId = acc.id,
+                                displayName = accLabel,
+                                colorArgb = acc.colorArgb,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+
+        // 8. Dynamic per-app account rows
+        val filteredSummaries = if (mailAccounts.isNotEmpty()) {
+            state.appSummaries.filterNot { it.packageName == context.packageName }
+        } else {
+            state.appSummaries
+        }
+        if (filteredSummaries.isNotEmpty()) {
             val selectedByPkg = state.activeFilter as? HubFilter.ByPackage
-            for (summary in state.appSummaries) {
+            for (summary in filteredSummaries) {
                 val bmp = iconLoader.getPackageIcon(summary.packageName, summary.userId)
                 val isSelected = selectedByPkg != null &&
                     selectedByPkg.packageName == summary.packageName &&
@@ -587,6 +680,39 @@ class HubFilterDrawerView @JvmOverloads constructor(
                 )
             }
         }
+
+        // 9. Email Accounts Management & Hub Settings
+        addRowWithDivider(
+            buildFilterRow(
+                label = context.getString(R.string.hub_drawer_email_accounts),
+                subtitle = null,
+                glyph = EMAIL_ENVELOPE,
+                glyphTint = accentColor,
+                iconBitmap = null,
+                unreadCount = 0,
+                hasUnseen = false,
+                selected = false,
+            ) {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                close()
+                onOpenMailAccountsClicked?.invoke()
+            },
+        )
+        addRowWithDivider(
+            buildFilterRow(
+                label = context.getString(R.string.hub_drawer_settings),
+                subtitle = null,
+                glyph = SETTINGS_GEAR,
+                iconBitmap = null,
+                unreadCount = 0,
+                hasUnseen = false,
+                selected = false,
+            ) {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                close()
+                onOpenSettingsClicked?.invoke()
+            },
+        )
 
         if (savedScrollY > 0) {
             scrollView.post { scrollView.scrollTo(0, savedScrollY) }
@@ -620,6 +746,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
         label: String,
         subtitle: String?,
         glyph: Glyph?,
+        glyphTint: Int = Color.WHITE,
         iconBitmap: Bitmap?,
         unreadCount: Int,
         hasUnseen: Boolean,
@@ -653,7 +780,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
         val iconView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             when {
-                glyph != null -> setImageDrawable(HubCategoryIcons.createDrawable(glyph, Color.WHITE))
+                glyph != null -> setImageDrawable(HubCategoryIcons.createDrawable(glyph, glyphTint))
                 iconBitmap != null -> setImageBitmap(iconBitmap)
             }
         }

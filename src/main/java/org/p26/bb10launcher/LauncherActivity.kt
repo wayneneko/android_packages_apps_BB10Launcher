@@ -38,6 +38,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -63,6 +64,7 @@ import androidx.viewpager2.widget.ViewPager2
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.hub.HubCalendarEvent
 import org.p26.bb10launcher.hub.HubCategory
+import org.p26.bb10launcher.hub.HubContactXRayResult
 import org.p26.bb10launcher.hub.HubDeduplicator
 import org.p26.bb10launcher.hub.HubFilter
 import org.p26.bb10launcher.hub.HubItem
@@ -70,6 +72,9 @@ import org.p26.bb10launcher.hub.HubOpenOutcome
 import org.p26.bb10launcher.hub.HubPeekContentView
 import org.p26.bb10launcher.hub.HubPeekService
 import org.p26.bb10launcher.hub.HubUiState
+import org.p26.bb10launcher.hub.HubWorkProfileGuard
+import org.p26.bb10launcher.hub.SmsThreadBubble
+import org.p26.bb10launcher.hub.mail.MailHubController
 import org.p26.bb10launcher.model.ActiveFrameTask
 import org.p26.bb10launcher.model.AppEntry
 import org.p26.bb10launcher.model.GridPage
@@ -171,6 +176,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
     private var hubScrubDismissing: Boolean = false
     private var lastScrubTargetPage: Int = BB10PageIndicatorView.PAGE_ACTIVE_FRAMES
     private var pendingFullHubNotify: Boolean = false
+    private var isHubDetailFlagSecure: Boolean = false
     private var latestHubReveal: Float = 0f
     private var latestPagerScrollPages: Float = BB10PageIndicatorView.PAGE_ACTIVE_FRAMES.toFloat()
     private var scrubPagerAnimator: ValueAnimator? = null
@@ -193,6 +199,15 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
     private val userUnlockAndProfileReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action
+            if (action == Intent.ACTION_SCREEN_OFF) {
+                if (app.prefs.hubReturnDefaultOnIdle) {
+                    app.hubRepository.onHubIdleTimeoutIfConfigured()
+                    if (::pagerAdapter.isInitialized) {
+                        pagerAdapter.hubView?.onIdleResetIfNeeded()
+                    }
+                }
+                return
+            }
             if (action == Intent.ACTION_DATE_CHANGED ||
                 action == Intent.ACTION_TIME_CHANGED ||
                 action == Intent.ACTION_TIMEZONE_CHANGED
@@ -217,6 +232,22 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         app.searchRepository.refreshContactsIfPermitted()
         if (::universalSearchOverlay.isInitialized && universalSearchOverlay.isShowing) {
             universalSearchOverlay.refreshResults()
+        }
+    }
+
+    private val richComposeAttachmentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            if (::pagerAdapter.isInitialized) {
+                pagerAdapter.hubView?.onAttachmentUriPicked(uri)
+            }
         }
     }
 
@@ -282,6 +313,12 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         registerUnlockAndProfileReceiver()
         BB10QuickstepHostRegistry.registerHost(this)
 
+        // Attach Phase 2 Native Open-Protocol Email Engine into HubRepository
+        val mailController = MailHubController.getInstance(this)
+        app.hubRepository.attachExternalMailBridge(mailController)
+        mailController.startBackgroundSyncAndIdle()
+
+        val openMailAccounts = consumeOpenMailAccountsFlag(intent)
         val isInitialTransientPeek = consumeTransientInAppPeekFlag(intent)
         if (isInitialTransientPeek && BB10QuickstepService.isInAppPeekStageRunning()) {
             initialLandingDone = true
@@ -290,6 +327,12 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         } else {
             applyTargetPageFromIntent(intent, smooth = false)
             ensureBottomBarInvariant(snapExitAnim = true)
+            if (openMailAccounts) {
+                jumpToPageImmediate(BB10PageIndicatorView.PAGE_HUB)
+                flowPager.post {
+                    pagerAdapter.hubView?.openMailAccountSetup()
+                }
+            }
         }
     }
 
@@ -305,6 +348,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             addAction(Intent.ACTION_DATE_CHANGED)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         try {
             ContextCompat.registerReceiver(
@@ -383,6 +427,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         if (app.prefs.isBB10UiEnabled()) {
             app.recentTasksRepository.refreshNow()
             app.hubRepository.onLauncherResumed()
+            MailHubController.getInstance(this).onAppResumed()
         }
         app.searchRepository.refreshContactsIfPermitted()
         if (!inAppPeekStageActive &&
@@ -578,14 +623,29 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             exitInAppPeekStageVisuals()
         }
 
+        val openMailAccounts = consumeOpenMailAccountsFlag(intent)
         val canSmooth = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             hasWindowFocus() &&
             !intent.getBooleanExtra(EXTRA_SKIP_GESTURE_CONTRACT, false)
         intent.removeExtra(EXTRA_SKIP_GESTURE_CONTRACT)
-        if (!applyTargetPageFromIntent(intent, smooth = canSmooth)) {
+        if (openMailAccounts) {
+            jumpToPageImmediate(BB10PageIndicatorView.PAGE_HUB)
+            flowPager.post {
+                pagerAdapter.hubView?.openMailAccountSetup()
+            }
+        } else if (!applyTargetPageFromIntent(intent, smooth = canSmooth)) {
             navigateHomeDefault(smooth = canSmooth)
         }
         ensureBottomBarInvariant(snapExitAnim = true)
+    }
+
+    private fun consumeOpenMailAccountsFlag(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val open = intent.getBooleanExtra(LauncherSettingsActivity.EXTRA_OPEN_MAIL_ACCOUNTS, false)
+        if (open) {
+            intent.removeExtra(LauncherSettingsActivity.EXTRA_OPEN_MAIL_ACCOUNTS)
+        }
+        return open
     }
 
     private fun consumeTransientInAppPeekFlag(intent: Intent?): Boolean {
@@ -1475,12 +1535,24 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     app.hubRepository.markItemsRead(items, read = read)
                 }
 
+                override fun onToggleFlag(item: HubItem) {
+                    app.hubRepository.toggleFlag(item)
+                }
+
+                override fun onSetItemsFlagged(items: List<HubItem>, flagged: Boolean) {
+                    app.hubRepository.setItemsFlagged(items, flagged)
+                }
+
                 override fun onDeleteItem(item: HubItem) {
                     app.hubRepository.deleteItem(item)
                 }
 
                 override fun onDeleteItems(items: List<HubItem>) {
                     app.hubRepository.deleteItems(items)
+                }
+
+                override fun onDeletePrior(cutoffTimestampMs: Long) {
+                    app.hubRepository.deletePrior(cutoffTimestampMs)
                 }
 
                 override fun onUndoDelete() {
@@ -1507,6 +1579,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
 
                 override fun onDrawerOpenedSeen() {
                     app.hubRepository.markAllSeen()
+                    MailHubController.getInstance(this@LauncherActivity).clearAllUnseen()
                 }
 
                 override fun onSearchQueryChanged(query: String) {
@@ -1514,20 +1587,38 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 }
 
                 override fun onComposeClicked() {
-                    if (latestHubState.activeFilter == HubFilter.Sms) {
-                        if (!app.hubRepository.openSmsCompose(this@LauncherActivity)) {
-                            Toast.makeText(
-                                this@LauncherActivity,
-                                R.string.toast_cannot_launch,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
+                    val hub = pagerAdapter.hubView
+                    if (hub != null) {
+                        hub.openRichComposeNew(
+                            preferSms = latestHubState.activeFilter == HubFilter.Sms,
+                        )
                     } else {
                         showHubComposeDialog()
                     }
                 }
 
                 override fun onSendInlineReply(item: HubItem, replyText: String): Boolean {
+                    if (item.isNativeMail) {
+                        lifecycleScope.launch {
+                            val res = MailHubController.getInstance(this@LauncherActivity)
+                                .sendQuickReply(item.id, replyText)
+                            if (res.isSuccess) {
+                                app.hubRepository.markRead(item, read = true)
+                                Toast.makeText(
+                                    this@LauncherActivity,
+                                    R.string.hub_reply_sent,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    this@LauncherActivity,
+                                    R.string.hub_reply_failed,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                        return true
+                    }
                     val ok = app.hubRepository.sendInlineReply(item, replyText)
                     Toast.makeText(
                         this@LauncherActivity,
@@ -1535,6 +1626,53 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                         Toast.LENGTH_SHORT,
                     ).show()
                     return ok
+                }
+
+                override fun onSendSmsDirect(address: String, body: String): Boolean {
+                    return app.hubRepository.sendSmsDirect(address, body)
+                }
+
+                override suspend fun loadSmsThreadHistory(item: HubItem): List<SmsThreadBubble> {
+                    return app.hubRepository.loadSmsThreadHistory(item.threadId, item.contactAddress)
+                }
+
+                override suspend fun queryContactXRay(
+                    queryKeyOrAddress: String,
+                    displayName: String,
+                ): HubContactXRayResult {
+                    return app.hubRepository.queryContactXRay(queryKeyOrAddress, displayName)
+                }
+
+                override fun canLaunchPackageExternally(item: HubItem): Boolean {
+                    return app.hubRepository.canLaunchPackageExternally(item)
+                }
+
+                override fun onArchiveOrFileFallback(item: HubItem): Boolean {
+                    val quickActions = app.hubRepository.getQuickActions(item)
+                    val archiveAction = quickActions.firstOrNull { act ->
+                        val lbl = act.label.lowercase()
+                        lbl.contains("archive") || lbl.contains("归档") || lbl.contains("存档")
+                    }
+                    if (archiveAction != null &&
+                        app.hubRepository.triggerQuickAction(this@LauncherActivity, item, archiveAction)
+                    ) {
+                        return true
+                    }
+                    app.hubRepository.setItemsFiled(listOf(item), filed = true)
+                    app.hubRepository.markRead(item, read = true)
+                    return true
+                }
+
+                override fun getSenderPriorityRule(item: HubItem): Boolean? {
+                    return app.hubRepository.getSenderPriorityRule(item)
+                }
+
+                override fun onSetSenderPriorityRule(item: HubItem, isPriority: Boolean?) {
+                    if (isPriority == null) {
+                        app.hubRepository.clearSenderPriorityRule(item)
+                    } else {
+                        app.hubRepository.setSenderPriorityRule(item, isPriority)
+                    }
                 }
 
                 override fun onCallNumber(number: String?) {
@@ -1562,18 +1700,42 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     ).show()
                 }
 
-                override fun onCopyText(label: String, text: String) {
-                    val clipboard = getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+                override fun onCopyTextForUser(userId: Int, label: String, text: String) {
+                    val copied = HubWorkProfileGuard.copyTextRespectingProfile(
+                        this@LauncherActivity,
+                        userId,
+                        label,
+                        text,
+                    )
                     Toast.makeText(
                         this@LauncherActivity,
-                        R.string.hub_toast_copied,
+                        if (copied) R.string.hub_toast_copied else R.string.hub_work_copy_blocked_toast,
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
 
+                override fun onDetailSecurityStateChanged(disallowScreenshot: Boolean) {
+                    updateHubDetailFlagSecure(disallowScreenshot)
+                }
+
                 override fun onCalendarEventClicked(event: HubCalendarEvent) {
                     app.hubRepository.openCalendarEvent(this@LauncherActivity, event)
+                }
+
+                override fun onCalendarRsvp(eventId: Long, status: Int): Boolean {
+                    return app.hubRepository.respondToCalendarEvent(eventId, status)
+                }
+
+                override fun onCalendarLateEmail(event: HubCalendarEvent) {
+                    runCatching {
+                        startActivity(app.hubRepository.buildLateToMeetingEmailIntent(event))
+                    }.onFailure {
+                        Toast.makeText(
+                            this@LauncherActivity,
+                            R.string.toast_cannot_launch,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
 
                 override fun onEnableNotificationAccess() {
@@ -1596,6 +1758,20 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         },
                     )
+                }
+
+                override fun onRequestPickAttachment() {
+                    runCatching {
+                        richComposeAttachmentLauncher.launch(arrayOf("*/*"))
+                    }
+                }
+
+                override fun getHostActivity(): AppCompatActivity {
+                    return this@LauncherActivity
+                }
+
+                override suspend fun onResetAndReloadHub() {
+                    app.hubRepository.resetAndReloadHub()
                 }
 
                 override fun onBackTargetStateChanged() {
@@ -1709,6 +1885,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     app.hubRepository.onLauncherResumed()
                     pagerAdapter.hubView?.onHubPageVisible()
                 } else {
+                    updateHubDetailFlagSecure(false)
                     pagerAdapter.hubView?.onHubPageHidden()
                 }
                 if (isEditMode && !dragController.isDragging && position < BB10PageIndicatorView.PAGE_FIRST_GRID) {
@@ -1738,9 +1915,25 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         })
     }
 
+    private fun updateHubDetailFlagSecure(disallowScreenshot: Boolean) {
+        isHubDetailFlagSecure = disallowScreenshot
+        val hasFlag = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (disallowScreenshot && !hasFlag) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else if (!disallowScreenshot && hasFlag) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     private fun applyHubRevealChrome(hubReveal: Float) {
         val clampedReveal = hubReveal.coerceIn(0f, 1f)
         latestHubReveal = clampedReveal
+        if (::flowPager.isInitialized &&
+            flowPager.currentItem != BB10PageIndicatorView.PAGE_HUB &&
+            clampedReveal <= 0.01f
+        ) {
+            updateHubDetailFlagSecure(false)
+        }
         if (inAppPeekStageActive) {
             return
         }
@@ -2411,6 +2604,16 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     app.hubRepository.uiState.collect { hubState ->
                         latestHubState = hubState
                         pagerAdapter.updateHubState(hubState)
+                        if (latestUnread != hubState.unseenAppKeys) {
+                            latestUnread = hubState.unseenAppKeys
+                            pagerAdapter.updateUnreadPackagesInPlace(hubState.unseenAppKeys)
+                            folderOverlay.currentFolderId()?.let { openId ->
+                                folderOverlay.refreshIfOpen(
+                                    app.appRepository.getFolderById(openId),
+                                    hubState.unseenAppKeys,
+                                )
+                            }
+                        }
                         val peekCounts = hubState.peekCounts
                         homePeekOverlay.setUnreadCounts(
                             general = peekCounts.generalCount,
@@ -2661,10 +2864,20 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 }
             } else if (event.action == KeyEvent.ACTION_DOWN && currentFocus !is EditText) {
                 when (event.keyCode) {
+                    KeyEvent.KEYCODE_SPACE,
                     KeyEvent.KEYCODE_T,
                     KeyEvent.KEYCODE_B,
                     KeyEvent.KEYCODE_U,
                     KeyEvent.KEYCODE_R,
+                    KeyEvent.KEYCODE_M,
+                    KeyEvent.KEYCODE_L,
+                    KeyEvent.KEYCODE_F,
+                    KeyEvent.KEYCODE_W,
+                    KeyEvent.KEYCODE_I,
+                    KeyEvent.KEYCODE_A,
+                    KeyEvent.KEYCODE_N,
+                    KeyEvent.KEYCODE_P,
+                    KeyEvent.KEYCODE_D,
                     KeyEvent.KEYCODE_C,
                     KeyEvent.KEYCODE_S,
                     KeyEvent.KEYCODE_DEL,
