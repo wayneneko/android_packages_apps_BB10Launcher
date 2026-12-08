@@ -1,0 +1,1522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zinwa P26 (LineageOS 24.0 / Android 17) 复刻 BlackBerry 10 Hub 全量技术可行性评估报告</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f6f8fa;
+      --content: #ffffff;
+      --card: #ffffff;
+      --sidebar: #f1f5f9;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --code-foreground: #0369a1;
+      --primary: #0077b6;
+      --primary-foreground: #ffffff;
+      --secondary: #e2e8f0;
+      --secondary-foreground: #0f172a;
+      --accent: #e0f2fe;
+      --link: #0284c7;
+      --success: #15803d;
+      --warning: #b45309;
+      --error: #b91c1c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0b0f17;
+        --content: #111827;
+        --card: #131b26;
+        --sidebar: #1c2636;
+        --border: #2e3c51;
+        --card-border: #243042;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --code-foreground: #38bdf8;
+        --primary: #38bdf8;
+        --primary-foreground: #062033;
+        --secondary: #1e293b;
+        --secondary-foreground: #f1f5f9;
+        --accent: #1e3a5f;
+        --link: #38bdf8;
+        --success: #4ade80;
+        --warning: #fbbf24;
+        --error: #f87171;
+      }
+    }
+    html, body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+    }
+  </style>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <script>
+    if (typeof window.tailwind === "undefined") {
+      var twFallback = document.createElement("script");
+      twFallback.src = "https://cdn.tailwindcss.com";
+      document.head.appendChild(twFallback);
+    }
+  </script>
+  <style>
+    .tone-tier-a {
+      background-color: color-mix(in srgb, var(--success) 14%, transparent);
+      color: var(--success);
+      border-color: color-mix(in srgb, var(--success) 38%, var(--border));
+    }
+    .tone-tier-b {
+      background-color: color-mix(in srgb, var(--primary) 14%, transparent);
+      color: var(--primary);
+      border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    }
+    .tone-tier-c {
+      background-color: color-mix(in srgb, var(--warning) 15%, transparent);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
+    }
+    .tone-tier-d {
+      background-color: color-mix(in srgb, var(--error) 14%, transparent);
+      color: var(--error);
+      border-color: color-mix(in srgb, var(--error) 38%, var(--border));
+    }
+    .tone-status-done {
+      background-color: color-mix(in srgb, var(--success) 14%, transparent);
+      color: var(--success);
+      border-color: color-mix(in srgb, var(--success) 36%, var(--border));
+    }
+    .tone-status-partial {
+      background-color: color-mix(in srgb, var(--warning) 14%, transparent);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 38%, var(--border));
+    }
+    .tone-status-todo {
+      background-color: var(--sidebar);
+      color: var(--muted-foreground);
+      border-color: var(--border);
+    }
+    .chip-active {
+      background-color: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .chip-inactive {
+      background-color: var(--card);
+      color: var(--foreground);
+      border-color: var(--border);
+    }
+    .chip-inactive:hover {
+      background-color: var(--sidebar);
+    }
+    .tab-btn-active {
+      border-bottom: 2px solid var(--primary);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .tab-btn-inactive {
+      border-bottom: 2px solid transparent;
+      color: var(--muted-foreground);
+    }
+    .tab-btn-inactive:hover {
+      color: var(--foreground);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: var(--code-foreground);
+      background-color: var(--sidebar);
+      border: 1px solid var(--card-border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5 min-w-0">
+
+    <!-- Top Report Header -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="space-y-1.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-0.5 rounded-full border font-medium tone-tier-b">Zinwa P26 · 1440×1440 + 30键电容触控键盘</span>
+            <span class="px-2.5 py-0.5 rounded-full border font-medium tone-tier-a">LineageOS 24.0 / Android 17 · system_ext/priv-app</span>
+            <span class="px-2.5 py-0.5 rounded-full border border-[var(--border)] bg-[var(--sidebar)] text-[var(--muted-foreground)]">基准原型：BlackBerry 10 OS 10.3.3 Hub</span>
+          </div>
+          <h1 class="text-lg sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">
+            BlackBerry 10 Hub 在 P26 上的全量复刻技术可行性与源码审计报告
+          </h1>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+            基于第一性原理对 BB10 Hub 全部 <strong>10 大功能域、50 项核心特性</strong> 逐项拆解，结合 <code>/home/wayne/LineageOS_P26</code> 真实设备树（DTS/驱动/Keylayout）、<code>BB10Launcher</code> + <code>SystemUI/bb10</code> 落地代码及 Android 17 AOSP 权限沙箱边界给出定级结论。<code>packages/apps/Launcher3</code> 保持官方纯净零污染。
+          </p>
+        </div>
+        <div class="flex flex-wrap sm:flex-col items-end gap-1.5 text-xs shrink-0">
+          <div class="px-3 py-1.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-right">
+            <div class="text-[var(--muted-foreground)]">原生+特权完整可复刻率 (Tier A+B)</div>
+            <div class="text-base font-bold font-mono tabular-nums text-[var(--success)]">76% (38 / 50 项)</div>
+          </div>
+          <div class="px-3 py-1.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-right">
+            <div class="text-[var(--muted-foreground)]">P26 当前已落地 / 主体跑通率</div>
+            <div class="text-base font-bold font-mono tabular-nums text-[var(--primary)]">52% (26 / 50 项)</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation Section Tabs -->
+      <nav class="overflow-x-auto border-t border-[var(--card-border)] pt-2 -mx-1 px-1" aria-label="报告章节切换">
+        <div class="flex items-center gap-1 sm:gap-3 whitespace-nowrap min-w-max text-xs sm:text-sm">
+          <button type="button" data-tab-target="overview" class="nav-tab-btn tab-btn-active px-3 py-2 transition-colors">
+            1. 评估总览与四级可行性仪表盘
+          </button>
+          <button type="button" data-tab-target="matrix" class="nav-tab-btn tab-btn-inactive px-3 py-2 transition-colors">
+            2. 全量 BB10 Hub 功能逐项评估总表 (50项)
+          </button>
+          <button type="button" data-tab-target="deepdive" class="nav-tab-btn tab-btn-inactive px-3 py-2 transition-colors">
+            3. 重点难点深度拆解：技术死墙与特权破局
+          </button>
+          <button type="button" data-tab-target="roadmap" class="nav-tab-btn tab-btn-inactive px-3 py-2 transition-colors">
+            4. P26 下一步复刻演进路线图 (P1–P3)
+          </button>
+        </div>
+      </nav>
+    </header>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 1: OVERVIEW & 4-TIER FEASIBILITY DASHBOARD                    -->
+    <!-- ===================================================================== -->
+    <section id="tab-overview" class="tab-panel space-y-5">
+
+      <!-- Core Verdict Banner -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <h2 class="text-sm sm:text-base font-semibold text-[var(--foreground)]">核心技术裁定：为什么 P26 能打破当年 Android 版 BlackBerry Hub+ 的天花板？</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">点击下方任意等级卡片或矩阵数字可直接跳转总表筛选</span>
+        </div>
+        <p class="text-xs sm:text-sm text-[var(--muted-foreground)] leading-relaxed">
+          2015 年黑莓官方推出的普通应用态 Android <code>BlackBerry Hub+</code> 之所以体验割裂，根本原因在于其受困于第三方用户态沙箱：无法接管全屏底边手势（被迫退化为屏幕边缘悬浮条 <code>Productivity Tab</code>）、无法在不抢占默认短信应用的前提下回写 <code>OP_WRITE_SMS</code>、且易被企业 MDM 屏蔽跨空间通知。而在 <strong>Zinwa P26 自编译 LineageOS 24.0</strong> 上，<code>BB10Launcher</code> 以 <code>certificate: "platform"</code> 驻留 <code>/system_ext/priv-app</code>，配合 <code>Quickstep SurfaceControl Leash</code> 窗口合成、<code>GPIO 46/48/49</code> 真实三色物理指示灯与 <code>Synaptics touch_kbd</code> 电容触控物理键盘，<strong>76%（38 项）的 BB10 Hub 特性可达到 100% 原生或系统特权等效复刻，总可用覆盖率达 92%（46 项）</strong>；真正受限于外部商业服务器停运、第三方数据库高强度加密或硬件无 PWM 调光通道而“绝对无法 1:1 复刻”的死墙仅占 <strong>8%（4 项）</strong>。
+        </p>
+      </div>
+
+      <!-- 4-Tier KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <button type="button" data-jump-tier="A" class="kpi-jump-card text-left bg-[var(--card)] border border-[var(--border)] hover:border-[var(--success)] rounded-xl p-4 space-y-2 transition-colors">
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-a">Tier A · 原生级复刻</span>
+            <span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">占比 50%</span>
+          </div>
+          <div class="text-2xl font-bold font-mono tabular-nums text-[var(--foreground)]"><span id="kpi-tier-a">25</span> <span class="text-xs font-normal text-[var(--muted-foreground)]">/ 50 项</span></div>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            无平台硬障碍，纯靠应用架构、<code>ContentProvider</code>、开源 IMAP/JMAP 协议栈及 Synaptics 电容键面即可 100% 像素与交互级还原。
+          </p>
+          <div class="pt-1 text-xs text-[var(--success)] font-medium">已实现 6 · 部分实现 10 · 未实现 9 →</div>
+        </button>
+
+        <button type="button" data-jump-tier="B" class="kpi-jump-card text-left bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-xl p-4 space-y-2 transition-colors">
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-b">Tier B · 系统特权/硬件等效</span>
+            <span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">占比 26%</span>
+          </div>
+          <div class="text-2xl font-bold font-mono tabular-nums text-[var(--foreground)]"><span id="kpi-tier-b">13</span> <span class="text-xs font-normal text-[var(--muted-foreground)]">/ 50 项</span></div>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            普通第三方 App 做不到，但依托 P26 <code>platform</code> 签名、<code>SystemUI</code> 协同、<code>OP_WRITE_SMS</code> 自授或 <code>ALT+Space</code> 等效键可完整破局。
+          </p>
+          <div class="pt-1 text-xs text-[var(--primary)] font-medium">已实现 4 · 部分实现 5 · 未实现 4 →</div>
+        </button>
+
+        <button type="button" data-jump-tier="C" class="kpi-jump-card text-left bg-[var(--card)] border border-[var(--border)] hover:border-[var(--warning)] rounded-xl p-4 space-y-2 transition-colors">
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-c">Tier C · 受限折中复刻</span>
+            <span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">占比 16%</span>
+          </div>
+          <div class="text-2xl font-bold font-mono tabular-nums text-[var(--foreground)]"><span id="kpi-tier-c">8</span> <span class="text-xs font-normal text-[var(--muted-foreground)]">/ 50 项</span></div>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            受外部应用通知契约或云厂商 OAuth2 CASA 审计限制，需通过 <code>NotificationListener + RemoteInput</code>、应用专用密码或双轨降级实现。
+          </p>
+          <div class="pt-1 text-xs text-[var(--warning)] font-medium">已实现 1 · 部分实现 0 · 未实现 7 →</div>
+        </button>
+
+        <button type="button" data-jump-tier="D" class="kpi-jump-card text-left bg-[var(--card)] border border-[var(--border)] hover:border-[var(--error)] rounded-xl p-4 space-y-2 transition-colors">
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-d">Tier D · 无法复刻 (死墙)</span>
+            <span class="text-xs font-mono tabular-nums text-[var(--muted-foreground)]">占比 8%</span>
+          </div>
+          <div class="text-2xl font-bold font-mono tabular-nums text-[var(--foreground)]"><span id="kpi-tier-d">4</span> <span class="text-xs font-normal text-[var(--muted-foreground)]">/ 50 项</span></div>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            受物理电路（GPIO 灯无硬件 PWM 呼吸）、BBM 服务器停运、微信/WhatsApp SQLCipher 加密库及企业 Intune/Play Integrity 封锁，不可强求。
+          </p>
+          <div class="pt-1 text-xs text-[var(--error)] font-medium">查看 4 项硬壁垒与替代路径 →</div>
+        </button>
+      </div>
+
+      <!-- P26 Current Status Strip -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-[var(--foreground)]">P26 当前代码库落地进度核查（<code>packages/apps/BB10Launcher</code> + <code>SystemUI/bb10</code> + <code>mt6789</code>）</h3>
+          <span class="text-xs text-[var(--muted-foreground)]">总计 50 项功能点 · 点击状态胶囊过滤详情</span>
+        </div>
+
+        <!-- Stacked Horizontal Bar -->
+        <div class="w-full h-4 rounded-full overflow-hidden flex border border-[var(--card-border)] bg-[var(--sidebar)]" role="img" aria-label="P26 落地进度比例条：已实现 22%，部分实现 30%，未实现 48%">
+          <div style="width: 22%; background-color: var(--success);" title="已实现：11 项 (22%)"></div>
+          <div style="width: 30%; background-color: var(--warning);" title="部分实现：15 项 (30%)"></div>
+          <div style="width: 48%; background-color: var(--border);" title="未实现：24 项 (48%)"></div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          <button type="button" data-jump-status="implemented" class="status-jump-btn flex items-center justify-between p-2.5 rounded-lg border tone-status-done text-left hover:opacity-90 transition-opacity">
+            <div>
+              <div class="font-semibold">已实现 (Implemented)</div>
+              <div class="opacity-85">全局/桌面 Peek、四抽屉、键面滚屏、IM 4层重入、双空间合并等</div>
+            </div>
+            <span class="text-base font-bold font-mono tabular-nums ml-2"><span id="kpi-status-done">11</span> (22%)</span>
+          </button>
+          <button type="button" data-jump-status="partial" class="status-jump-btn flex items-center justify-between p-2.5 rounded-lg border tone-status-partial text-left hover:opacity-90 transition-opacity">
+            <div>
+              <div class="font-semibold">部分实现 (Partial)</div>
+              <div class="opacity-85">Unseen Splat、物理灯控、下拉日程、捏合、快捷键、短信/通话回写等</div>
+            </div>
+            <span class="text-base font-bold font-mono tabular-nums ml-2"><span id="kpi-status-partial">15</span> (30%)</span>
+          </button>
+          <button type="button" data-jump-status="unimplemented" class="status-jump-btn flex items-center justify-between p-2.5 rounded-lg border tone-status-todo text-left hover:opacity-90 transition-opacity">
+            <div>
+              <div class="font-semibold">未实现 (Not Implemented)</div>
+              <div class="opacity-85">内置 IMAP 邮件栈、Display 偏好、5次斜滑重置、Level 1、4项死墙等</div>
+            </div>
+            <span class="text-base font-bold font-mono tabular-nums ml-2"><span id="kpi-status-todo">24</span> (48%)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Clean Responsive SVG Architecture & Feasibility Breakdown Diagram -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-[var(--foreground)]">Zinwa P26 Android 17 特权 BB10 Hub 四层技术架构与能力边界图</h3>
+          <span class="text-xs text-[var(--muted-foreground)]">窄屏可左右滑动查看完整矢量拓扑</span>
+        </div>
+        <div class="w-full overflow-x-auto pb-1">
+          <svg viewBox="0 0 960 356" class="w-full min-w-[780px] h-auto block" role="img" aria-label="P26 BB10 Hub 四层技术可行性架构拓扑图">
+            <!-- Outer Backdrop -->
+            <rect x="4" y="4" width="952" height="348" rx="12" fill="var(--sidebar)" stroke="var(--card-border)" stroke-width="1.5" />
+
+            <!-- Column 1: Tier A & B Native + Privileged Core (Left 635px) -->
+            <rect x="18" y="18" width="626" height="104" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="1.5" />
+            <text x="32" y="40" font-size="13" font-weight="700" fill="var(--success)">Tier A (25项 / 50%) — 纯血交互、原生 PIM 与开放协议层 [100% 复刻]</text>
+            <text x="32" y="62" font-size="12" fill="var(--foreground)">• 手势与分拣 UI：Page 0 视差揭幕 · 桌面两段 Peek · 吸顶日期批处理 · 双指捏合 · 四抽屉 Chrome · 5次斜滑重载</text>
+            <text x="32" y="83" font-size="12" fill="var(--foreground)">• 本地数据与检索：Telephony.Sms/Mms 直读去重 · CallLog · Calendar 下拉日程/电话入会 · Rust &lt;0.6ms 检索 · Contact X-Ray</text>
+            <text x="32" y="104" font-size="12" fill="var(--muted-foreground)">• 可内嵌开放邮件引擎：K-9/Thunderbird IMAP IDLE / JMAP / SMTP · S/MIME (KeyChain) &amp; OpenPGP · 全局附件视图</text>
+
+            <!-- Layer 2: Tier B System Privileged -->
+            <rect x="18" y="134" width="626" height="106" rx="8" fill="var(--card)" stroke="var(--primary)" stroke-width="1.5" />
+            <text x="32" y="156" font-size="13" font-weight="700" fill="var(--primary)">Tier B (13项 / 26%) — Android 17 平台签名特权与 P26 硬件适配层 [系统级破局]</text>
+            <text x="32" y="178" font-size="12" fill="var(--foreground)">• 跨窗口合成：Quickstep + SurfaceControl Leash 任意 App 内零拷贝跟手 Peek · SystemUI 状态栏电量翻转与黑底日期退让</text>
+            <text x="32" y="199" font-size="12" fill="var(--foreground)">• 免抢 Role 特权直写：UPDATE_APP_OPS_STATS 开启 OP_WRITE_SMS 双向回写 · SmsManager 直发 · 非通信通知四路分流</text>
+            <text x="32" y="220" font-size="12" fill="var(--muted-foreground)">• 企业双空间与强提醒：FLAG_SYSTEM 豁免跨 Work Profile 监听 + DPM 剪贴板加固 · Level 1 穿透 DND + 7色物理灯联动</text>
+
+            <!-- Right Top: Tier C Constrained Bridge -->
+            <rect x="658" y="18" width="284" height="154" rx="8" fill="var(--card)" stroke="var(--warning)" stroke-width="1.5" />
+            <text x="672" y="40" font-size="13" font-weight="700" fill="var(--warning)">Tier C (8项 / 16%) — 受限折中桥接层</text>
+            <text x="672" y="63" font-size="12" fill="var(--foreground)">• 25+ 闭源 IM (微信/WhatsApp 等)：</text>
+            <text x="672" y="82" font-size="12" fill="var(--muted-foreground)">  NLS + WAL SQLite + MessagingStyle</text>
+            <text x="672" y="100" font-size="12" fill="var(--muted-foreground)">  + RemoteInput 回复 + 4层防死链重入</text>
+            <text x="672" y="122" font-size="12" fill="var(--foreground)">• 云邮箱 OAuth2 (CASA 审计壁垒)：</text>
+            <text x="672" y="140" font-size="12" fill="var(--muted-foreground)">  应用专用密码 / 自建 Client ID / 通知回退</text>
+            <text x="672" y="158" font-size="12" fill="var(--muted-foreground)">• 外部邮件通知无远程目录树/多收件人头</text>
+
+            <!-- Right Middle: Tier D Hard Walls -->
+            <rect x="658" y="184" width="284" height="154" rx="8" fill="var(--card)" stroke="var(--error)" stroke-width="1.5" />
+            <text x="672" y="206" font-size="13" font-weight="700" fill="var(--error)">Tier D (4项 / 8%) — 不可逾越死墙</text>
+            <text x="672" y="230" font-size="12" fill="var(--foreground)">1. 原生 BBM / 全球 PIN-to-PIN 停运</text>
+            <text x="672" y="252" font-size="12" fill="var(--foreground)">2. 微信/WhatsApp 加密库无头直连</text>
+            <text x="672" y="270" font-size="12" fill="var(--muted-foreground)">   (WCDB/SQLCipher + 私有协议封号风控)</text>
+            <text x="672" y="292" font-size="12" fill="var(--foreground)">3. 企业 M365 Intune + Play Integrity EAS</text>
+            <text x="672" y="314" font-size="12" fill="var(--foreground)">4. 物理 GPIO 灯模拟 PWM 正弦波呼吸</text>
+            <text x="672" y="331" font-size="12" fill="var(--muted-foreground)">   (硬件仅高低电平开关，无 PWM 调光 IC)</text>
+
+            <!-- Bottom Left: P26 Verified Physical Hardware Foundation -->
+            <rect x="18" y="252" width="626" height="86" rx="8" fill="var(--card)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="32" y="274" font-size="13" font-weight="700" fill="var(--foreground)">P26 硬件实证底座 (kernel/xelex/mt6789 q30_v1_factory.dts + device/xelex/P26)</text>
+            <text x="32" y="296" font-size="12" fill="var(--foreground)">• 真实三色物理 RGB 灯：GPIO 46(红)/48(绿)/49(蓝) retain-state-suspended + 提交 c54bee1b7，支持 7 纯色深度休眠脉冲闪烁</text>
+            <text x="32" y="318" font-size="12" fill="var(--foreground)">• Passport 同源触控全键盘：aw95016 30键矩阵(无物理Shift -> ALT+Space等效) + synaptics_dsx touch_kbd 键面电容滑动滚屏</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Cross-Tabulation Matrix (Tier x Status) & 10-Module Breakdown -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- 4x3 Tier x Status Matrix -->
+        <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+          <h3 class="text-sm font-semibold text-[var(--foreground)]">四级可行性 × P26 落地状态交叉矩阵</h3>
+          <p class="text-xs text-[var(--muted-foreground)]">点击任意单元格数字可精准定位对应功能子集：</p>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs border-collapse">
+              <thead>
+                <tr class="border-b border-[var(--card-border)] text-[var(--muted-foreground)]">
+                  <th class="py-2 pr-2 text-left font-medium">可行性等级</th>
+                  <th class="py-2 px-2 text-center font-medium">已实现</th>
+                  <th class="py-2 px-2 text-center font-medium">部分实现</th>
+                  <th class="py-2 px-2 text-center font-medium">未实现</th>
+                  <th class="py-2 pl-2 text-right font-medium">小计</th>
+                </tr>
+              </thead>
+              <tbody id="cross-matrix-body" class="divide-y divide-[var(--card-border)] font-mono tabular-nums">
+                <!-- Populated synchronously by inline JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 10 Functional Domains Progress -->
+        <div class="lg:col-span-7 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-[var(--foreground)]">十大功能域分布与当前落地覆盖度</h3>
+            <span class="text-xs text-[var(--muted-foreground)]">点击模块行可按功能域筛选总表</span>
+          </div>
+          <div id="domain-bars-container" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <!-- Populated synchronously by inline JS -->
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 2: COMPLETE 50-ITEM FEATURE MATRIX                            -->
+    <!-- ===================================================================== -->
+    <section id="tab-matrix" class="tab-panel hidden space-y-4">
+
+      <!-- Filter Bar (Compact Mobile Chrome < 640px) -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 sm:p-4 space-y-3">
+        <!-- Top Row: Search + Mobile Toggle + Result Count -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="relative flex-1 min-w-[200px]">
+            <input
+              id="filter-search"
+              type="search"
+              placeholder="搜索功能名称、BB10 行为、快捷键、P26 文件路径或权限 (如 LED / SMS / Shift / EAS / Work)..."
+              class="w-full px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--border)] text-xs sm:text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none focus:border-[var(--primary)]"
+            />
+          </div>
+          <button
+            id="mobile-filter-toggle"
+            type="button"
+            class="sm:hidden px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--sidebar)] text-xs font-medium text-[var(--foreground)] flex items-center gap-1.5"
+            aria-expanded="false"
+          >
+            <span>筛选条件</span>
+            <span id="mobile-active-filter-badge" class="px-1.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-mono">全部</span>
+          </button>
+          <div class="flex items-center gap-2 text-xs ml-auto">
+            <span class="text-[var(--muted-foreground)] font-mono tabular-nums">匹配 <strong id="filter-result-count" class="text-[var(--foreground)]">50</strong> / 50 项</span>
+            <button id="btn-expand-all" type="button" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--sidebar)] hover:bg-[var(--card)] text-[var(--foreground)] transition-colors">
+              展开全部代码实证
+            </button>
+            <button id="btn-reset-filters" type="button" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--sidebar)] hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors">
+              重置
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Multi-Filter Panel (Collapsed on <640px by default, visible on sm:+) -->
+        <div id="mobile-filter-panel" class="hidden sm:block space-y-2.5 pt-2 border-t border-[var(--card-border)] text-xs">
+          <!-- Tier Filter Row -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[var(--muted-foreground)] font-medium mr-1">可行性等级：</span>
+            <button type="button" data-filter-tier="ALL" class="tier-filter-btn chip-active px-2.5 py-1 rounded-md border transition-colors">全部 (50)</button>
+            <button type="button" data-filter-tier="A" class="tier-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">Tier A · 100%原生复刻 (25)</button>
+            <button type="button" data-filter-tier="B" class="tier-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">Tier B · 系统特权/硬件等效 (13)</button>
+            <button type="button" data-filter-tier="C" class="tier-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">Tier C · 受限折中复刻 (8)</button>
+            <button type="button" data-filter-tier="D" class="tier-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">Tier D · 无法复刻 (4)</button>
+          </div>
+
+          <!-- Status & Domain Filter Row -->
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[var(--muted-foreground)] font-medium mr-1">P26 当前状态：</span>
+              <button type="button" data-filter-status="ALL" class="status-filter-btn chip-active px-2.5 py-1 rounded-md border transition-colors">全部 (50)</button>
+              <button type="button" data-filter-status="implemented" class="status-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">已实现 (11)</button>
+              <button type="button" data-filter-status="partial" class="status-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">部分实现 (15)</button>
+              <button type="button" data-filter-status="unimplemented" class="status-filter-btn chip-inactive px-2.5 py-1 rounded-md border transition-colors">未实现 (24)</button>
+            </div>
+
+            <label class="flex items-center gap-1.5 min-w-0">
+              <span class="text-[var(--muted-foreground)] font-medium shrink-0">功能域：</span>
+              <select id="filter-domain" class="px-2.5 py-1 rounded-md bg-[var(--sidebar)] border border-[var(--border)] text-[var(--foreground)] text-xs focus:outline-none focus:border-[var(--primary)]">
+                <option value="ALL">全部 10 大功能模块 (50)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Feature Evaluation Table -->
+      <div class="w-full overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
+        <table class="w-full min-w-[960px] text-left border-collapse">
+          <thead>
+            <tr class="border-b border-[var(--border)] bg-[var(--sidebar)] text-xs text-[var(--muted-foreground)]">
+              <th class="py-3 px-3.5 font-semibold w-[22%]">编号 / BB10 Hub 功能项</th>
+              <th class="py-3 px-3 font-semibold w-[23%]">BB10 OS 10.3 原型表现</th>
+              <th class="py-3 px-3 font-semibold w-[13%]">复刻可行性等级</th>
+              <th class="py-3 px-3 font-semibold w-[11%]">P26 当前状态</th>
+              <th class="py-3 px-3.5 font-semibold w-[31%]">Android 17 实现路径 / 技术死墙 (点击行展开源码证据)</th>
+            </tr>
+          </thead>
+          <tbody id="feature-table-body" class="divide-y divide-[var(--card-border)] text-xs">
+            <!-- Populated synchronously by inline JS -->
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Empty State -->
+      <div id="feature-empty-state" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-xl p-8 text-center space-y-2">
+        <div class="text-sm font-semibold text-[var(--foreground)]">当前筛选条件下无匹配功能项</div>
+        <p class="text-xs text-[var(--muted-foreground)]">请尝试清空搜索关键词或点击“重置”查看全部 50 项 BB10 Hub 特性。</p>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 3: DEEP DIVE INTO HARD WALLS & PRIVILEGED BREAKTHROUGHS       -->
+    <!-- ===================================================================== -->
+    <section id="tab-deepdive" class="tab-panel hidden space-y-4">
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-1.5">
+        <h2 class="text-sm sm:text-base font-semibold text-[var(--foreground)]">重点难点深度拆解：哪些绝对做不到（或必须变通）及底层第一性技术原因</h2>
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+          以下五大专题针对 Android 17 AOSP 源码、第三方商业生态封锁及 Zinwa P26 真实硬件电路进行逐层解剖，明确区分“不可逾越的物理死墙（Tier D）”、“受限折中边界（Tier C）”与“凭借 <code>system_ext/priv-app</code> 平台签名可彻底打通的特权暗门（Tier B）”。
+        </p>
+      </div>
+
+      <!-- Deep Dive 1: Closed IM Sandboxes vs NotificationListener -->
+      <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-d">死墙 Tier D · 原生库直连</span>
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-c">变通 Tier C · 特权通知桥接 (P26 已实现)</span>
+          </div>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">专题 01 / 社交与即时通讯</span>
+        </div>
+        <h3 class="text-sm sm:text-base font-bold text-[var(--foreground)]">
+          1. 微信 / WhatsApp / Slack 等闭源 IM：为何绝无可能复刻 BB10 Headless 原生直连？通知桥接的“四大物理盲区”在哪里？
+        </h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs leading-relaxed">
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-2">
+            <div class="font-semibold text-[var(--error)]">为什么 1:1 数据库/协议无头直连绝对做不到（三大硬死墙）</div>
+            <ul class="list-disc pl-4 space-y-1.5 text-[var(--muted-foreground)]">
+              <li><strong class="text-[var(--foreground)]">系统契约缺失：</strong>BB10 OS 强制社交应用编写后台 Headless 守护进程将完整双向消息写入系统 <code>bb::pim::message</code> 数据库；Android 从未建立跨应用聊天记录共享 <code>ContentProvider</code>。</li>
+              <li><strong class="text-[var(--foreground)]">SELinux 沙箱与全库动态密钥加密：</strong>聊天库位于 <code>/data/user/0/&lt;pkg&gt;/</code> 独立 UID 沙箱内，且采用高强度加密（如微信 <code>EnMicroMsg.db</code> 采用 <strong>WCDB / SQLCipher</strong> 绑定设备 IMEI/UIN 动态派生密钥，Signal 采用 Keystore 硬件包裹密钥），即便系统进程也无法跨沙箱暴力解密（且严重违背安全准则）。</li>
+              <li><strong class="text-[var(--foreground)]">专有加密协议与永久封号风控：</strong>微信 <code>MMTLS</code> 与 WhatsApp <code>Noise + Signal E2EE</code> 均含客户端完整性校验，非官方协议挂载会立即触发风控封号；原生 BBM 消费级服务器与全球 BB10 PIN 寻址更已于 2019–2022 年永久关停。</li>
+            </ul>
+          </div>
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-2">
+            <div class="font-semibold text-[var(--warning)]">P26 已落地的 4 层桥接架构与无法消除的“四大物理缺口”</div>
+            <p class="text-[var(--muted-foreground)]">
+              P26 已在 <code>HubNotificationListenerService.kt</code> 自授监听特权，接入 25+ IM 的 <code>MessagingStyle</code> 8 条上下文与 <code>RemoteInput</code> 免跳回复落库 <code>bb10_hub_v1.db</code>，并由 <code>HubRepository.openItem()</code> 实现 <strong>缓存 PendingIntent → 系统 URI → 特权 <code>LauncherApps.startShortcut(conversationShortcutId)</code> 直跳单聊 → 原生详情页</strong> 4 层重入。但受限于通知机制，仍有 4 个不可调和缺口：
+            </p>
+            <ol class="list-decimal pl-4 space-y-1 text-[var(--muted-foreground)]">
+              <li><strong class="text-[var(--foreground)]">原 App 内 / PC 端自发消息盲区：</strong>用户在微信内或电脑端主动发出的消息不产生系统通知，Hub 无法记录。</li>
+              <li><strong class="text-[var(--foreground)]">跨端静音与划掉通知后的已读失步：</strong>PC 登录勾选“手机静音”时无通知下发；若先在状态栏划掉通知再进 App 阅读，Hub 无从获知（未划掉时 App 内读信触发 <code>REASON_APP_CANCEL</code> 已实现自动同步标已读）。</li>
+              <li><strong class="text-[var(--foreground)]">非 Shortcut 应用意图过期退化：</strong>未适配 Android 11+ <code>shortcutId</code> 的国内旧通知在一次性 <code>FLAG_AUTO_CANCEL</code> 意图消费后，只能落入 Hub 原生全文阅读页或冷启动宿主首页。</li>
+              <li><strong class="text-[var(--foreground)]">富媒体收发盲区：</strong><code>[语音]</code>、<code>[动画表情]</code>、加密原图无法从通知解码播放，仅收文本的 <code>RemoteInput</code> 也无法反向发表情/语音。</li>
+            </ol>
+          </div>
+        </div>
+      </article>
+
+      <!-- Deep Dive 2: Android 17 SMS OP_WRITE_SMS & Privileged PIM -->
+      <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-b">特权破局 Tier B · 免抢默认短信应用</span>
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-status-partial">P26 当前：直读去重已实现，回写待补齐</span>
+          </div>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">专题 02 / Android 17 电信 PIM 权限暗门</span>
+        </div>
+        <h3 class="text-sm sm:text-base font-bold text-[var(--foreground)]">
+          2. Android 17 非默认短信应用 <code>WRITE_SMS</code> 废弃与 <code>OP_WRITE_SMS</code> 拦截：如何在不抢占 Google Messages 的前提下实现双向同步与免跳直发？
+        </h3>
+        <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs space-y-2 leading-relaxed">
+          <p class="text-[var(--muted-foreground)]">
+            <strong class="text-[var(--foreground)]">AOSP 17 源码实证：</strong>在 <code>frameworks/base/core/res/AndroidManifest.xml:2095</code> 中，<code>android.permission.WRITE_SMS</code> 已被正式标记为 <code>permissionFlags="removed"</code>；<code>TelephonyProvider</code> 中的 <code>SmsProvider.java:204</code> 并不校验 Manifest 写权限，而是通过 <code>setAppOps(OP_READ_SMS, OP_WRITE_SMS)</code> 执行内核级门禁。在 <code>AppOpsManager.java:3122-3125</code> 中，<code>OP_WRITE_SMS</code> 默认值对所有非 <code>ROLE_SMS</code>（非默认短信应用）一律设为 <code>MODE_IGNORED</code>——任何普通应用调用 <code>contentResolver.update(Telephony.Sms.CONTENT_URI, ...)</code> 标已读或删除都会被静默吞掉并返回 <code>0</code>。
+          </p>
+          <p class="text-[var(--muted-foreground)]">
+            <strong class="text-[var(--success)]">P26 平台签名特权破局路径（无需接管 <code>ROLE_SMS</code>，保留用户默认短信/RCS 客户端）：</strong>
+          </p>
+          <ul class="list-disc pl-4 space-y-1 text-[var(--muted-foreground)]">
+            <li><strong class="text-[var(--foreground)]">双向回写已读与删除：</strong>因 <code>BB10Launcher</code> 拥有 <code>certificate: "platform"</code>，只需在 <code>AndroidManifest.xml</code> 与 <code>org.p26.bb10launcher.xml</code> 声明 <code>android.permission.UPDATE_APP_OPS_STATS</code>，进程启动时执行一行 <code>appOps.setMode(AppOpsManager.OP_WRITE_SMS, Process.myUid(), packageName, AppOpsManager.MODE_ALLOWED)</code>，即可合法对 <code>content://sms</code> 与 <code>content://mms</code> 回写 <code>READ = 1</code> 与删除记录。</li>
+            <li><strong class="text-[var(--foreground)]">无活跃通知时免跳直发短信：</strong>在 <code>default-permissions_org.p26.bb10launcher.xml</code> 预授 <code>SEND_SMS</code>，直接调用 <code>SmsManager.sendMultipartTextMessage()</code>——Android 17 下非默认短信应用通过 <code>SmsManager</code> 发信时，系统 <code>com.android.phone</code> 进程会自动将已发消息落库至 <code>Telephony.Sms (MESSAGE_TYPE_SENT)</code>，配合已入库的 <code>COL_THREAD_ID</code> 即可在 Hub 内构建 100% 原生多轮历史短信气泡页（同理补授 <code>WRITE_CALL_LOG</code> + <code>CALL_PHONE</code> 即可闭环未接来电已读回写与一键直拨）。</li>
+          </ul>
+        </div>
+      </article>
+
+      <!-- Deep Dive 3: Email OAuth2 CASA & Enterprise EAS Intune / Play Integrity -->
+      <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-a">开放协议 Tier A · IMAP/JMAP/S-MIME</span>
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-c">云鉴权 Tier C · OAuth2</span>
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-d">死墙 Tier D · 企业 Intune EAS</span>
+          </div>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">专题 03 / 邮件协议栈与企业合规网关</span>
+        </div>
+        <h3 class="text-sm sm:text-base font-bold text-[var(--foreground)]">
+          3. 邮件引擎分层真相：内置开源 IMAP/JMAP 毫无障碍，但为何 Gmail OAuth2 需折中、受控企业 Exchange ActiveSync 属于绝对死墙？
+        </h3>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs leading-relaxed">
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="font-semibold text-[var(--success)]">开放协议栈（100% 可复刻）</div>
+            <p class="text-[var(--muted-foreground)]">
+              直接复用开源 <strong>Thunderbird for Android / K-9 Mail</strong> 模块化引擎（<code>backend-imap</code> / <code>jmap</code> / <code>smtp</code>）并置于 <code>deviceidle</code> Doze 豁免白名单，即可在 Android 17 实现媲美 QNX 守护进程的零延迟 <code>IMAP IDLE</code> Push Mail、远程 <code>UID SEARCH</code>、智能文件夹归档、账户防误发变色顶栏，以及对接系统 <code>KeyChain</code> 的原生 S/MIME 与 OpenPGP。
+            </p>
+          </div>
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="font-semibold text-[var(--warning)]">Gmail / M365 OAuth2（三轨折中）</div>
+            <p class="text-[var(--muted-foreground)]">
+              Google 与微软已关闭传统密码 Basic Auth 强制 <code>XOAUTH2</code>。申请公共 Gmail <code>mail.google.com</code> 完整 IMAP 作用域 Client ID 每年需付费通过 <strong>CASA Tier 2/3 安全审计</strong>；企业 Entra ID 常限制未认证第三方 Client ID（<code>AADSTS650052</code>）。工程上采取<strong>“Gmail 16位应用专用密码 + 允许高级用户填入自建 GCP/Azure Client ID（FairEmail 模式）+ 官方 App 通知桥接兜底”</strong>三轨方案。
+            </p>
+          </div>
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="font-semibold text-[var(--error)]">企业 Intune + Play Integrity EAS（死墙）</div>
+            <p class="text-[var(--muted-foreground)]">
+              现代企业 Exchange Online 强制 <strong>Entra ID 条件访问 + Intune MAM/MDM</strong>，网关层同时校验 Microsoft Authenticator Broker 的<strong>官方白名单应用签名（仅放行官方 Outlook Mobile）</strong>与 Google <strong>Play Integrity <code>MEETS_STRONG_INTEGRITY</code>（要求锁定 Bootloader + OEM 硬件密钥证明 + 官方 CTS 指纹）</strong>。自编译 LineageOS 24.0 内置客户端物理上无法绕过，必须采用 Work Profile 安装官方 Outlook 桥接。
+            </p>
+          </div>
+        </div>
+      </article>
+
+      <!-- Deep Dive 4: P26 Hardware Truths (GPIO RGB LED & 30-Key Touch Keyboard) -->
+      <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-a">硬件实证 · Synaptics 键面滚屏已实现</span>
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-b">硬件实证 · GPIO 三色物理灯</span>
+          </div>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">专题 04 / P26 设备树与驱动层实证</span>
+        </div>
+        <h3 class="text-sm sm:text-base font-bold text-[var(--foreground)]">
+          4. Zinwa P26 硬件实证解构：真实三色物理 LED 的“方波闪烁 vs 无 PWM 呼吸”边界，以及 30 键无 Shift 全键盘的 Passport 同源电容滚屏
+        </h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs leading-relaxed">
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="font-semibold text-[var(--foreground)]">物理 RGB 通知灯（<code>q30_v1_factory.dts:34-63</code>）</div>
+            <ul class="list-disc pl-4 space-y-1 text-[var(--muted-foreground)]">
+              <li><strong class="text-[var(--success)]">有真实物理 RGB 灯：</strong>设备树定义 <code>gpio-leds</code> 三颗物理引脚 <code>red (GPIO 46)</code>、<code>green (GPIO 48)</code>、<code>blue (GPIO 49)</code>，均开启 <code>retain-state-suspended</code>，配合内核提交 <code>c54bee1b7</code> 与 <code>light-service.lineage (snap_rgb_to_pure=true)</code>，深度休眠下原生支持 <strong>7 种纯色（含黑莓经典纯红）脉冲闪烁</strong>。</li>
+              <li><strong class="text-[var(--error)]">无模拟 PWM 呼吸曲线（Tier D）：</strong><code>config_deviceLightCapabilities = 587</code> 含标志位 <code>512 (LIGHTS_NO_BRIGHTNESS_CONTROL)</code>。因采用纯数字 GPIO 开关驱动且无独立呼吸灯 PWM IC，休眠停核期间无法输出正弦波明暗渐变，只能调优黑莓经典短亮长灭方波占空比，并在特权层改为绑定 <code>HubRepository.hasAnyUnseen</code>（未看 Hub 亮屏也不灭灯）。</li>
+            </ul>
+          </div>
+          <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="font-semibold text-[var(--foreground)]">30 键矩阵 + Synaptics 电容触控键面（<code>P26-keyboard.kl</code>）</div>
+            <ul class="list-disc pl-4 space-y-1 text-[var(--muted-foreground)]">
+              <li><strong class="text-[var(--success)]">Passport 同源键面滚屏已实现：</strong><code>q30_v1_factory.dts:340</code> 挂载 <code>synaptics_dsx_i2c_keypad@20 ("touch_kbd")</code> 加载 <code>passport_keyboard.bin</code> 固件（内核提交 <code>4490c8fc3</code>）。通过 <code>key_mode_enable=0</code>（Touch Input Mode）直接在物理键面轻拂注入主屏平滑滚动事件，<code>key_mode_enable=1</code>（DPAD Mode）移动焦点高亮。</li>
+              <li><strong class="text-[var(--primary)]">无物理 Shift 键的硬件等效映射：</strong>30 键布局（<code>Q..P</code> / <code>A..L+DEL</code> / <code>ALT_LEFT+Z..V+SPACE+B..M+ENTER</code>）无独立物理 <code>Shift</code> 键（输入态靠 <code>LatinIME</code> 屏幕软 Shift 栏）。因此 BB10 的 <code>Shift + Space</code> 向上翻页在 P26 上必须映射为左下角物理修饰键 <strong><code>ALT_LEFT (222) + Space</code></strong>；同时修正当前代码中 <code>R</code> 键误绑为“标已读”的偏差（归还 <code>R=Reply</code>、新增 <code>M=Mark Read</code> 等 7 键并打通详情页快捷键）。</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+
+      <!-- Deep Dive 5: BlackBerry Balance vs Android 17 Work Profile -->
+      <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-tier-b">特权对标 Tier B · ManagedProfile</span>
+            <span class="px-2 py-0.5 rounded border text-xs font-semibold tone-status-partial">发现合规加固点：跨区剪贴板隔离</span>
+          </div>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">专题 05 / BlackBerry Balance 企业双空间</span>
+        </div>
+        <h3 class="text-sm sm:text-base font-bold text-[var(--foreground)]">
+          5. BlackBerry Balance vs Android Work Profile：系统特权监听豁免原理与亟需加固的 MDM 跨区剪贴板防泄漏缺口
+        </h3>
+        <div class="p-3.5 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] text-xs space-y-2 leading-relaxed text-[var(--muted-foreground)]">
+          <p>
+            <strong class="text-[var(--foreground)]">系统特权跨空间聚合优势（已实现）：</strong>普通第三方 Hub 应用会被企业 MDM 调用 <code>setPermittedCrossProfileNotificationListeners</code> 直接阻断读取工作空间通知；但核查 Android 17 <code>ManagedServices.java:2299</code>（<code>if (this.isSystem) return true;</code>）与 <code>DevicePolicyManagerService.java:12181</code> 证实，预装于 <code>system_ext/priv-app</code> 的 <code>BB10Launcher</code> 享有 <code>FLAG_SYSTEM</code> 豁免权，天然合法汇聚 <code>User 0</code>（个人）与 <code>User 10+</code>（Work Profile / Private Space）全量通知，叠加公文包角标并在左抽屉分列公私双开应用，点击经 <code>INTERACT_ACROSS_USERS_FULL</code> 精准在对应沙箱拉起。
+          </p>
+          <p>
+            <strong class="text-[var(--warning)]">审计发现的 MDM 防泄漏合规缺口与修复方案：</strong>Android 17 <code>ClipboardService.java:1005</code> 在 Work Profile 进程写剪贴板时校验 <code>DISALLOW_CROSS_PROFILE_COPY_PASTE</code> 阻止粘贴至个人应用；但因 <code>BB10Launcher</code> 运行在 <code>User 0</code>，当前在 <code>HubItemDetailView</code> 点击复制 <code>User 10+</code> 工作消息文本/验证码（<code>LauncherActivity.kt:1565</code>）时直接写入了 <code>User 0</code> 剪贴板，实质绕过了企业隔离策略！下一步必须在 <code>item.userId != 0</code> 时主动校验 <code>userManager.hasUserRestriction(DISALLOW_CROSS_PROFILE_COPY_PASTE, UserHandle.of(userId))</code> 阻断跨区复制（或通过 <code>createContextAsUser</code> 写入对应工作空间剪贴板），同时联动 <code>FLAG_SECURE</code> 防截屏、工作空间休眠/上锁正文折叠遮罩，并改用 <code>CalendarContract.Instances.ENTERPRISE_CONTENT_URI</code> 合规融合工作日程。
+          </p>
+        </div>
+      </article>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 4: PHASED ENGINEERING ROADMAP (P1 / P2 / P3)                  -->
+    <!-- ===================================================================== -->
+    <section id="tab-roadmap" class="tab-panel hidden space-y-4">
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-1.5">
+        <h2 class="text-sm sm:text-base font-semibold text-[var(--foreground)]">P26 下一步复刻演进路线图建议（严守上游零污染准则，全部内聚于现有 Fork 与特权配置）</h2>
+        <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+          所有演进项均在个人仓库 <code>packages/apps/BB10Launcher</code>、已 Fork 的 <code>frameworks/base</code>（<code>SystemUI/bb10</code>）与 <code>device/xelex/P26</code> 内闭环完成，绝不触碰官方上游 <code>packages/apps/Launcher3</code>，且可通过 <code>p26-dev push BB10Launcher -p system_ext --no-reboot</code> 秒级热推真机验证。
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <!-- P1 -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 flex flex-col">
+          <div class="space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="px-2.5 py-0.5 rounded-full border text-xs font-semibold tone-tier-a">Phase 1 · 高 ROI 纯血灵魂收口</span>
+              <span class="text-xs font-mono text-[var(--muted-foreground)]">周期：1–2 周</span>
+            </div>
+            <h3 class="text-base font-bold text-[var(--foreground)]">零外部依赖补齐 18 项核心交互与特权回写</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">以极小代码改动将现有 52% 半成品打磨至 90%+ 日常纯正 BB10 肌肉记忆体感：</p>
+          </div>
+          <ol class="list-decimal pl-4 space-y-2 text-xs text-[var(--muted-foreground)] leading-relaxed flex-1">
+            <li><strong class="text-[var(--foreground)]">全键盘热键大满贯：</strong>将 <code>R</code> 键修正为内联回复，补齐 <code>M / F / W / N / P / D / Space</code> 及无 Shift 等效热键 <code>ALT_LEFT + Space</code> 上翻页；解除 <code>HubItemDetailView</code> 详情页快捷键短路；针对 <code>touch_kbd</code> 屏蔽水平抽屉误拉。</li>
+            <li><strong class="text-[var(--foreground)]">Unseen Splat 与物理 RGB 灯闭环：</strong>浏览/离开 <code>PAGE_HUB</code> 自动调 <code>markAllSeen()</code>、桌面角标对齐 <code>isUnseen</code>；将 <code>GPIO 46/48/49</code> 7 色物理灯绑定 <code>hasAnyUnseen</code>（未看 Hub 亮屏不灭灯）并接入 <code>ACCESS_NOTIFICATION_POLICY</code> 实现 Level 1 穿透 DND 强提醒。</li>
+            <li><strong class="text-[var(--foreground)]">分拣 UI 与 Display 偏好补完：</strong>Instant Actions 常显双槽 + 点左图标翻转已读 + <code>is_flagged</code> 红旗；顶栏 <code>≡✓</code> 归还多选模式；吸顶日期栏改长按弹 <code>Mark/Delete Prior</code>；开放 0–3 行预览、行序、隐藏已发、熄屏复位、会话聚合及右上角 <strong>5 次斜滑 <code>Reset Hub</code></strong>。</li>
+            <li><strong class="text-[var(--foreground)]">电信/日历特权双向闭环：</strong>补授 <code>UPDATE_APP_OPS_STATS</code> 开启 <code>OP_WRITE_SMS</code> 回写短信已读/删除；预授 <code>SEND_SMS</code> 实现 <code>SmsManager</code> 免跳内联短信气泡页；补授 <code>CALL_PHONE</code> + <code>WRITE_CALL_LOG</code> + <code>WRITE_CALENDAR</code> 实现一键直拨、未接回写、下拉日程会议 PIN 一键拨号与 <code>"I'll be late"</code> 迟到快发。</li>
+            <li><strong class="text-[var(--foreground)]">Work Profile 企业防泄漏加固：</strong>校验 <code>DISALLOW_CROSS_PROFILE_COPY_PASTE</code>、<code>FLAG_SECURE</code>、工作锁正文遮罩及 <code>ENTERPRISE_CONTENT_URI</code> 工作日程合并。</li>
+          </ol>
+        </div>
+
+        <!-- P2 -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 flex flex-col">
+          <div class="space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="px-2.5 py-0.5 rounded-full border text-xs font-semibold tone-tier-b">Phase 2 · 原生邮件栈与全息 PIM</span>
+              <span class="text-xs font-mono text-[var(--muted-foreground)]">周期：3–6 周</span>
+            </div>
+            <h3 class="text-base font-bold text-[var(--foreground)]">内嵌开源邮件协议引擎与跨通道透视</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">彻底摆脱对外部邮件客户端通知的依赖，解锁 BB10 商务生产力全套高级特性：</p>
+          </div>
+          <ol class="list-decimal pl-4 space-y-2 text-xs text-[var(--muted-foreground)] leading-relaxed flex-1">
+            <li><strong class="text-[var(--foreground)]">内嵌 K-9 / Thunderbird 邮件协议层：</strong>集成 Apache-2.0/MPL-2.0 模块化 <code>backend-imap / jmap / pop3 / smtp</code> 至特权守护服务并加入 <code>deviceidle</code> 白名单，实现零延迟 <code>IMAP IDLE</code> Push Mail，支持应用专用密码与用户自填 OAuth2 Client ID。</li>
+            <li><strong class="text-[var(--foreground)]">商务邮件全工作流与加密：</strong>打通远程 <code>UID SEARCH</code>、智能文件夹归档（激活行内 <code>Folder File</code> 与物理键 <code>I</code> / <code>L</code> 回复全部）、多账户签名、防误发账户专属色顶栏、<code>Rich Unified Compose</code> 邮件+短信合一富文本撰写器，以及基于系统 <code>KeyChain</code> 的 S/MIME 与 OpenPGP。</li>
+            <li><strong class="text-[var(--foreground)]">Contact X-Ray 与全局附件中枢：</strong>基于 <code>bb10_hub_v1.db</code> + <code>ContactsContract</code>（补齐邮箱反查头像）构建点击联系人全息往来历史页；建立 <code>hub_attachments</code> 索引聚合邮件/彩信/系统下载/蓝牙接收文件的原生 <code>Attachment View</code>。</li>
+            <li><strong class="text-[var(--foreground)]">Priority Hub 智能学习引擎：</strong>落地同姓氏家人、高频交互人脉、主动参与会话跟进、邮件高重要度头四大启发式算法与长按 <code>hub_priority_rules</code> 手动训练规则库，并接入海外 <code>VoicemailContract</code> 可视语音信箱。</li>
+          </ol>
+        </div>
+
+        <!-- P3 -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-3 flex flex-col">
+          <div class="space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="px-2.5 py-0.5 rounded-full border text-xs font-semibold tone-tier-c">Phase 3 · Android 生态融合替代</span>
+              <span class="text-xs font-mono text-[var(--muted-foreground)]">持续演进 · 化解死墙</span>
+            </div>
+            <h3 class="text-base font-bold text-[var(--foreground)]">针对 Tier C/D 外部壁垒的务实最优解</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">不逆向破解、不触碰封号与企业安全红线，用系统级融合消除用户体感断层：</p>
+          </div>
+          <ol class="list-decimal pl-4 space-y-2 text-xs text-[var(--muted-foreground)] leading-relaxed flex-1">
+            <li><strong class="text-[var(--foreground)]">企业 Intune / Play Integrity M365 标准范式：</strong>引导企业用户在 Android Work Profile 内安装官方 Outlook / Company Portal，由 Hub 的 <code>FLAG_SYSTEM</code> 特权跨空间通知监听 + <code>ENTERPRISE_CONTENT_URI</code> 企业日程融合承接统一时间线展示与公文包分拣，兼顾 100% 企业网关合规与 Hub 统一入口。</li>
+            <li><strong class="text-[var(--foreground)]">闭源 IM 通知桥接体验精修：</strong>将用户在 <code>HubInstantReplyOverlayView</code> 发出的内联回复本地持久化拼入 <code>MessagingStyle</code> 会话线程视图（弥合 Hub 内自发记录盲区）；针对未规范发布 <code>shortcutId</code> 的国内应用完善安全 Activity Intent 路由兜底；为开放协议（Telegram TDLib / Matrix）预留可选原生插件接口。</li>
+            <li><strong class="text-[var(--foreground)]">经典黑莓待机灯效节拍拟合：</strong>针对 P26 纯数字 GPIO RGB 灯无硬件 PWM 呼吸的物理特性，在特权灯控层定制低占空比脉冲时序（<code>250ms ON / 2750ms OFF</code> 纯红），在深度休眠零唤醒功耗下还原最具辨识度的黑莓待机闪灯语言。</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function () {
+      const DOMAINS = [
+        { id: "flow", name: "01. 全局入口与 Flow & Peek" },
+        { id: "splat_led", name: "02. Unseen 状态机与物理 LED" },
+        { id: "triage_chrome", name: "03. 日程·分拣与四抽屉 Chrome" },
+        { id: "display_reset", name: "04. Display 偏好与 5次斜滑重载" },
+        { id: "keyboard", name: "05. P26 物理全键盘与电容滚屏" },
+        { id: "telecom_pim", name: "06. 电信与原生 PIM 数据底座" },
+        { id: "email_cal", name: "07. 邮件·日历协议与云鉴权壁垒" },
+        { id: "social_im", name: "08. BBM 与第三方社交 IM 桥接" },
+        { id: "priority_route", name: "09. Priority 智能分拣与通知分流" },
+        { id: "balance_work", name: "10. Balance vs Work Profile 双空间" }
+      ];
+
+      const TIER_META = {
+        A: { badge: "Tier A · 100%原生复刻", cls: "tone-tier-a" },
+        B: { badge: "Tier B · 系统特权/硬件等效", cls: "tone-tier-b" },
+        C: { badge: "Tier C · 受限折中复刻", cls: "tone-tier-c" },
+        D: { badge: "Tier D · 无法复刻 (死墙)", cls: "tone-tier-d" }
+      };
+
+      const STATUS_META = {
+        implemented: { label: "已实现", cls: "tone-status-done" },
+        partial: { label: "部分实现", cls: "tone-status-partial" },
+        unimplemented: { label: "未实现", cls: "tone-status-todo" }
+      };
+
+      // Complete Gate-1 verified 50-item BB10 Hub dataset (#6 + #7)
+      const FEATURES = [
+        // 01. Flow & Peek (4)
+        {
+          id: "F01", domain: "flow", phase: "已落地",
+          name: "桌面最左固定 Hub 页 (Page 0 揭幕视差) 与底边上滑退回",
+          bb10: "Hub 常驻桌面最左侧 Page 0（底层 x=0 固定，右划桌面呈视差揭幕与接缝阴影）；在 Hub 内从底边框上滑时基底静止不缩放，松手平退回 Active Frames。",
+          tier: "A", status: "implemented",
+          summary: "ViewPager2 Page 0 反向像素位移 + clipBounds 视差揭幕与 HUB_EXIT_UP 已 100% 原生落地，Launcher3 零污染。",
+          evidence: "packages/apps/BB10Launcher/.../LauncherActivity.kt、ui/pager/BB10FlowPagerAdapter.kt、BB10FlowPageTransformer.kt（counterShiftPx 钉死 x=0 + 22dp 接缝投影）；ui/flow/BB10HomeFlowController.kt (Mode.HUB_EXIT_UP, L515-620)。packages/apps/Launcher3 保持官方 d28fad2 零修改。"
+        },
+        {
+          id: "F02", domain: "flow", phase: "已落地",
+          name: "桌面内 (In-Launcher) 两段式底边上滑 Peek + 右折拉出预览",
+          bb10: "桌面任意页底边上滑缩小当前页并从左缘滑出五分类单色未读图标列（Stage 1）；不断触右折越过阻尼阈值实时揭开底层 Hub 列表（Stage 2），支持左拉/下滑随时反悔。",
+          tier: "A", status: "implemented",
+          summary: "Stage 1 0.68x 缩放滑出五分类白标 + Stage 2 13%W 粘滞阻尼与弹性揭开 HubPeekContentView 已完整实现。",
+          evidence: "ui/flow/BB10HomeFlowController.kt、BB10HomePeekOverlayView.kt、hub/HubPeekContentView.kt：按 1440×1440 Passport 基准滑出总铃铛/邮件/短信/聊天/未接来电白标，横拉过 45%W 松手无缝切入真实 HubPageView。"
+        },
+        {
+          id: "F03", domain: "flow", phase: "已落地",
+          name: "任意第三方应用内 (In-App Global) 两段式底边上滑 Flow & Peek",
+          bb10: "在任意前台 App 内无需退回桌面，底边上滑实时缩小应用窗口窥视左侧未读列，右折直接在窗口下方揭开 Hub（彻底超越普通 Android 版 Hub+ 妥协的侧边悬浮条）；含熄屏上滑与顶部 Instant Preview。",
+          tier: "B", status: "implemented",
+          summary: "依托 Quickstep 特权监控全屏底边触控，通过 RecentsTransition SurfaceControl Leash 零拷贝跟手缩放裁剪前台窗口。",
+          evidence: "quickstep/BB10QuickstepService.kt、BB10GestureInputMonitor.kt (pilferPointers)、BB10RecentsTransitionController.kt (Choreographer.vsyncId 同步 SurfaceControl.Transaction + 同进程 Transient LauncherActivity 渲染，已退役旧跨进程 SurfaceControlViewHost)。熄屏上滑由内核 synaptics_dsx (6a89884c8) 打通；顶部横幅内联回复见 BB10InstantPreviewView.kt (FLAG_NOT_FOCUSABLE)。"
+        },
+        {
+          id: "F04", domain: "flow", phase: "已落地",
+          name: "Peek 状态栏联动：电量翻转百分比 + 悬停黑底双行日期 + 标题栏退让",
+          bb10: "上滑起手首帧左上角电池图标原位变百分比数字；Stage 1 悬停滑出纯黑双行完整日期栏（取消后短暂停留）；Stage 2 横拉露出 Hub 标题栏时立即收起黑底日期条防遮挡。",
+          tier: "B", status: "implemented",
+          summary: "通过 ISystemUiProxy.onBB10PeekStateChanged 跨进程驱动 SystemUI 状态栏三阶段状态机已完整闭环。",
+          evidence: "frameworks/base/packages/SystemUI/src/com/android/systemui/bb10/BB10PeekStatusBarController.kt、BB10StatusBarBattery.kt、BB10PeekDateBarView.kt (180ms 滑出，取消保留 LINGER_CANCEL_DURATION_MS=600ms，isHubHeaderRevealed 时自动收起 Row-2) 及 BB10SystemUiBridge.kt。"
+        },
+
+        // 02. Unseen Splat & LED (3)
+        {
+          id: "F05", domain: "splat_led", phase: "P1",
+          name: "Unseen (未见小红花 Splat *) 与 Unread (未读粗体/全彩) 双态解耦状态机",
+          bb10: "新消息置 Unseen+Unread 点亮小红花 Splat；用户只需进入浏览一次 Hub 即灭掉全局 Splat（Unseen->Seen），但未点开的单条消息仍保持 Unread 粗体彩标直至阅读或手动翻转。",
+          tier: "A", status: "partial",
+          summary: "数据库双字段与底栏/抽屉 Splat、已读 #808080 去色滤镜已实现；待补齐浏览主列表自动消 Splat 与桌面角标对齐。",
+          evidence: "已实现：HubDatabaseHelper.kt (COL_IS_UNSEEN/COL_IS_READ/COL_USER_MARKED_UNREAD)、ic_bb10_splat.xml、HubBottomActionBarView.kt、HubTimelineAdapter.kt (READ_APP_ICON_COLOR_FILTER)、锁屏 Spark 清除。缺口：① 进/退 PAGE_HUB 主列表未自动调 markAllSeen()（目前需拉开左抽屉 >=35% 才消 ☰ Splat）；② 桌面图标 unreadKeys 取了全部 unread 而非 unseen；③ 手动标未读行图标缺行级 Splat。"
+        },
+        {
+          id: "F06", domain: "splat_led", phase: "P1",
+          name: "物理硬件 RGB 通知指示灯 7 色休眠脉冲闪烁及 Unseen 生命周期同步",
+          bb10: "机身物理 RGB 灯在存在 Unseen 消息时持续闪烁经典黑莓红（或按账户定制彩灯），即使中途亮屏看时间但未进 Hub 也不灭灯，一旦 Peek/进入 Hub 清除 Unseen 立即熄灭。",
+          tier: "B", status: "partial",
+          summary: "实证 P26 具备 GPIO 46/48/49 三色物理灯且休眠保持闪烁已工作；待从 AOSP 亮屏即灭改为绑定 Hub hasAnyUnseen。",
+          evidence: "硬件实证：kernel/xelex/mt6789/.../q30_v1_factory.dts:34-63 定义 gpio-leds red(GPIO 46)/green(48)/blue(49) retain-state-suspended + 提交 c54bee1b7 + light-service.lineage (snap_rgb_to_pure=true)，支持 7 种纯色休眠闪烁。缺口：当前走 AOSP 默认 NMS 逻辑（亮屏/解锁即强制灭灯），需在特权层绑定 HubRepository.hasAnyUnseen。"
+        },
+        {
+          id: "F07", domain: "splat_led", phase: "N/A (P3拟合)",
+          name: "物理通知 LED 模拟正弦波平滑明暗渐变“呼吸”曲线 (硬件 PWM 调光)",
+          bb10: "经典黑莓配备独立 PWM 呼吸灯驱动 IC，红灯亮灭边缘呈柔和的正弦波模拟亮度渐变包络。",
+          tier: "D", status: "unimplemented",
+          summary: "物理电路硬限制：P26 三色灯直连纯数字开关 GPIO，无硬件 PWM 调光通道，休眠停核下无法产生模拟亮度渐变。",
+          evidence: "LineageSDK/res/values/config.xml 配置 config_deviceLightCapabilities = 587，显式包含标志位 512 (LIGHTS_NO_BRIGHTNESS_CONTROL)。GPIO 46/48/49 仅支持高低电平开关，P3 可通过 250ms ON / 2750ms OFF 低占空比脉冲拟合黑莓闪灯节拍。"
+        },
+
+        // 03. Calendar Agenda, Pinch, Instant Actions & 4 Chrome Drawers (9)
+        {
+          id: "F08", domain: "triage_chrome", phase: "P1",
+          name: "顶部下拉近期日程 (Pull-Down Agenda) 与电话会议分机一键拨号入会",
+          bb10: "在 Hub 列表顶部继续下拉即阻尼展开近期日程面板，展示会议起止时长、地点，并识别电话会议号码与 PIN 生成一键拨号入会按钮（Conference Call Dial-in）。",
+          tier: "A", status: "partial",
+          summary: "0.55x 阻尼下拉面板与未来 7 天 CalendarContract 直读（含全天 UTC 校准）已实现；待补齐会议时长与电话 PIN 提取。",
+          evidence: "已实现：ui/hub/HubCalendarPeekView.kt、HubPageView.kt (MODE_PULL_CALENDAR >64dp 震动展开)、HubProviderSync.queryUpcomingCalendarEvents (L301-377，过滤 ATTENDEE_STATUS_DECLINED)。待补齐：显示结束时间/时长，并用 BB10NativeCore 从地点/描述提取 tel:<number>,<pin># 一键入会按钮。"
+        },
+        {
+          id: "F09", domain: "triage_chrome", phase: "P1",
+          name: "双指捏合瞬时过滤 (Pinch-to-Filter)：手势引擎与本地过滤 (未读/Priority/红旗/已发)",
+          bb10: "在时间线双指内捏瞬时只看 Unread（或设置指定的 Flagged / Level 1 Priority / Sent），双指外扩恢复全量时间线。",
+          tier: "A", status: "partial",
+          summary: "双指内捏 <0.82x 切 Unread、外扩 >1.20x 回 All 已实现并互锁防误触；待增设捏合目标设置项与本地 is_flagged 列。",
+          evidence: "ui/hub/HubPageView.kt (scaleDetector MODE_PINCH, L493-507, L1704-1786) 已上线。仅需在 HubDatabaseHelper 新增 is_flagged 字段并在 LauncherSettingsActivity 开放捏合过滤目标选择。"
+        },
+        {
+          id: "F10", domain: "triage_chrome", phase: "P2",
+          name: "双指捏合过滤外部邮件专有态 (跨账户草稿 Drafts / 会议邀请 / 服务端 Sent)",
+          bb10: "可将双指捏合配置为跨所有邮箱账户瞬时筛选未发送草稿、待响应会议邀请或服务端已发邮件。",
+          tier: "C", status: "unimplemented",
+          summary: "外部邮件 App 的草稿与历史已发邮件不发系统通知；仅对未来内置 IMAP/JMAP 邮箱账户可完整支持，外部通知仅能折中。",
+          evidence: "Android StatusBarNotification 不暴露第三方邮件客户端沙箱内的草稿箱与 Sent 目录。P2 内嵌 K-9 IMAP/JMAP 引擎后对内置账户可 100% 实现，对外部通知渠道仅能覆盖本地日历提醒与 Hub 内联发信记录。"
+        },
+        {
+          id: "F11", domain: "triage_chrome", phase: "P1",
+          name: "Instant Actions 列表行内常显双槽分拣 (点左图标翻转已读、Delete/Reply/Copy/Flag)",
+          bb10: "OS 10.3 起列表每行右侧常显最多 2 个自定义快捷按钮（删除/标旗/回复），且单击左侧消息类型图标即可原位翻转已读/未读。",
+          tier: "A", status: "partial",
+          summary: "行内双槽（46dp 内联回复或复制验证码 + 48dp 删除含底部 Undo 条）已实现；待改为默认常显并绑定左图标点按翻转已读。",
+          evidence: "HubTimelineAdapter.kt:533-585, 825-876 已实现 QUICK_REPLY_BADGE / COPY / TRASH 及 #262626 撤销条。差距：① 当前需点顶栏 ≡✓ 开启 triageMode 才显示；② 点击左侧 34dp 图标尚未绑定 toggleRead()；③ 待加入本地红旗 Flag 槽。"
+        },
+        {
+          id: "F12", domain: "triage_chrome", phase: "P2",
+          name: "列表行内邮件子文件夹快速归档 (Folder File)",
+          bb10: "点击列表行内归档图标直接弹出该邮箱的远程 IMAP/EAS 子目录树（带智能目录推荐）一键归档。",
+          tier: "C", status: "unimplemented",
+          summary: "通知监听无法读取外部邮件 App 的远程 IMAP 文件夹树；内置邮件栈可 100% 实现，外部通知仅能映射自带 Archive Action。",
+          evidence: "对外部 Gmail/Outlook 通知可调用 HubRepository.triggerQuickAction 触发其 Notification.Action 中的 Archive PendingIntent；完整远程子文件夹选择器需依托 P2 内置 IMAP/JMAP 引擎。"
+        },
+        {
+          id: "F13", domain: "triage_chrome", phase: "P1",
+          name: "吸顶日期分割栏长按批处理：Mark Prior Read 与 Delete Prior",
+          bb10: "长按任意吸顶日期分割条滑出上下文菜单，一键将该日期及更早的所有积压消息批量标为已读或批量删除。",
+          tier: "A", status: "partial",
+          summary: "吸顶推挤装饰器与截止时间戳 markPriorRead 已实现；待将当前“单击直触发”改为“长按弹菜单”并补齐 Delete Prior。",
+          evidence: "ui/hub/HubStickyDateHeaderDecoration.kt (findTappedStickyCutoff) + HubRepository.kt:408 (markPriorRead) 已工作。需改为长按吸顶条唤出右侧上下文条，增加 deletePrior(cutoffMs) 及批量 Undo。"
+        },
+        {
+          id: "F14", domain: "triage_chrome", phase: "P1",
+          name: "顶栏多选模式 (≡✓ Multi-Select Mode) 与批量标已读/未读/标旗/删除",
+          bb10: "点击顶栏右上角 ≡✓ 直接进入多选模式（复选框 + 浅蓝选中底色 + 底栏批量分拣动作），支持右滑手势退出多选。",
+          tier: "A", status: "partial",
+          summary: "多选模式、#D8EEF8 高亮、底栏批量已读/删除与右滑退出均已实现；仅需将顶栏 ≡✓ 按钮从 triageMode 归还给多选入口。",
+          evidence: "HubPageView.kt:1413-1443 (multiSelectMode, MODE_MULTISELECT_BACK) 已完备；当前 HubPageView.kt:270 将顶栏 ≡✓ (triageBtn) 绑为了展开行内按钮，多选需从长按或 ⋮ 进入。P1 常显行内按钮后即可归还 ≡✓ 职责并补批量标未读/标旗。"
+        },
+        {
+          id: "F15", domain: "triage_chrome", phase: "已落地",
+          name: "左侧纯黑推拉式账户与通道过滤抽屉 (Left Account/Filter Push-Drawer)",
+          bb10: "列表任意处单指右滑或点左下角 ☰，纯黑抽屉 1:1 实时将主列表与底栏向右推开，展示全量聚合 Hub、Priority、各通道及应用账户（含未读数与 Splat），顶部留出单手触达区。",
+          tier: "A", status: "implemented",
+          summary: "56% 屏宽纯黑抽屉、顶部 110dp 单手留白、1:1 右推主列表 + 暗幕及按 pkg+userId 独立账户聚合已 100% 原生落地。",
+          evidence: "ui/hub/HubFilterDrawerView.kt + HubPageView.kt (MODE_DRAWER_RIGHT)：内置 Hub / Priority / 通知 / 信息 / 通话 / 动态蓝牙及各应用账户行。"
+        },
+        {
+          id: "F16", domain: "triage_chrome", phase: "已落地",
+          name: "右侧长按连滑窥视动作条 (Slide-to-Peek) + 五槽凸出底栏 + 右侧溢出抽屉",
+          bb10: "长按行滑出右侧全高暗色图标条，不抬手上下滑动窥视悬浮文字标签、松手触发；底栏固定 5 槽居中凸出蓝编写钮（弹输入法自动缩为双角紧凑模式）；右下角 ⋮ 拉出带快捷键角标的纯黑溢出抽屉。",
+          tier: "A", status: "implemented",
+          summary: "三大标志性 BB10 Chrome 组件（连滑震动窥视条、五槽自适应紧凑底栏、带快捷键角标的右溢出抽屉）均已 100% 还原。",
+          evidence: "ui/hub/HubContextActionStripView.kt (160ms 滑入 + CLOCK_TICK + DPAD 兼容)、HubBottomActionBarView.kt (凸出 #0092CC 圆钮 + Compact Corner Mode)、HubOverflowDrawerView.kt (55.4% 宽 8 项菜单含 T/B/R/C/S 角标)。"
+        },
+
+        // 04. Display & Actions + 5x Diagonal Reset (5)
+        {
+          id: "F17", domain: "display_reset", phase: "P1",
+          name: "Display & Actions：会话聚合视图 (Conversation View) vs 单条平铺切换",
+          bb10: "支持切换按会话线程折叠聚合（显示往来计数与最新摘要）或按时间严序单条独立平铺。",
+          tier: "A", status: "unimplemented",
+          summary: "UI 聚合机制 100% 可实现（短信按 threadId、通话按号码、内置邮件按 References；闭源 IM 按 shortcutId 聚合已获消息）。",
+          evidence: "当前 HubTimelineAdapter.kt 固定单条平铺。在 HubRepository 增加会话折叠投影层并在 LauncherSettingsActivity 增加开关即可实现（注：闭源 IM 无法包含用户在原 App 内自发消息属数据层 Tier C）。"
+        },
+        {
+          id: "F18", domain: "display_reset", phase: "P1",
+          name: "Display & Actions：列表摘要预览行数 (0–3 行) 与发件人/主题首行顺序",
+          bb10: "支持自定义每条消息正文预览行数（关闭 / 1 行 / 2 行 / 3 行）以及首行粗体优先展示“发件人”还是“主题”。",
+          tier: "A", status: "unimplemented",
+          summary: "数据库 COL_FULL_BODY 已存完整多行文本，仅需解除 HubTimelineAdapter 硬编码 1 行限制并开放偏好设置。",
+          evidence: "HubTimelineAdapter.kt:510-528, 773 当前固定 isSingleLine = true；在 LauncherPrefs 新增 hubPreviewLines (0..3) 与 hubSenderFirst 即可零成本实现。"
+        },
+        {
+          id: "F19", domain: "display_reset", phase: "P1",
+          name: "Display & Actions：隐藏已发消息 (Hide Sent) 与闲置/熄屏自动复位默认视图",
+          bb10: "支持在主视图隐藏本人发出的消息/呼出记录；熄屏或离开闲置超时后自动清除子抽屉过滤并滚回默认 Hub 顶部。",
+          tier: "A", status: "unimplemented",
+          summary: "纯本地查询过滤条件与 ACTION_SCREEN_OFF / 闲置超时复位监听器，100% 原生可实现。",
+          evidence: "HubProviderSync.kt:86-88, 159-160 已标记 isIncoming=false，增加过滤开关并在 HubPageView 监听熄屏超时重置 HubFilter.All 与 scrollToPosition(0) 即可。"
+        },
+        {
+          id: "F20", domain: "display_reset", phase: "P2",
+          name: "Display & Actions：隐藏已读且已归档入子文件夹的邮件 (Hide Filed Messages)",
+          bb10: "已归档移入远程子目录的已读邮件默认不在主收件流重复展示。",
+          tier: "C", status: "unimplemented",
+          summary: "内置 IMAP/JMAP 邮件栈可按 Folder != INBOX 精确过滤；外部通知桥接无远程目录状态，仅能折中隐藏本地归档项。",
+          evidence: "需配合 P2 内置邮件引擎文件夹同步或本地归档标记字段实现。"
+        },
+        {
+          id: "F21", domain: "display_reset", phase: "P1",
+          name: "右上角连续 5 次向中心斜滑 Reset Hub (Preparing BlackBerry Hub 软重载)",
+          bb10: "在屏幕右上角 3 秒内连续 5 次向左下中心斜滑，触发 Preparing BlackBerry Hub... 无损重绑服务、清缓存并重建索引，零重启排障。",
+          tier: "A", status: "unimplemented",
+          summary: "挂载右上象限 5 次斜滑手势检测器，自动执行 NotificationListener.requestRebind() + 刷新 PIM 与 Rust 索引。",
+          evidence: "在 HubPageView 顶栏右区识别 5 次斜滑后展示经典遮罩，依次清理 IconLoader/联系人缓存、调用 requestRebind() 并重刷 HubProviderSync 与 BB10NativeCore。"
+        },
+
+        // 05. Physical QWERTY & Capacitive Touch Scroll (5)
+        {
+          id: "F22", domain: "keyboard", phase: "已落地",
+          name: "物理全键盘 Synaptics 电容键面滑动滚屏 (Capacitive Touch-Scrolling)",
+          bb10: "如 BlackBerry Passport 一样，手指直接在物理键盘表面上下轻拂即可丝滑滚动 Hub 消息列表与详情正文。",
+          tier: "A", status: "implemented",
+          summary: "实证 P26 搭载 Passport 同源 Synaptics 电容触控键盘固件，支持键面滑动滚屏 (Mode 0) 与方向键焦点 (Mode 1) 双模式！",
+          evidence: "q30_v1_factory.dts:340 synaptics_dsx_i2c_keypad@20 (\"touch_kbd\", 固件 \"passport_keyboard.bin\") + 内核提交 4490c8fc3 + touch_kbd.idc + KeyboardUtils.java (key_mode_enable=0/1)。P1 可在 HubPageView 针对 touch_kbd 进一步屏蔽水平抽屉误触发。"
+        },
+        {
+          id: "F23", domain: "keyboard", phase: "P1",
+          name: "已落地核心物理单键快捷键组 (C/S/T/B/U/Del/Esc) 及 R 键回复语义校准",
+          bb10: "列表态单按字母直达：C 新建编写、S 搜索、T 置顶、B 置底、U 下一封未读、Del 删除、R 单人回复。",
+          tier: "A", status: "partial",
+          summary: "C/S/T/B/U/Del/Esc 已实现（桌面按字母亦直拉全局搜索）；需将当前误绑为“标已读”的 R 键归还给“回复”并打通详情页热键。",
+          evidence: "LauncherActivity.kt:2651-2716 与 HubPageView.kt:1104-1181 已实现 C/S/T/B/U/Del/Esc。两处偏差：① HubPageView.kt:1139 将 R 绑为了标已读（原型中 R=Reply，M=Mark Read）；② HubPageView.kt:1116 在 itemDetailView.isShowing 时直接 return false 短路了所有快捷键。"
+        },
+        {
+          id: "F24", domain: "keyboard", phase: "P1",
+          name: "扩展纯本地物理单键快捷键组 (M 已读未读 / F 转发 / W 标旗 / N·P 上下日或封 / D 删除 / Space 下翻页)",
+          bb10: "M 翻转已读/未读、F 转发、W 标红旗、N/P 列表跳下一天/上一天（详情页切下一封/上一封）、D 删除、Space 向下翻一屏。",
+          tier: "A", status: "unimplemented",
+          summary: "P26-keyboard.kl 30 键中上述 7 键均为独立实体按键，在 HubPageView 与 HubItemDetailView 补齐分发即可 100% 复刻。",
+          evidence: "device/xelex/P26/configs/keylayout/P26-keyboard.kl 均具备标准键码，纯应用层百行代码即可完整闭合。"
+        },
+        {
+          id: "F25", domain: "keyboard", phase: "P1",
+          name: "向上翻一屏组合热键 (P26 30 键无物理 Shift 下 ALT_LEFT + Space 硬件等效)",
+          bb10: "浏览长列表或长邮件正文时按 Shift + Space 向上翻一屏。",
+          tier: "B", status: "unimplemented",
+          summary: "P26 30 键矩阵无物理 Shift 键（阅读态无软键盘），采用左下角唯一物理修饰键 ALT_LEFT (222) + Space 硬件等效实现。",
+          evidence: "核查 q30_v1_factory.dts (aw95016) 与 P26-keyboard.kl 证实机身无物理 SHIFT/CTRL/SYM 键。代码中同时监听 event.isAltPressed (机身 ALT+Space) 与 event.isShiftPressed (兼容蓝牙全键盘) 即可完美破局。"
+        },
+        {
+          id: "F26", domain: "keyboard", phase: "P2",
+          name: "邮件协议强依赖单键快捷键：L (Reply All 回复全部) 与 I (File 归档目录)",
+          bb10: "单按 L 向全体收件人/抄送人回复；单按 I 弹出远程文件夹选择器归档该邮件。",
+          tier: "C", status: "unimplemented",
+          summary: "内置 IMAP/JMAP 邮箱账户下 100% 原生工作；外部通知渠道无多收件人头与目录树，只能降级为普通内联回复或触发 Archive 动作。",
+          evidence: "物理 L 与 I 键齐备，能力上限取决于消息来源是内置邮件协议栈（Tier A 体验）还是第三方通知桥接（Tier C 降级）。"
+        },
+
+        // 06. Telecom & Native PIM (6)
+        {
+          id: "F27", domain: "telecom_pim", phase: "已落地",
+          name: "SMS / MMS 底层数据库直读与跨源通知智能融合去重",
+          bb10: "原生直读收发短信与彩信进入统一时间线，不与系统短信通知重复出现，且完整解码多编码彩信主题（注：Google 私有 RCS 走通知桥接）。",
+          tier: "A", status: "implemented",
+          summary: "持预授 READ_SMS 直读 Sms/Mms（含多字符集彩信解码）并在 180s 窗口内与短信通知融合去重、提取验证码已完整落地。",
+          evidence: "hub/HubProviderSync.kt:61-218 (Sms + Mms addr/part + UTF-8/UTF-16/GBK/Big5 解码) + HubDeduplicator.kt:371-439 (融合挂载 RemoteInput 与 Rust smart_code.rs 验证码/取件码)。"
+        },
+        {
+          id: "F28", domain: "telecom_pim", phase: "P1",
+          name: "SMS / MMS 已读与删除双向回写 (突破 Android 17 OP_WRITE_SMS 非默认短信限制)",
+          bb10: "在 Hub 内读信或删信实时同步回系统底层短信库，外部短信应用绝不残留未读角标。",
+          tier: "B", status: "partial",
+          summary: "Provider->Hub 已读同步已通，Hub->Provider 尚未回写；凭平台签名声明 UPDATE_APP_OPS_STATS 自授 OP_WRITE_SMS 即可免抢默认短信破局。",
+          evidence: "AOSP 17 实证：WRITE_SMS 已 removed (core/res/AndroidManifest.xml:2095)，SmsProvider.java:204 校验 OP_WRITE_SMS (非 ROLE_SMS 默认 MODE_IGNORED)。BB10Launcher 补声明 UPDATE_APP_OPS_STATS 并调用 appOps.setMode(OP_WRITE_SMS, ..., MODE_ALLOWED) 即可合法回写 content://sms 与 mms。"
+        },
+        {
+          id: "F29", domain: "telecom_pim", phase: "P1",
+          name: "Hub 内联 SMS 完整历史气泡会话与 SmsManager 免跳转直发",
+          bb10: "点开任意历史短信即在 Hub 内呈现多轮气泡对话流，无需活跃通知即可直接输入发信，零外部跳转。",
+          tier: "B", status: "partial",
+          summary: "有活跃通知时支持 RemoteInput 内联回复，通知消除后点历史短信目前跳外部 App；预授 SEND_SMS 调 SmsManager 即可 100% 内联闭环。",
+          evidence: "当前 HubInstantReplyOverlayView.kt 支持活跃通知回复，但无通知时走 smsto: 外部跳转 (HubRepository.kt:574, 820)。在 default-permissions 预授 SEND_SMS 调 SmsManager.sendMultipartTextMessage()（com.android.phone 自动写回 MESSAGE_TYPE_SENT），结合已落库的 COL_THREAD_ID 即可构建原生内联会话页。"
+        },
+        {
+          id: "F30", domain: "telecom_pim", phase: "P1",
+          name: "完整电话通话记录 (CallLog 四态记录、通话时长展示、一键直拨与未接回写)",
+          bb10: "完整汇入呼入/呼出/未接/拒接记录与通话时长，支持一键直拨回电，在 Hub 查看未接来电后自动清除系统未接提醒。",
+          tier: "A", status: "partial",
+          summary: "CallLog 全类型直读、去重与左抽屉“通话”视图已实现；待预授 CALL_PHONE + WRITE_CALL_LOG 补齐一键直拨、未接回写与时长展示。",
+          evidence: "HubProviderSync.queryCallLog (L220-299) 已入库 callDurationSec。三处小收口：① openCallNumber (L806) 从 ACTION_DIAL 升级为预授 CALL_PHONE 直拨；② 在通话详情/副标题露出已入库的通话时长；③ 预授 WRITE_CALL_LOG 回写 IS_READ=1, NEW=0。"
+        },
+        {
+          id: "F31", domain: "telecom_pim", phase: "P2",
+          name: "可视语音信箱通道 (VoicemailContract / Visual Voicemail 特权接入)",
+          bb10: "运营商语音信箱条目直接并入 Hub 时间线并支持内联播放语音留言与已读同步。",
+          tier: "B", status: "unimplemented",
+          summary: "当前仅被动识别语音信箱通知；补齐 signature|privileged 级 READ/WRITE_VOICEMAIL 白名单即可原生接入 VoicemailContract。",
+          evidence: "frameworks/base/core/res/AndroidManifest.xml:2221-2228 定义 READ_VOICEMAIL / WRITE_VOICEMAIL 为 signature|privileged|role。补齐 org.p26.bb10launcher.xml 后海外支持 VVM 运营商可原生落库播放（国内运营商多退化为普通短信通知）。"
+        },
+        {
+          id: "F32", domain: "telecom_pim", phase: "P2",
+          name: "系统联系人实时归属解析与 BB10 联系人全息往来透视 (Contact X-Ray)",
+          bb10: "号码与邮箱自动映射联系人姓名头像；点击联系人可跨通道透视其全部历史电话、短信、邮件、IM 及共同日程。",
+          tier: "A", status: "partial",
+          summary: "PhoneLookup 号码归属缓存与 Rust <0.6ms 3000 联系人拼音检索已实现；待补齐邮箱地址反查头像与 Contact X-Ray 跨源聚合页。",
+          evidence: "已实现：HubProviderSync.kt:451 (PhoneLookup LruCache) 与 SearchRepository.kt:551 (Rust libbb10_core)。待补齐：Email.CONTENT_LOOKUP_URI 反查，以及关联 bb10_hub_v1.db + ContactsContract + CalendarContract.Attendees 构建全息往来页。"
+        },
+
+        // 07. Email & Calendar Protocols (10)
+        {
+          id: "F33", domain: "email_cal", phase: "P2",
+          name: "内置标准开放邮件协议栈 (IMAP / POP3 / SMTP / JMAP) 与 IMAP IDLE 零延迟推送",
+          bb10: "系统守护进程原生直连邮件服务器，IMAP IDLE 毫秒级推送收信、双向同步已读/红旗/目录，无需安装第三方邮件 App。",
+          tier: "A", status: "unimplemented",
+          summary: "当前仅靠通知监听抓取外部邮件通知；可内嵌开源 Thunderbird / K-9 Mail 模块化协议库 + Doze 豁免实现 100% 原生 Push Mail。",
+          evidence: "引入 Apache-2.0/MPL-2.0 授权的 K-9 backend-imap/pop3/smtp/jmap 构建特权服务并配置 deviceidle 白名单，对支持标准密码/应用专用密码的邮箱可 100% 复刻 QNX 级原生体验。"
+        },
+        {
+          id: "F34", domain: "email_cal", phase: "P2",
+          name: "主流云邮箱现代 OAuth 2.0 鉴权 (Gmail / M365 XOAUTH2 CASA 审计壁垒与折中)",
+          bb10: "输入 Gmail 或 Microsoft 365 个人/组织账号一键完成 OAuth 授权接入原生邮件引擎。",
+          tier: "C", status: "unimplemented",
+          summary: "公共 Gmail 完整 IMAP 作用域需每年付费过 Google CASA 安全审计，企业 Entra ID 常锁发布者白名单；采取三轨折中方案落地。",
+          evidence: "外部商业合规壁垒（非 Android 代码限制）。可行三轨路径：① Gmail 两步验证 16 位应用专用密码直连 IMAP；② 高级设置支持用户填入自建 GCP/Azure OAuth2 Client ID（FairEmail 模式）；③ 受限企业号回退官方 Gmail/Outlook App 走通知桥接。"
+        },
+        {
+          id: "F35", domain: "email_cal", phase: "P2",
+          name: "自建 Exchange / Grommunio / 基础鉴权 Exchange ActiveSync (EAS 12.1–16.0)",
+          bb10: "通过 WBXML ActiveSync 协议直连未开启移动应用签名强校验的自建 Exchange 或兼容群件服务器。",
+          tier: "C", status: "unimplemented",
+          summary: "协议层可基于 AOSP 历史 Exchange 栈重构接入自建/基础鉴权服务器，但受微软协议专利与现代云端 Basic Auth 淘汰限制。",
+          evidence: "仅适用于未启用 Intune 条件访问的自托管 Exchange / Kopano / Grommunio / Nextcloud EAS 环境（或推荐改走标准 CalDAV/CardDAV + IMAP/JMAP）。"
+        },
+        {
+          id: "F36", domain: "email_cal", phase: "N/A (P3双空间替代)",
+          name: "企业管控 M365 + Intune 条件访问 / MAM + Play Integrity 强设备认证 EAS 直连",
+          bb10: "黑莓企业时代通过 BES / 官方授权 EAS 直连高安全等级跨国企业 Exchange 邮箱与全局通讯录。",
+          tier: "D", status: "unimplemented",
+          summary: "绝对死墙：企业网关强制校验官方 Outlook 客户端签名/证书绑定 + Google Play Integrity MEETS_STRONG_INTEGRITY 锁定 BL 证明。",
+          evidence: "自编译平台签名的 LineageOS 24.0 定制 ROM 内置邮件客户端物理上不可能通过微软 Entra ID + Intune + Play Integrity 双重硬件与客户端签名认证。P3 标准替代方案是在 Work Profile 安装官方 Outlook 由 Hub 跨空间特权桥接。"
+        },
+        {
+          id: "F37", domain: "email_cal", phase: "P2",
+          name: "专业邮件生产力工作流 (智能目录归档、远程服务器搜索、多签名、Auto-BCC、账户防误发色)",
+          bb10: "支持 IMAP 远程全文搜索服务器历史邮件、预测归档目录、按账户独立签名与自动密送、撰写顶栏按账户变色防发错邮箱、红旗跟进。",
+          tier: "A", status: "unimplemented",
+          summary: "基于 P2 内置 IMAP (UID SEARCH) / JMAP 协议引擎与本地 UI 绑定可 100% 原生复刻全部商务邮件工作流。",
+          evidence: "全部属于标准 IMAP4rev1 / JMAP 协议能力与客户端交互逻辑，无任何 Android 17 系统障碍。"
+        },
+        {
+          id: "F38", domain: "email_cal", phase: "P2",
+          name: "邮件外出自动回复远程配置 (Out-of-Office / Vacation Response)",
+          bb10: "直接在 Hub 账户设置中开关外出自动回复文案与起止时间并同步至邮件服务器。",
+          tier: "C", status: "unimplemented",
+          summary: "纯 IMAP4rev1 无通用 OOF 标准；仅能在支持 JMAP VacationResponse、ManageSieve (RFC 5804) 或 Graph/Gmail REST 的服务端生效。",
+          evidence: "协议碎片化导致无法对纯传统 IMAP 邮箱生效，需按服务端协议能力动态探测展示该设置项。"
+        },
+        {
+          id: "F39", domain: "email_cal", phase: "P2",
+          name: "统一富文本撰写中枢 (Rich Unified Compose：邮件+特权短信合一与 IM 路由)",
+          bb10: "点击底栏“编写”进入同一套原生富文本撰写页，顶部随时切换发件邮箱或短信通道并自动匹配账户防误发色与签名。",
+          tier: "B", status: "partial",
+          summary: "当前已实现 BB10 风格通道选择弹窗拉起外部应用；结合 P1 特权 SmsManager 与 P2 内置 SMTP 即可建成邮件+短信合一撰写器。",
+          evidence: "LauncherActivity.kt:2739-2895 (showHubComposeDialog) 已落地通道分发器；升级为内置邮件/彩信/短信原生编辑器后，闭源第三方 IM 仍保持 Intent.ACTION_SEND / Shortcut 快捷唤起。"
+        },
+        {
+          id: "F40", domain: "email_cal", phase: "P2",
+          name: "跨账户全局附件中枢 (Attachment View)",
+          bb10: "一键切入全局附件视图，按文档/表格/图片/压缩包集中检索预览所有历史往来附件，无需逐封翻找原邮件。",
+          tier: "A", status: "unimplemented",
+          summary: "对内置邮件 BODYSTRUCTURE、彩信 mms/part、系统 DownloadManager 与蓝牙接收文件可 100% 原生索引聚合（闭源 IM 未导出附件除外）。",
+          evidence: "建立 hub_attachments 索引表聚合上述四大开放/系统数据源并提供 MIME 分类过滤与原生预览跳转。"
+        },
+        {
+          id: "F41", domain: "email_cal", phase: "P1",
+          name: "日历会议邀请闭环协同 (行内三态响应 + 冲突检查 + Email All Attendees + I'll be late)",
+          bb10: "行内直接点接受/暂定/拒绝并提示日程冲突；会议即将开始时一键点 \"I'll be late\" 向全体与会者群发预设迟到通知。",
+          tier: "B", status: "partial",
+          summary: "下拉日程速览已实现；预授 WRITE_CALENDAR 直读 Attendees 与回写 ATTENDEE_STATUS 即可无需等邮件栈先行落地冲突检查与一键迟到。",
+          evidence: "HubProviderSync.kt:301 已读 CalendarContract.Instances。补授 WRITE_CALENDAR 后可立即实现区间重叠冲突提示、读取 CalendarContract.Attendees 群发迟到邮件及更新参会状态（由系统同步器回传）。"
+        },
+        {
+          id: "F42", domain: "email_cal", phase: "P2",
+          name: "企业邮件数字签名与端到端加密 (S/MIME 硬件 KeyChain & OpenPGP)",
+          bb10: "原生支持导入企业 S/MIME 证书与 PGP 密钥对，收发自动验签解密并在列表/详情显示安全锁与签名徽章。",
+          tier: "A", status: "unimplemented",
+          summary: "在内置邮件引擎集成 BouncyCastle CMS/PKCS#7 对接 Android 系统 KeyChain 硬件凭据库 + PGPainless/OpenKeychain 即可 100% 实现。",
+          evidence: "Android KeyChain API 原生提供硬件级私钥签名与解密调用，开源 K-9/OpenKeychain 已有成熟生产级参考实现。"
+        },
+
+        // 08. BBM & 3rd-Party Social IM (3)
+        {
+          id: "F43", domain: "social_im", phase: "N/A",
+          name: "黑莓原生 BBM 内联气泡聊天与全球 PIN-to-PIN 寻址消息",
+          bb10: "每台黑莓独有 8 位 PIN 码全球点对点加密寻址与 Hub 原生内联 BBM 聊天。",
+          tier: "D", status: "unimplemented",
+          summary: "官方服务器永久停运：黑莓已于 2019–2022 年彻底关停消费级 BBM 与全球 BB10 PIN 路由基础设施；企业 BBMe 闭源无开放接口。",
+          evidence: "外部历史生态终结，任何现代操作系统均无法复刻原版 PIN-to-PIN 网络。"
+        },
+        {
+          id: "F44", domain: "social_im", phase: "N/A",
+          name: "闭源社交 IM (微信 / WhatsApp / Slack 等) 1:1 加密会话库无头直连",
+          bb10: "社交应用后台无头服务直写系统 bb::pim::message 数据库，Hub 原生呈现包含自发消息、语音、表情在内的完整双向历史。",
+          tier: "D", status: "unimplemented",
+          summary: "三大死墙：无跨应用 IM Provider 契约 + /data/user/0 独立沙箱 WCDB/SQLCipher 全库加密 + MMTLS/Noise 私有协议逆向封号风控。",
+          evidence: "即使拥有系统 root/platform 特权也绝不可跨沙箱暴力破解第三方加密聊天数据库（违反安全底线且动态密钥包裹于账号/Keystore）；仅开放 TDLib 的 Telegram 或开放协议 Matrix/XMPP 存在理论原生接入可能。"
+        },
+        {
+          id: "F45", domain: "social_im", phase: "已落地 (P3精修)",
+          name: "25+ 第三方社交 IM 特权通知桥接体系 (NLS + WAL SQLite + RemoteInput + 4层重入)",
+          bb10: "（Android 现实最优工程解）免第三方适配自动汇聚全机社交消息，支持多轮上下文阅读、免跳文字回复与单聊精准重入。",
+          tier: "C", status: "implemented",
+          summary: "特权自授权监听 25+ IM、MessagingStyle 8 条上下文落库、RemoteInput 免跳回复与 4 层防死链重入（含 startShortcut 直跳单聊）已落地！",
+          evidence: "HubNotificationListenerService.kt:185-498 + HubDeduplicator.kt:69-94 + HubRepository.openItem (L624-708 四层重入) 已完整运行。受通知机制限制保留四大物理边界：原 App/PC 自发盲区、PC 静音/划掉后读信失步、无 shortcutId 旧应用意图过期退化、语音/表情包盲区。"
+        },
+
+        // 09. Priority Hub, Level 1 Alerts & Semantic Routing (3)
+        {
+          id: "F46", domain: "priority_route", phase: "P2",
+          name: "Priority Hub 四大启发式自动学习算法与长按手动规则训练",
+          bb10: "自动将 ①同姓氏家人、②高频核心联系人、③机主主动发起/已回复会话跟进、④高重要度邮件汇入 Priority，并支持长按手动升降级训练规则。",
+          tier: "A", status: "partial",
+          summary: "左抽屉与底栏 Priority 视图已上线，但目前仅按通知级别静态打标；基于本地联系人/通话/短信频次与 hub_priority_rules 表可 100% 复刻。",
+          evidence: "当前 HubNotificationListenerService.kt:268 仅做静态分类。利用 ContactsContract.Profile 姓氏匹配、本地交互频次统计、replied_conversations 追踪表及长按“加入/移出 Priority”规则表即可零隐私外泄实现（外部邮件重要度靠 IMPORTANCE_HIGH 近似映射）。"
+        },
+        {
+          id: "F47", domain: "priority_route", phase: "P1",
+          name: "Level 1 Alerts 专属强提醒 (穿透系统勿扰 DND + 专属铃声震动 + 7色物理彩灯)",
+          bb10: "命中 Priority 或 VIP 规则的消息触发 Level 1 强提醒，穿透静音/睡眠勿扰模式播放专属铃声震动并闪烁特定颜色物理 LED。",
+          tier: "B", status: "unimplemented",
+          summary: "P26 具备真实三色 GPIO RGB 物理灯；为 BB10Launcher 预授 ACCESS_NOTIFICATION_POLICY 建立 setBypassDnd(true) 通道即可完整实现。",
+          evidence: "结合 q30_v1_factory.dts GPIO 46/48/49 7 纯色休眠闪烁能力与特权 Bypass-DND NotificationChannel，可在 Android 17 上 100% 还原 Level 1 VIP 穿透提醒。"
+        },
+        {
+          id: "F48", domain: "priority_route", phase: "已落地",
+          name: "Android 非通信类通知四路语义分流与四级持久化生命周期",
+          bb10: "严守纯粹通信收件箱边界：音乐归快捷面板、传输进度走胶囊提示、蓝牙配对弹系统确认框，绝不让后台服务或失效通知污染 Hub。",
+          tier: "B", status: "implemented",
+          summary: "配对模态框、传输进度胶囊、媒体/前台服务完全抑制、Captive Portal 瞬态自动物理清理四路分流已在 BB10Launcher+SystemUI 完美落地。",
+          evidence: "notification/BB10NotificationRouter.kt、BB10RuntimeNotificationManager.kt、SystemUI/.../BB10NotificationClassifier.kt、BB10MediaPlaybackTracker.kt 及 HubDatabaseHelper.kt (EPHEMERAL_AUTO_REMOVE)。"
+        },
+
+        // 10. BlackBerry Balance vs Android Work Profile (2)
+        {
+          id: "F49", domain: "balance_work", phase: "已落地",
+          name: "Balance 对标 (一)：Personal + Work Profile 跨空间统一时间线、公文包角标与安全拉起",
+          bb10: "个人与企业加密空间应用彻底隔离，但 Hub 可在同一视图汇聚个人与工作消息（带企业徽章，左抽屉分列过滤），点击精准在对应空间打开。",
+          tier: "B", status: "implemented",
+          summary: "依托 Android 17 FLAG_SYSTEM 豁免企业跨空间通知限制，COL_USER_ID 分流、公文包角标叠加与跨 UserHandle 精准拉起已完整跑通！",
+          evidence: "AOSP 17 ManagedServices.java:2299 (if (this.isSystem) return true;) 豁免 MDM 限制；HubNotificationListenerService.kt:236 记录 userId，IconLoader.kt:356 叠加 getUserBadgedIcon 公文包，HubRepository.kt:739 凭 INTERACT_ACROSS_USERS_FULL 跨空间启动。"
+        },
+        {
+          id: "F50", domain: "balance_work", phase: "P1",
+          name: "Balance 对标 (二)：企业 DPM 防泄漏硬隔离加固 (剪贴板阻断/防截屏/工作锁遮罩) 与企业日程融合",
+          bb10: "严禁企业消息复制粘贴至个人空间、支持管理员禁截屏、工作空间休眠/上锁时隐藏工作正文，同时受控合并工作日程至下拉面板。",
+          tier: "B", status: "unimplemented",
+          summary: "审计发现当前 User 0 详情页复制 User 10+ 文本会绕过 MDM 剪贴板限制；需补齐 DISALLOW_CROSS_PROFILE_COPY_PASTE 校验与 ENTERPRISE_CONTENT_URI。",
+          evidence: "LauncherActivity.kt:1565 当前直接写 User 0 剪贴板。P1 加固：① item.userId != 0 时校验 hasUserRestriction(DISALLOW_CROSS_PROFILE_COPY_PASTE) 或用 createContextAsUser 写工作剪贴板；② 联动 FLAG_SECURE 与 isQuietModeEnabled/isDeviceLocked 正文遮罩；③ 接入 CalendarContract.Instances.ENTERPRISE_CONTENT_URI 合规合并工作会议。"
+        }
+      ];
+
+      // State
+      const state = {
+        activeTab: "overview",
+        tier: "ALL",
+        status: "ALL",
+        domain: "ALL",
+        search: "",
+        expandedIds: new Set(),
+        expandAll: false
+      };
+
+      // Utility: HTML escape
+      function esc(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function getDomainName(domainId) {
+        const found = DOMAINS.find(function (d) { return d.id === domainId; });
+        return found ? found.name : domainId;
+      }
+
+      // 1. Populate KPI Numbers, Cross-Tab Matrix & 10-Domain Bars from canonical FEATURES
+      function initDashboardStats() {
+        const tierCounts = { A: 0, B: 0, C: 0, D: 0 };
+        const statusCounts = { implemented: 0, partial: 0, unimplemented: 0 };
+        const cross = {
+          A: { implemented: 0, partial: 0, unimplemented: 0 },
+          B: { implemented: 0, partial: 0, unimplemented: 0 },
+          C: { implemented: 0, partial: 0, unimplemented: 0 },
+          D: { implemented: 0, partial: 0, unimplemented: 0 }
+        };
+
+        FEATURES.forEach(function (f) {
+          tierCounts[f.tier]++;
+          statusCounts[f.status]++;
+          cross[f.tier][f.status]++;
+        });
+
+        document.getElementById("kpi-tier-a").textContent = String(tierCounts.A);
+        document.getElementById("kpi-tier-b").textContent = String(tierCounts.B);
+        document.getElementById("kpi-tier-c").textContent = String(tierCounts.C);
+        document.getElementById("kpi-tier-d").textContent = String(tierCounts.D);
+        document.getElementById("kpi-status-done").textContent = String(statusCounts.implemented);
+        document.getElementById("kpi-status-partial").textContent = String(statusCounts.partial);
+        document.getElementById("kpi-status-todo").textContent = String(statusCounts.unimplemented);
+
+        // Render 4x3 Cross Matrix
+        const matrixBody = document.getElementById("cross-matrix-body");
+        const tiers = ["A", "B", "C", "D"];
+        let matrixHtml = "";
+        tiers.forEach(function (t) {
+          const row = cross[t];
+          const sum = row.implemented + row.partial + row.unimplemented;
+          matrixHtml +=
+            "<tr>" +
+              "<td class=\"py-2.5 pr-2 font-sans\">" +
+                "<button type=\"button\" data-cell-tier=\"" + t + "\" data-cell-status=\"ALL\" class=\"px-2 py-0.5 rounded border font-semibold hover:opacity-85 " + TIER_META[t].cls + "\">Tier " + t + "</button>" +
+              "</td>" +
+              "<td class=\"py-2.5 px-2 text-center\">" +
+                "<button type=\"button\" data-cell-tier=\"" + t + "\" data-cell-status=\"implemented\" class=\"px-2 py-0.5 rounded hover:bg-[var(--sidebar)] text-[var(--success)] font-semibold\">" + row.implemented + "</button>" +
+              "</td>" +
+              "<td class=\"py-2.5 px-2 text-center\">" +
+                "<button type=\"button\" data-cell-tier=\"" + t + "\" data-cell-status=\"partial\" class=\"px-2 py-0.5 rounded hover:bg-[var(--sidebar)] text-[var(--warning)] font-semibold\">" + row.partial + "</button>" +
+              "</td>" +
+              "<td class=\"py-2.5 px-2 text-center\">" +
+                "<button type=\"button\" data-cell-tier=\"" + t + "\" data-cell-status=\"unimplemented\" class=\"px-2 py-0.5 rounded hover:bg-[var(--sidebar)] text-[var(--muted-foreground)] font-semibold\">" + row.unimplemented + "</button>" +
+              "</td>" +
+              "<td class=\"py-2.5 pl-2 text-right font-bold text-[var(--foreground)]\">" + sum + "</td>" +
+            "</tr>";
+        });
+        matrixHtml +=
+          "<tr class=\"border-t border-[var(--border)] font-bold text-[var(--foreground)]\">" +
+            "<td class=\"py-2.5 pr-2 font-sans\">合计 (100%)</td>" +
+            "<td class=\"py-2.5 px-2 text-center text-[var(--success)]\">" + statusCounts.implemented + "</td>" +
+            "<td class=\"py-2.5 px-2 text-center text-[var(--warning)]\">" + statusCounts.partial + "</td>" +
+            "<td class=\"py-2.5 px-2 text-center text-[var(--muted-foreground)]\">" + statusCounts.unimplemented + "</td>" +
+            "<td class=\"py-2.5 pl-2 text-right\">" + FEATURES.length + "</td>" +
+          "</tr>";
+        matrixBody.innerHTML = matrixHtml;
+
+        // Populate Domain Select & 10-Domain Bars
+        const domainSelect = document.getElementById("filter-domain");
+        const domainBars = document.getElementById("domain-bars-container");
+        let barsHtml = "";
+
+        DOMAINS.forEach(function (d) {
+          const items = FEATURES.filter(function (f) { return f.domain === d.id; });
+          const total = items.length;
+          const done = items.filter(function (f) { return f.status === "implemented"; }).length;
+          const part = items.filter(function (f) { return f.status === "partial"; }).length;
+          const donePct = Math.round((done / total) * 100);
+          const partPct = Math.round((part / total) * 100);
+
+          const opt = document.createElement("option");
+          opt.value = d.id;
+          opt.textContent = d.name + " (" + total + ")";
+          domainSelect.appendChild(opt);
+
+          barsHtml +=
+            "<button type=\"button\" data-jump-domain=\"" + d.id + "\" class=\"p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--sidebar)] hover:border-[var(--primary)] text-left space-y-1.5 transition-colors\">" +
+              "<div class=\"flex items-center justify-between gap-2\">" +
+                "<span class=\"font-medium text-[var(--foreground)] truncate\">" + esc(d.name) + "</span>" +
+                "<span class=\"font-mono tabular-nums text-[var(--muted-foreground)] shrink-0\">" + (done + part) + "/" + total + " 已触达</span>" +
+              "</div>" +
+              "<div class=\"w-full h-2 rounded-full overflow-hidden flex bg-[var(--card)] border border-[var(--card-border)]\">" +
+                "<div style=\"width:" + donePct + "%; background-color: var(--success);\"></div>" +
+                "<div style=\"width:" + partPct + "%; background-color: var(--warning);\"></div>" +
+              "</div>" +
+            "</button>";
+        });
+        domainBars.innerHTML = barsHtml;
+      }
+
+      // 2. Tab Switching
+      function switchTab(tabId) {
+        state.activeTab = tabId;
+        document.querySelectorAll(".tab-panel").forEach(function (panel) {
+          panel.classList.toggle("hidden", panel.id !== "tab-" + tabId);
+        });
+        document.querySelectorAll(".nav-tab-btn").forEach(function (btn) {
+          const isMatch = btn.getAttribute("data-tab-target") === tabId;
+          btn.classList.toggle("tab-btn-active", isMatch);
+          btn.classList.toggle("tab-btn-inactive", !isMatch);
+        });
+      }
+
+      // 3. Sync Filter UI Controls
+      function syncFilterButtons() {
+        document.querySelectorAll(".tier-filter-btn").forEach(function (btn) {
+          const active = btn.getAttribute("data-filter-tier") === state.tier;
+          btn.classList.toggle("chip-active", active);
+          btn.classList.toggle("chip-inactive", !active);
+        });
+        document.querySelectorAll(".status-filter-btn").forEach(function (btn) {
+          const active = btn.getAttribute("data-filter-status") === state.status;
+          btn.classList.toggle("chip-active", active);
+          btn.classList.toggle("chip-inactive", !active);
+        });
+        document.getElementById("filter-domain").value = state.domain;
+        document.getElementById("filter-search").value = state.search;
+
+        // Mobile active filter badge count
+        let activeCount = 0;
+        if (state.tier !== "ALL") activeCount++;
+        if (state.status !== "ALL") activeCount++;
+        if (state.domain !== "ALL") activeCount++;
+        const badge = document.getElementById("mobile-active-filter-badge");
+        badge.textContent = activeCount === 0 ? "全部" : ("已选 " + activeCount);
+      }
+
+      // 4. Render Filtered Table
+      function renderTable() {
+        const q = state.search.trim().toLowerCase();
+        const filtered = FEATURES.filter(function (f) {
+          if (state.tier !== "ALL" && f.tier !== state.tier) return false;
+          if (state.status !== "ALL" && f.status !== state.status) return false;
+          if (state.domain !== "ALL" && f.domain !== state.domain) return false;
+          if (q) {
+            const haystack = (
+              f.id + " " + f.name + " " + getDomainName(f.domain) + " " +
+              f.bb10 + " " + f.summary + " " + f.evidence + " " + f.phase + " Tier " + f.tier
+            ).toLowerCase();
+            if (haystack.indexOf(q) === -1) return false;
+          }
+          return true;
+        });
+
+        document.getElementById("filter-result-count").textContent = String(filtered.length);
+        const tbody = document.getElementById("feature-table-body");
+        const emptyState = document.getElementById("feature-empty-state");
+
+        if (filtered.length === 0) {
+          tbody.innerHTML = "";
+          emptyState.classList.remove("hidden");
+          return;
+        }
+        emptyState.classList.add("hidden");
+
+        let html = "";
+        filtered.forEach(function (f) {
+          const tMeta = TIER_META[f.tier];
+          const sMeta = STATUS_META[f.status];
+          const isOpen = state.expandAll || state.expandedIds.has(f.id);
+
+          html +=
+            "<tr data-row-id=\"" + f.id + "\" class=\"feature-row cursor-pointer hover:bg-[var(--sidebar)] transition-colors align-top\">" +
+              "<td class=\"py-3 px-3.5 space-y-1\">" +
+                "<div class=\"flex items-center gap-1.5\">" +
+                  "<span class=\"font-mono font-bold text-[var(--primary)]\">" + esc(f.id) + "</span>" +
+                  "<span class=\"px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--card-border)] text-[var(--muted-foreground)]\">" + esc(getDomainName(f.domain)) + "</span>" +
+                "</div>" +
+                "<div class=\"font-semibold text-[var(--foreground)] leading-snug\">" + esc(f.name) + "</div>" +
+              "</td>" +
+              "<td class=\"py-3 px-3 text-[var(--muted-foreground)] leading-relaxed\">" + esc(f.bb10) + "</td>" +
+              "<td class=\"py-3 px-3\">" +
+                "<span class=\"inline-block px-2 py-1 rounded border font-semibold " + tMeta.cls + "\">" + esc(tMeta.badge) + "</span>" +
+              "</td>" +
+              "<td class=\"py-3 px-3 space-y-1.5\">" +
+                "<div><span class=\"inline-block px-2 py-0.5 rounded border font-semibold " + sMeta.cls + "\">" + esc(sMeta.label) + "</span></div>" +
+                "<div class=\"text-[var(--muted-foreground)] font-mono\">路线: " + esc(f.phase) + "</div>" +
+              "</td>" +
+              "<td class=\"py-3 px-3.5 space-y-1.5 leading-relaxed\">" +
+                "<div class=\"text-[var(--foreground)]\">" + esc(f.summary) + "</div>" +
+                "<div class=\"text-[var(--primary)] font-medium\">" + (isOpen ? "▾ 收起源码与设备树实证" : "▸ 展开 P26 代码与 Android 17 实证") + "</div>" +
+              "</td>" +
+            "</tr>" +
+            "<tr class=\"" + (isOpen ? "" : "hidden ") + "bg-[var(--sidebar)]\">" +
+              "<td colspan=\"5\" class=\"px-4 py-3 border-l-2 border-[var(--primary)] text-xs leading-relaxed\">" +
+                "<div class=\"flex flex-wrap items-center gap-2 mb-1 font-semibold text-[var(--foreground)]\">" +
+                  "<span>[" + esc(f.id) + " 源码与平台审计实证]</span>" +
+                  "<span class=\"font-mono text-[var(--muted-foreground)]\">演进阶段：" + esc(f.phase) + "</span>" +
+                "</div>" +
+                "<p class=\"text-[var(--muted-foreground)]\">" + esc(f.evidence) + "</p>" +
+              "</td>" +
+            "</tr>";
+        });
+
+        tbody.innerHTML = html;
+      }
+
+      // Helper: Jump to Tab 2 with specific filter preset
+      function jumpToMatrix(opts) {
+        state.tier = opts.tier || "ALL";
+        state.status = opts.status || "ALL";
+        state.domain = opts.domain || "ALL";
+        state.search = "";
+        syncFilterButtons();
+        renderTable();
+        switchTab("matrix");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+
+      // Bind Events
+      function bindEvents() {
+        // Section Tabs
+        document.querySelectorAll(".nav-tab-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            switchTab(btn.getAttribute("data-tab-target"));
+          });
+        });
+
+        // KPI Tier Jump Cards
+        document.querySelectorAll(".kpi-jump-card").forEach(function (card) {
+          card.addEventListener("click", function () {
+            jumpToMatrix({ tier: card.getAttribute("data-jump-tier") });
+          });
+        });
+
+        // Status Jump Pills
+        document.querySelectorAll(".status-jump-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            jumpToMatrix({ status: btn.getAttribute("data-jump-status") });
+          });
+        });
+
+        // Cross Matrix Cell Clicks & Domain Bar Clicks (delegated)
+        document.getElementById("cross-matrix-body").addEventListener("click", function (e) {
+          const btn = e.target.closest("[data-cell-tier]");
+          if (!btn) return;
+          jumpToMatrix({
+            tier: btn.getAttribute("data-cell-tier"),
+            status: btn.getAttribute("data-cell-status")
+          });
+        });
+
+        document.getElementById("domain-bars-container").addEventListener("click", function (e) {
+          const btn = e.target.closest("[data-jump-domain]");
+          if (!btn) return;
+          jumpToMatrix({ domain: btn.getAttribute("data-jump-domain") });
+        });
+
+        // Mobile Filter Panel Toggle (<640px)
+        const mobileToggle = document.getElementById("mobile-filter-toggle");
+        const mobilePanel = document.getElementById("mobile-filter-panel");
+        mobileToggle.addEventListener("click", function () {
+          const willOpen = mobilePanel.classList.contains("hidden");
+          mobilePanel.classList.toggle("hidden", !willOpen);
+          mobileToggle.setAttribute("aria-expanded", String(willOpen));
+        });
+
+        // Tier Filter Buttons
+        document.querySelectorAll(".tier-filter-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            state.tier = btn.getAttribute("data-filter-tier");
+            syncFilterButtons();
+            renderTable();
+          });
+        });
+
+        // Status Filter Buttons
+        document.querySelectorAll(".status-filter-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            state.status = btn.getAttribute("data-filter-status");
+            syncFilterButtons();
+            renderTable();
+          });
+        });
+
+        // Domain Select
+        document.getElementById("filter-domain").addEventListener("change", function (e) {
+          state.domain = e.target.value;
+          syncFilterButtons();
+          renderTable();
+        });
+
+        // Live Keyword Search
+        document.getElementById("filter-search").addEventListener("input", function (e) {
+          state.search = e.target.value;
+          renderTable();
+        });
+
+        // Expand / Collapse All Evidence
+        const expandAllBtn = document.getElementById("btn-expand-all");
+        expandAllBtn.addEventListener("click", function () {
+          state.expandAll = !state.expandAll;
+          if (!state.expandAll) state.expandedIds.clear();
+          expandAllBtn.textContent = state.expandAll ? "收起全部代码实证" : "展开全部代码实证";
+          renderTable();
+        });
+
+        // Reset Filters
+        document.getElementById("btn-reset-filters").addEventListener("click", function () {
+          state.tier = "ALL";
+          state.status = "ALL";
+          state.domain = "ALL";
+          state.search = "";
+          syncFilterButtons();
+          renderTable();
+        });
+
+        // Table Row Click to Toggle Evidence
+        document.getElementById("feature-table-body").addEventListener("click", function (e) {
+          const row = e.target.closest(".feature-row");
+          if (!row) return;
+          const id = row.getAttribute("data-row-id");
+          if (state.expandAll) {
+            state.expandAll = false;
+            FEATURES.forEach(function (item) {
+              if (item.id !== id) state.expandedIds.add(item.id);
+            });
+            expandAllBtn.textContent = "展开全部代码实证";
+          } else if (state.expandedIds.has(id)) {
+            state.expandedIds.delete(id);
+          } else {
+            state.expandedIds.add(id);
+          }
+          renderTable();
+        });
+      }
+
+      initDashboardStats();
+      syncFilterButtons();
+      renderTable();
+      bindEvents();
+    })();
+  </script>
+</body>
+</html>

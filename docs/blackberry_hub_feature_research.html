@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlackBerry Hub 全景功能调研报告（BB10 &amp; Android Hub+）</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f6f8fa;
+      --content: #ffffff;
+      --card: #ffffff;
+      --sidebar: #f1f5f9;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --code-foreground: #0369a1;
+      --primary: #0077b6;
+      --primary-foreground: #ffffff;
+      --secondary: #e2e8f0;
+      --secondary-foreground: #0f172a;
+      --accent: #e0f2fe;
+      --link: #0284c7;
+      --success: #15803d;
+      --warning: #b45309;
+      --error: #b91c1c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0b0f17;
+        --content: #111827;
+        --card: #131b26;
+        --sidebar: #1c2636;
+        --border: #2e3c51;
+        --card-border: #243042;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --code-foreground: #38bdf8;
+        --primary: #38bdf8;
+        --primary-foreground: #062033;
+        --secondary: #1e293b;
+        --secondary-foreground: #f1f5f9;
+        --accent: #1e3a5f;
+        --link: #38bdf8;
+        --success: #4ade80;
+        --warning: #fbbf24;
+        --error: #f87171;
+      }
+    }
+    html, body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: var(--code-foreground);
+      background-color: var(--sidebar);
+      border: 1px solid var(--card-border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 12px;
+    }
+  </style>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <script>
+    if (typeof window.tailwind === "undefined") {
+      var twFallback = document.createElement("script");
+      twFallback.src = "https://cdn.tailwindcss.com";
+      document.head.appendChild(twFallback);
+    }
+  </script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6 min-w-0">
+
+    <!-- Top Hero Header -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 sm:p-6 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="space-y-1.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <span class="px-2.5 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)]">产品与架构深度调研</span>
+            <span class="px-2.5 py-0.5 rounded-full border border-[var(--border)] text-[var(--muted-foreground)]">BB10 OS 10.0 – 10.3.3</span>
+            <span class="px-2.5 py-0.5 rounded-full border border-[var(--border)] text-[var(--muted-foreground)]">Android BlackBerry Hub+ Suite</span>
+          </div>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">
+            BlackBerry Hub 全景功能调研与跨代演进报告
+          </h1>
+          <p class="text-sm text-[var(--muted-foreground)] leading-relaxed max-w-3xl">
+            完整拆解黑莓两代核心通信中枢：从 <strong>BlackBerry 10 系统级 Flow &amp; Peek 统一 PIM 收件箱</strong>，到后期 <strong>Android 平台 BlackBerry Hub+ Inbox &amp; Services</strong> 的沙箱适配、功能创新与权限演进。
+          </p>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full lg:w-auto text-xs">
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg px-3 py-2">
+            <div class="text-[var(--muted-foreground)]">覆盖系统世代</div>
+            <div class="text-sm font-bold mt-0.5">2 大平台 / 9 年</div>
+          </div>
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg px-3 py-2">
+            <div class="text-[var(--muted-foreground)]">核心通信通道</div>
+            <div class="text-sm font-bold mt-0.5">15+ 协议与社交源</div>
+          </div>
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg px-3 py-2">
+            <div class="text-[var(--muted-foreground)]">标志性效率手势</div>
+            <div class="text-sm font-bold mt-0.5">8 类触控手势</div>
+          </div>
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg px-3 py-2">
+            <div class="text-[var(--muted-foreground)]">全键盘单键热键</div>
+            <div class="text-sm font-bold mt-0.5">18+ 物理快捷键</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs + Global Search -->
+      <div class="pt-3 border-t border-[var(--card-border)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <nav id="tab-nav" class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1 md:pb-0 text-xs font-medium" aria-label="章节切换">
+          <button data-tab="all" class="tab-btn px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] transition">全部章节</button>
+          <button data-tab="overview" class="tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">1. 架构与版本演进</button>
+          <button data-tab="bb10" class="tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">2. BB10 原生 Hub</button>
+          <button data-tab="android" class="tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">3. Android Hub+</button>
+          <button data-tab="matrix" class="tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">4. 跨代对比矩阵</button>
+          <button data-tab="shortcuts" class="tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">5. 键盘与手势速查</button>
+          <button data-tab="takeaways" class="tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">6. 架构边界与启示</button>
+        </nav>
+        <div class="relative w-full md:w-64 shrink-0">
+          <input
+            id="global-search"
+            type="search"
+            placeholder="搜索功能、手势、快捷键 (如 Snooze / S/MIME)..."
+            class="w-full px-3 py-1.5 rounded-lg bg-[var(--sidebar)] border border-[var(--border)] text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none focus:border-[var(--primary)]"
+          />
+        </div>
+      </div>
+      <div id="search-status" class="hidden text-xs text-[var(--muted-foreground)]"></div>
+    </header>
+
+    <!-- SECTION 1: OVERVIEW & ARCHITECTURE EVOLUTION -->
+    <section data-section="overview" class="doc-section space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold tracking-tight">一、设计哲学、底层架构与版本演进脉络</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">2013 QNX/Cascades → 2015+ Android Hub+</span>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4 search-card">
+        <h3 class="text-base font-semibold">核心设计哲学：“去应用化（App-less）”的统一事件时间线</h3>
+        <p class="text-sm text-[var(--muted-foreground)] leading-relaxed">
+          传统智能手机以<strong>孤立的应用（App Silos）</strong>为单位组织通信：用户必须先解锁回到桌面、寻找带角标的图标、点进邮件或聊天软件、处理后再退出切往下一个应用。BlackBerry Hub 的本质是将<strong>“人、时间与通信动作”</strong>从具体应用容器中剥离出来——所有邮件、短信、通话记录、即时消息、日程邀约与社交提醒汇聚于同一条按时间倒序排列的持久化流中，配合系统级手势实现<strong>“随处可窥视（Peek）、行内即处理（Triage）、零跳转回原任务（Flow）”</strong>。
+        </p>
+
+        <!-- Dual Architecture SVG Diagram -->
+        <div class="w-full overflow-x-auto pt-2">
+          <svg viewBox="0 0 920 290" class="w-full min-w-[680px] h-auto" role="img" aria-label="BB10 与 Android BlackBerry Hub 架构对比图">
+            <!-- Left Box: BB10 Architecture -->
+            <rect x="10" y="12" width="435" height="266" rx="12" fill="var(--sidebar)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="28" y="38" fill="var(--foreground)" font-size="14" font-weight="700">BB10 原生系统级架构 (OS 10.0 – 10.3.3)</text>
+            <text x="28" y="56" fill="var(--muted-foreground)" font-size="12">窗口管理器与底层 PIM 数据库深度耦合，常驻零启动延迟</text>
+
+            <rect x="28" y="72" width="398" height="42" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="42" y="91" fill="var(--primary)" font-size="12" font-weight="700">全局交互层：Cascades UI + 系统级 Flow &amp; Peek 合成器</text>
+            <text x="42" y="107" fill="var(--muted-foreground)" font-size="12">任意应用底部上滑右移实时裁剪露出底层常驻 Hub 表面</text>
+
+            <rect x="28" y="126" width="398" height="46" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="42" y="145" fill="var(--foreground)" font-size="12" font-weight="700">统一数据底座：QNX Native PIM Services (统一账户与消息库)</text>
+            <text x="42" y="162" fill="var(--muted-foreground)" font-size="12">统一存储会话状态、Unseen Splat 标记、Priority 学习权重与双分区策略</text>
+
+            <rect x="28" y="184" width="192" height="78" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="40" y="204" fill="var(--foreground)" font-size="12" font-weight="700">原生协议守护进程</text>
+            <text x="40" y="222" fill="var(--muted-foreground)" font-size="12">• EAS / IMAP / POP3 / S/MIME</text>
+            <text x="40" y="239" fill="var(--muted-foreground)" font-size="12">• SMS/MMS / 通话记录 / 语音信箱</text>
+            <text x="40" y="255" fill="var(--muted-foreground)" font-size="12">• BBM / PIN-to-PIN 内联会话</text>
+
+            <rect x="234" y="184" width="192" height="78" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="246" y="204" fill="var(--foreground)" font-size="12" font-weight="700">Headless 社交插件与 Balance</text>
+            <text x="246" y="222" fill="var(--muted-foreground)" font-size="12">• 无头后台服务直写 PIM 管道</text>
+            <text x="246" y="239" fill="var(--muted-foreground)" font-size="12">• Invoke 框架无缝唤起/内嵌卡片</text>
+            <text x="246" y="255" fill="var(--muted-foreground)" font-size="12">• BlackBerry Balance 公私双空间</text>
+
+            <!-- Right Box: Android Hub+ Architecture -->
+            <rect x="475" y="12" width="435" height="266" rx="12" fill="var(--sidebar)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="493" y="38" fill="var(--foreground)" font-size="14" font-weight="700">Android 应用层套件架构 (Priv / KEY2 / Hub+)</text>
+            <text x="493" y="56" fill="var(--muted-foreground)" font-size="12">受限于 Android 沙箱，采用“内置邮件协议栈 + 通知监听桥接”双引擎</text>
+
+            <rect x="493" y="72" width="398" height="42" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="507" y="91" fill="var(--primary)" font-size="12" font-weight="700">应用交互层：Hub+ Inbox Activity + 侧边 Productivity Tab</text>
+            <text x="507" y="107" fill="var(--muted-foreground)" font-size="12">悬浮侧边滑块与桌面 Pop-up Widget 替代系统级底部 Peek 手势</text>
+
+            <rect x="493" y="126" width="398" height="46" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="507" y="145" fill="var(--foreground)" font-size="12" font-weight="700">基础服务底座：BlackBerry Hub+ Services (跨应用账户与订阅中枢)</text>
+            <text x="507" y="162" fill="var(--muted-foreground)" font-size="12">统一管理账户凭据、Custom Views 规则、Snooze 地理/Wi-Fi 触发器</text>
+
+            <rect x="493" y="184" width="192" height="78" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="505" y="204" fill="var(--foreground)" font-size="12" font-weight="700">引擎 A：内置完整邮件客户端</text>
+            <text x="505" y="222" fill="var(--muted-foreground)" font-size="12">• EAS / OAuth2 / IMAP / POP3</text>
+            <text x="505" y="239" fill="var(--muted-foreground)" font-size="12">• 完整文件夹同步与 S/MIME</text>
+            <text x="505" y="255" fill="var(--muted-foreground)" font-size="12">• 原生日历会议邀约响应</text>
+
+            <rect x="699" y="184" width="192" height="78" rx="8" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="711" y="204" fill="var(--foreground)" font-size="12" font-weight="700">引擎 B：Android 通知桥接器</text>
+            <text x="711" y="222" fill="var(--muted-foreground)" font-size="12">• NotificationListener 抓取通知</text>
+            <text x="711" y="239" fill="var(--muted-foreground)" font-size="12">• RemoteInput 行内快捷回复</text>
+            <text x="711" y="255" fill="var(--muted-foreground)" font-size="12">• PendingIntent 跳转原社交 App</text>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Version Milestones Grid -->
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 search-card">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--primary)]">BB10 OS 10.0 – 10.1 (2013)</span>
+            <span class="text-[var(--muted-foreground)]">Z10 / Q10 / Q5</span>
+          </div>
+          <div class="text-sm font-semibold">奠定 Flow &amp; Peek 与全键盘热键</div>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1 leading-relaxed list-disc pl-4">
+            <li>确立桌面最左侧固定系统层 + 全局底部上滑右拉 Peek 手势。</li>
+            <li>邮件、短信、BBM、通话记录与第三方无头社交服务统一落库。</li>
+            <li>10.1 引入<strong>双指捏合过滤（Pinch-to-Filter）</strong>、PIN 直达消息以及 Q10 经典单键物理快捷键体系。</li>
+          </ul>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 search-card">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--primary)]">BB10 OS 10.2 – 10.2.1 (2013–2014)</span>
+            <span class="text-[var(--muted-foreground)]">Z30</span>
+          </div>
+          <div class="text-sm font-semibold">Priority Hub 与全局附件中心</div>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1 leading-relaxed list-disc pl-4">
+            <li>推出<strong>Priority Hub（智能重要收件箱）</strong>，自动学习高频与同姓氏重要联系人并支持手动调教规则。</li>
+            <li>新增<strong>Attachment View（全局附件视图）</strong>，跨邮件集中检索所有收发文档图片。</li>
+            <li>顶部 Instant Preview 浮窗支持在任意界面直接内联回复短信/BBM。</li>
+          </ul>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 search-card">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--primary)]">BB10 OS 10.3 – 10.3.3 (2014–2016)</span>
+            <span class="text-[var(--muted-foreground)]">Passport / Classic</span>
+          </div>
+          <div class="text-sm font-semibold">Instant Actions 与现代扁平视觉定型</div>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1 leading-relaxed list-disc pl-4">
+            <li>确立浅灰顶栏 + <code>#0092CC</code> 4dp 蓝线 + 底部五槽操作栏（居中圆形撰写钮）视觉规范。</li>
+            <li>引入<strong>Instant Actions（列表行内快捷操作）</strong>：无需点开即可一键归档文件夹、标旗、删除或接受会议邀请。</li>
+            <li>支持一键下载单封邮件全部附件、空闲超时自动复位至默认视图。</li>
+          </ul>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 search-card">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--primary)]">Android 初代移植 (2015–2016)</span>
+            <span class="text-[var(--muted-foreground)]">Priv / DTEK50 / DTEK60</span>
+          </div>
+          <div class="text-sm font-semibold">左右滑手势、Snooze 与侧边效率栏</div>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1 leading-relaxed list-disc pl-4">
+            <li>首创<strong>Snooze（延后提醒）</strong>：支持按时间、到达地理位置（家/公司）或连接特定 Wi-Fi 重新唤醒消息。</li>
+            <li>将行内按钮进化为<strong>可定制左右滑动手势（Swipe Left/Right）</strong>。</li>
+            <li>配合系统悬浮<strong>Productivity Tab（侧边效率抽屉）</strong>在任意 Android 应用内侧滑速览未读 Hub。</li>
+          </ul>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 search-card">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--primary)]">Hub+ Suite 开放生态 (2016–2018)</span>
+            <span class="text-[var(--muted-foreground)]">KEYone / Motion / KEY2 / Play Store</span>
+          </div>
+          <div class="text-sm font-semibold">无限自定义视图与全 Android 机型上架</div>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1 leading-relaxed list-disc pl-4">
+            <li>解耦为 <code>Hub+ Services</code> 与 <code>Hub+ Inbox</code>，开放给所有 Android 6.0+ 手机订阅使用。</li>
+            <li>推出<strong>Custom Views（多套自定义过滤视图）</strong>，取代单一 Priority Hub，支持布尔条件组合与独立桌面小部件。</li>
+            <li>新增<strong>账户色彩编码（Color Coding）</strong>、会话静音（Mute Thread）与建议快捷回复。</li>
+          </ul>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2 search-card">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-[var(--primary)]">后期合规与深色演进 (2019–2022+)</span>
+            <span class="text-[var(--muted-foreground)]">Android 9 / 10 / 11+</span>
+          </div>
+          <div class="text-sm font-semibold">Dark Theme 与 Play Store 权限收缩</div>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1 leading-relaxed list-disc pl-4">
+            <li>2019 年全面适配 <strong>OLED 深色模式（Dark Theme）</strong> 与 Microsoft 365 现代 OAuth2 认证。</li>
+            <li>受 Google Play 2019 严控非默认应用申请 <code>SMS / Call_Log</code> 权限影响，Play 版被迫缩减原生短信/通话记录直管能力，转向纯通知捕获架构。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: BB10 NATIVE HUB DEEP DIVE -->
+    <section data-section="bb10" class="doc-section space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold tracking-tight">二、BlackBerry 10 原生 Hub 具体功能全景拆解</h2>
+        <span class="text-xs px-2.5 py-0.5 rounded-full bg-[var(--sidebar)] border border-[var(--border)] text-[var(--muted-foreground)]">基准版本：BB10 OS 10.3.x</span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+        <!-- 2.1 Peek & Splat -->
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold">2.1 两段式 Flow &amp; Peek 与小红花（Splat）状态机</h3>
+            <span class="text-xs text-[var(--primary)] font-medium">系统级交互</span>
+          </div>
+          <ul class="text-xs sm:text-sm text-[var(--muted-foreground)] space-y-2 leading-relaxed">
+            <li><strong class="text-[var(--foreground)]">第一段（垂直上滑 Peek 窥视）</strong>：在任意应用或桌面从屏幕底边框上滑，当前应用窗口平滑缩放上抬，左侧暗色沟槽滑出总通知铃铛与分类未读图标（邮件、短信、聊天、未接来电），顶部状态栏自动显示精确电量百分比，短暂悬停后浮现双行黑底日期栏。若无新重要通知，手指下滑即刻无缝回到原应用。</li>
+            <li><strong class="text-[var(--foreground)]">第二段（向右折转侧拉 Hub 预览）</strong>：手指不离开屏幕继续向右横移，实时揭开底层的 BlackBerry Hub 列表（保留顶部 <code>BlackBerry Hub</code> 标题栏与蓝线），可在半屏宽度下直接阅读新消息标题与摘要；松手过半即进入完整 Hub，左拉回退则恢复原应用。</li>
+            <li><strong class="text-[var(--foreground)]">Unseen（未见红星 Splat <code>*</code>）vs. Unread（未读）双态分离</strong>：黑莓严格区分“新到达且用户尚未扫过列表（Unseen）”与“用户已打开过 Hub 列表但尚未点开阅读（Unread）”。只有 Unseen 态才点亮左上角/左下角抽屉上的<strong>小红花（Red Splat <code>*</code>）</strong>与物理红色呼吸灯；一旦进入或扫过列表，全局 Splat 即熄灭，仅保留单条消息的粗体标题与彩色类型图标，彻底消除传统角标焦虑。</li>
+          </ul>
+        </article>
+
+        <!-- 2.2 Channels & Balance -->
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold">2.2 全通道账户融合与 BlackBerry Balance 双空间</h3>
+            <span class="text-xs text-[var(--primary)] font-medium">PIM 数据底座</span>
+          </div>
+          <ul class="text-xs sm:text-sm text-[var(--muted-foreground)] space-y-2 leading-relaxed">
+            <li><strong class="text-[var(--foreground)]">邮件与企业协同</strong>：原生支持 Microsoft Exchange ActiveSync (EAS)、IMAP、POP3，支持服务端文件夹树双向同步、Push Mail 实时推送、CalDAV 日程邀约与 CardDAV 联系人联动。</li>
+            <li><strong class="text-[var(--foreground)]">电信与黑莓原生通讯</strong>：SMS 短信、MMS 彩信、小区广播、语音信箱（Voicemail）、<strong>完整电话呼入/呼出/未接记录</strong>（点击通话条目可直接回拨、发短信或查看通话时长）、PIN-to-PIN 消息，以及<strong>内联 BBM 聊天界面</strong>（在 Hub 内点击 BBM 会话直接展开完整气泡聊天页并打字发送，零应用跳转）。</li>
+            <li><strong class="text-[var(--foreground)]">第三方社交与系统通知</strong>：WhatsApp、WeChat、Facebook、Twitter、LinkedIn、Evernote 等通过 BB10 Headless 后台守护进程直接注册为左侧账户抽屉（Account Drawer）中的独立分类通道；系统电量、闹钟、更新、蓝牙等归入 <code>Notifications</code> 通道。</li>
+            <li><strong class="text-[var(--foreground)]">BlackBerry Balance（公私同屏但数据硬隔离）</strong>：企业 MDM 激活后，Hub 可在同一时间线合并展示工作与个人消息（工作条目带企业公文包角标），但底层阻断跨分区剪切板复制、截屏、另存或用私人邮箱转发企业附件。</li>
+          </ul>
+        </article>
+
+        <!-- 2.3 Top Agenda & Priority Hub -->
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold">2.3 顶栏下拉日程（Pull-Down Agenda）与 Priority Hub</h3>
+            <span class="text-xs text-[var(--primary)] font-medium">上下文感知</span>
+          </div>
+          <ul class="text-xs sm:text-sm text-[var(--muted-foreground)] space-y-2 leading-relaxed">
+            <li><strong class="text-[var(--foreground)]">下拉速览今日日程（Upcoming Calendar Peek）</strong>：当 Hub 处于列表最顶部时继续向下拉动，列表上方会丝滑展开近期日程折叠区（展示今日接下来的 4–5 场会议时间、地点与持续时长），点击会议可直接查看详情或一键拨打会议电话分机号（Conference Call Dial-in），上推即可收起。</li>
+            <li><strong class="text-[var(--foreground)]">Priority Hub（智能重要收件箱，10.2+）</strong>：系统本地自动筛选高价值消息，默认激活四大启发式规则：
+              <span class="block pl-3 mt-1 text-xs">
+                1) 发件人与机主拥有<strong>相同姓氏</strong>（家人识别）；<br />
+                2) 近期<strong>高频往来</strong>的核心联系人；<br />
+                3) 由机主<strong>主动发起或已回复参与</strong>的会话跟进；<br />
+                4) 邮件头带有<strong>高重要度标记（High Importance <code>!</code>）</strong>。
+              </span>
+            </li>
+            <li><strong class="text-[var(--foreground)]">手动训练与 Level 1 专属强提醒</strong>：长按任意消息可选择“加入/移出 Priority”并立即生成针对该发件人或会话的永久规则；可在通知设置中为 Priority 消息开启<strong>Level 1 Alerts</strong>（专属铃声、特定颜色 LED 闪烁及突破普通静音档案提醒）。</li>
+          </ul>
+        </article>
+
+        <!-- 2.4 Triage: Pinch, Instant Actions, Mark Prior Read -->
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold">2.4 高效分拣三剑客：捏合过滤、行内动作、此前全部已读</h3>
+            <span class="text-xs text-[var(--primary)] font-medium">批处理效率</span>
+          </div>
+          <ul class="text-xs sm:text-sm text-[var(--muted-foreground)] space-y-2 leading-relaxed">
+            <li><strong class="text-[var(--foreground)]">双指捏合瞬时过滤（Pinch-to-Filter）</strong>：在任意消息列表双指往内一捏（Pinch In），时间线瞬间折叠仅显示目标子集（可在设置中指定捏合筛选为：<code>仅未读 Unread</code>、<code>已标旗 Flagged</code>、<code>草稿 Drafts</code>、<code>会议邀请 Meeting Invites</code>、<code>已发送 Sent</code> 或 <code>Level 1 提醒</code>）；双指外扩立即恢复全量列表。</li>
+            <li><strong class="text-[var(--foreground)]">行内即时动作（Instant Actions，10.3+）</strong>：无需打开详情页，直接在列表行右侧点击快捷按钮完成处理。邮件支持自定义两个槽位（如 <code>File 归档文件夹</code> / <code>Flag 标旗</code> / <code>Delete 删除</code>），状态图标点击可翻转已读/未读；<strong>日历会议邀请行直接内嵌 Accept / Tentative / Decline 三态响应按钮</strong>。</li>
+            <li><strong class="text-[var(--foreground)]">长按日期条“将此前标为已读（Mark Prior Read）”</strong>：长按时间线上的任意吸顶日期分割栏（如“2026年11月28日”），右侧滑出上下文菜单，一键将该日期之前积压的数百封旧消息全部标为已读或批量清理，配合顶栏多选开关（<code>≡✓</code>）实现极速清零。</li>
+          </ul>
+        </article>
+
+        <!-- 2.5 Email Power Tools & Attachment View -->
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold">2.5 专业邮件工作流与全局附件视图（Attachment View）</h3>
+            <span class="text-xs text-[var(--primary)] font-medium">商务生产力</span>
+          </div>
+          <ul class="text-xs sm:text-sm text-[var(--muted-foreground)] space-y-2 leading-relaxed">
+            <li><strong class="text-[var(--foreground)]">跨账户全局附件中枢（Attachment View）</strong>：点击账户抽屉或视图切换即可将所有收发邮件中的 PDF、Office 文档、图片、音频、压缩包独立汇集展示，支持按文件名搜索、按类型/大小/时间排序及一键全部下载至本地目录。</li>
+            <li><strong class="text-[var(--foreground)]">智能文件夹归档（Smart Folder Filing）</strong>：归档邮件时根据发件人与主题历史自动置顶推荐最常归入的 IMAP/Exchange 子文件夹，并支持快速搜索深层目录树。</li>
+            <li><strong class="text-[var(--foreground)]">会议协同快捷动作</strong>：阅读会议邮件或日程项时，提供一键 <strong>“Email All Attendees（群发邮件给全体与会者）”</strong> 与 <strong>“I'll be late（一键发送迟到通知模板）”</strong>。</li>
+            <li><strong class="text-[var(--foreground)]">企业级邮件安全与细粒度控制</strong>：原生支持 S/MIME 与 PGP 邮件签名和加密验证、Exchange <strong>Out-of-Office（外出自动回复）</strong> 远程配置、按账户独立签名/自动抄送密送（Auto-CC/BCC）、远程服务器搜索（Search Remote Server）以及红旗跟进到期提醒（Follow-up Flags）。</li>
+          </ul>
+        </article>
+
+        <!-- 2.6 Display & Actions & Hidden Tricks -->
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-semibold">2.6 Display &amp; Actions 精细偏好与隐藏维护手势</h3>
+            <span class="text-xs text-[var(--primary)] font-medium">个性化与彩蛋</span>
+          </div>
+          <ul class="text-xs sm:text-sm text-[var(--muted-foreground)] space-y-2 leading-relaxed">
+            <li><strong class="text-[var(--foreground)]">列表呈现控制</strong>：可随时切换<strong>会话聚合模式（Conversation View）</strong>与<strong>单封独立模式（Single Messages）</strong>；自由调整发件人/主题谁在首行、列表摘要预览行数（关闭 / 1 行 / 2 行 / 3 行）。</li>
+            <li><strong class="text-[var(--foreground)]">降噪可见性开关</strong>：提供 <code>Show Sent Messages（显示/隐藏已发送邮件）</code>、<code>Show Filed Messages（隐藏已读并已归入文件夹的邮件，保持主时间线为纯净待办流）</code>，以及 <code>Return to Default View When Idle（锁屏或闲置后自动回到主视图顶部）</code>。</li>
+            <li><strong class="text-[var(--foreground)]">右滑上下文抽屉与左滑账户抽屉</strong>：在列表点击左下角汉堡菜单（或从左向右拉）呼出全套账户树（含各账户独立未读数）；长按单行或点右下角三点呼出黑底右侧动作条（带顶部图标预览与文字列表）。</li>
+            <li><strong class="text-[var(--foreground)]">经典隐藏彩蛋——右上角斜滑 5 次热重载 Hub</strong>：当同步卡顿或状态异常时，从屏幕右上角向屏幕正中央快速连续斜滑 5 次，即可触发 <code>Preparing BlackBerry Hub</code> 无损软重启，无需重启整机。</li>
+          </ul>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- SECTION 3: ANDROID BLACKBERRY HUB+ DEEP DIVE -->
+    <section data-section="android" class="doc-section space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold tracking-tight">三、后期 Android 系统 BlackBerry Hub+ 具体功能拆解</h2>
+        <span class="text-xs px-2.5 py-0.5 rounded-full bg-[var(--sidebar)] border border-[var(--border)] text-[var(--muted-foreground)]">Priv / KEYone / KEY2 / Hub+ Suite</span>
+      </div>
+
+      <!-- Highlight 4 Flagship Android Innovations -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4 search-card">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-base font-semibold">3.1 Android 时代的四大标志性进化（超越 BB10 的新增能力）</h3>
+          <span class="text-xs text-[var(--primary)] font-medium">针对触屏手势与碎片化移动场景的功能升级</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg p-4 space-y-1.5">
+            <div class="text-sm font-bold text-[var(--foreground)]">① 多维情境延后提醒（Snooze：时间 / 地点 / Wi-Fi）</div>
+            <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+              BB10 没有原生 Snooze，而 Android 版 Hub+ 将“收件箱即待办清单（Inbox Zero）”推向极致：对任意邮件或社交通知左/右一滑即可将其暂时从主列表隐藏，并设定重新置顶提醒的条件——不仅支持<strong>今天稍后、明天上午、下周、自定义日期时间</strong>，更首创<strong>地理围栏触发（到达“家”或“公司”地址时）</strong>与<strong>连接指定 Wi-Fi 网络时自动唤醒</strong>，所有延后条目统一收纳在 <code>Snoozed</code> 专属视图中。
+            </p>
+          </div>
+
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg p-4 space-y-1.5">
+            <div class="text-sm font-bold text-[var(--foreground)]">② 无限自定义视图（Custom Views）与独立桌面快捷方式</div>
+            <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+              取代了 BB10 单一固定的 Priority Hub。用户可按工作流创建<strong>任意多个命名视图</strong>（如“VIP 客户未读”、“财务发票附件”、“仅即时通讯”），自由组合布尔过滤条件：<strong>限定账户集合、仅未读、已标旗、含附件、高重要度、特定联系人或主题关键词、是否包含已延后项</strong>。每个 Custom View 均可单独在 Android 桌面生成快捷图标或绑定为桌面小部件。
+            </p>
+          </div>
+
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg p-4 space-y-1.5">
+            <div class="text-sm font-bold text-[var(--foreground)]">③ 可定制左右滑动行手势（Custom Left / Right Swipe）</div>
+            <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+              为避免与 Android 列表滚动及卡片布局冲突，Android 版将 BB10 行右侧拥挤的多个小图标重构为直觉化的<strong>整行左滑 / 右滑手势</strong>。用户可在设置中分别为左滑、右滑映射不同动作（<code>Delete 删除</code>、<code>Snooze 延后</code>、<code>Mark Read/Unread</code>、<code>Flag 标旗</code>、<code>File 移动文件夹</code>、<code>Mute 静音会话</code>），滑动时伴随高辨识度语义底色（红=删除、黄=延后、蓝=已读）。
+            </p>
+          </div>
+
+          <div class="bg-[var(--sidebar)] border border-[var(--card-border)] rounded-lg p-4 space-y-1.5">
+            <div class="text-sm font-bold text-[var(--foreground)]">④ 全局侧边效率栏（Productivity Tab）与图标上滑弹窗</div>
+            <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+              由于第三方或 OEM Android 无法彻底接管底层导航实现 BB10 两段式底部 Peek，黑莓在 Android 端设计了常驻屏幕左/右侧边缘的半透明触发条 <strong>Productivity Tab</strong>：在任意应用内向内横滑即可拉出半屏速览抽屉，一屏聚合 <strong>Hub 未读消息、今日日程时间轴、待办 Tasks 与常用联系人</strong>；配合 BlackBerry Launcher 的<strong>应用图标上滑 Pop-up Widget</strong>，在桌面轻扫图标即可弹窗预览 Hub。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detailed Android Hub+ Submodules -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2.5 search-card">
+          <h3 class="text-sm sm:text-base font-semibold">3.2 双轨消息接入与社交软件支持</h3>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            <strong class="text-[var(--foreground)]">原生协议直连层</strong>：内置完整 EAS（含 Microsoft 365 现代 OAuth2）、Gmail、Yahoo、Outlook、IMAP/POP3 协议栈，无需安装其他邮件客户端即可完成双向同步、远程历史邮件检索、邮件归档与原生日历邀请响应。
+          </p>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            <strong class="text-[var(--foreground)]">社交与 IM 通知桥接层</strong>：通过 <code>BlackBerry Hub+ Services</code> 授权读取系统通知，支持聚合 WhatsApp、微信（WeChat）、Slack、Telegram、Messenger、Instagram、Twitter/X、LinkedIn、Line、Viber、Skype、Reddit、Pinterest 等。支持直接调用 Android 通知的 <strong>Direct Reply（内联回复）</strong> 与建议快捷短语（Suggested Replies），点击正文则通过 <code>PendingIntent</code> 跳入原应用对应聊天窗口。
+          </p>
+        </article>
+
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2.5 search-card">
+          <h3 class="text-sm sm:text-base font-semibold">3.3 账户色彩编码、富文本与防打扰</h3>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1.5 leading-relaxed list-disc pl-4">
+            <li><strong class="text-[var(--foreground)]">Account Color Coding（账户专属色）</strong>：可为每个邮箱指定醒目代表色；撰写或回复邮件时，<strong>整个编辑页顶栏会变成该发件账户的代表色</strong>，从视觉上彻底杜绝“错用个人邮箱回复公司机密邮件”的事故。</li>
+            <li><strong class="text-[var(--foreground)]">富文本撰写与打印</strong>：新增完整 WYSIWYG 富文本格式栏（加粗、斜体、颜色、字号、列表、内嵌图片缩放）及 Android 原生打印/导出 PDF。</li>
+            <li><strong class="text-[var(--foreground)]">会话静音（Mute Thread）</strong>：遇到全员抄送（Reply-All Storm）的长邮件链，可一键静音该主题线程，后续回复静默归档不再响铃弹窗。</li>
+            <li><strong class="text-[var(--foreground)]">全局深色主题（Dark Theme）</strong>：2019 更新加入深灰/纯黑主题，跟随 Android 10+ 系统级夜间模式切换。</li>
+          </ul>
+        </article>
+
+        <article class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2.5 search-card">
+          <h3 class="text-sm sm:text-base font-semibold">3.4 企业安全、商业模式与 2019 权限转折</h3>
+          <ul class="text-xs text-[var(--muted-foreground)] space-y-1.5 leading-relaxed list-disc pl-4">
+            <li><strong class="text-[var(--foreground)]">Android Enterprise Work Profile</strong>：全面适配 Android 工作资料双开架构与 BlackBerry UEM 企业管控，支持企业证书 S/MIME 签名加密。</li>
+            <li><strong class="text-[var(--foreground)]">商业化分发</strong>：在黑莓自有硬件（Priv / DTEK / KEYone / Motion / KEY2）上终身免费预装；在其他品牌 Android 手机通过 Google Play 提供“30 天体验 → 免费含原生信息流广告或 $0.99/月订阅免广告并解锁全部 Hub+ 套件”。</li>
+            <li><strong class="text-[var(--foreground)]">2019 Google Play 权限收紧影响</strong>：Google 禁止非默认电话/默认短信应用申请 <code>CALL_LOG</code> 与 <code>SMS</code> 权限后，Play 商店版被迫砍掉深度通话记录管理与后台原生发短信能力，退化为仅靠系统通知被动记录未接来电与新短信。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECTION 4: INTERACTIVE CROSS-ERA COMPARISON MATRIX -->
+    <section data-section="matrix" class="doc-section space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold tracking-tight">四、BB10 原生 Hub 与 Android Hub+ 核心功能对比矩阵</h2>
+          <p class="text-xs text-[var(--muted-foreground)] mt-0.5">按功能域筛选对比两代系统在交互深度、协议能力与平台边界上的差异</p>
+        </div>
+        <div id="matrix-filters" class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap text-xs">
+          <button data-mcat="all" class="mcat-btn px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)]">全部维度</button>
+          <button data-mcat="arch" class="mcat-btn px-2.5 py-1 rounded-md border border-[var(--border)] text-[var(--muted-foreground)]">架构与全局入口</button>
+          <button data-mcat="channel" class="mcat-btn px-2.5 py-1 rounded-md border border-[var(--border)] text-[var(--muted-foreground)]">通信与社交通道</button>
+          <button data-mcat="triage" class="mcat-btn px-2.5 py-1 rounded-md border border-[var(--border)] text-[var(--muted-foreground)]">分拣、视图与手势</button>
+          <button data-mcat="mail" class="mcat-btn px-2.5 py-1 rounded-md border border-[var(--border)] text-[var(--muted-foreground)]">邮件、日程与企业安全</button>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
+        <div class="w-full overflow-x-auto">
+          <table class="w-full text-left border-collapse min-w-[720px]">
+            <thead>
+              <tr class="bg-[var(--sidebar)] border-b border-[var(--border)] text-xs font-semibold text-[var(--foreground)]">
+                <th class="py-3 px-4 w-44">功能维度</th>
+                <th class="py-3 px-4">BB10 原生 BlackBerry Hub (OS 10.3)</th>
+                <th class="py-3 px-4">Android BlackBerry Hub+ Inbox</th>
+                <th class="py-3 px-4 w-48">跨代演进评价</th>
+              </tr>
+            </thead>
+            <tbody id="matrix-tbody" class="divide-y divide-[var(--card-border)] text-xs leading-relaxed">
+              <tr data-mcat="arch" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">系统驻留层级</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">系统合成器与 PIM 守护进程常驻内存，桌面最左固定页，零冷启动</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">独立 Android 应用（<code>Hub+ Inbox</code> + <code>Hub+ Services</code>），受系统后台内存回收约束</td>
+                <td class="py-3 px-4 font-medium text-[var(--primary)]">BB10 原生无敌流畅</td>
+              </tr>
+              <tr data-mcat="arch" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">任意应用内无中断速览</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>全局两段式底部上滑 + 右拉 Flow &amp; Peek</strong>，实时露出底层真实 Hub 列表</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">无系统级底部 Peek；改用屏幕侧边缘悬浮滑块 <strong>Productivity Tab</strong> 抽屉与桌面图标上滑 Pop-up Widget</td>
+                <td class="py-3 px-4 font-medium text-[var(--primary)]">BB10 手势浑然一体；Android 侧边栏巧妙折中</td>
+              </tr>
+              <tr data-mcat="arch" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">小红花（Red Splat <code>*</code>）机制</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">严格区分 Unseen（点亮全局红星 Splat + 物理红灯）与 Unread（粗体+彩色图标）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">完整继承 Unseen Splat 逻辑，并扩展到 BlackBerry Launcher 所有桌面应用图标角标</td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">两代核心体验一致传承</td>
+              </tr>
+              <tr data-mcat="channel" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">企业与个人邮件协议</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">原生 EAS / IMAP / POP3 / CalDAV / CardDAV（不支持后期现代 OAuth2 网页登录）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">内置完整 EAS / IMAP / POP3 客户端，<strong>持续更新支持 Gmail 与 Microsoft 365 OAuth 2.0</strong></td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">Android 版现代鉴权兼容性更强</td>
+              </tr>
+              <tr data-mcat="channel" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">短信 / 彩信与通话记录</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">100% 原生读写：完整呼入/呼出/未接记录一键回拨，Hub 内直接收发 SMS/MMS 完整会话</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">早期 Priv/KEYone 支持完整集成；2019 Google Play 权限新政后被迫移除非默认应用直读通话/短信库能力</td>
+                <td class="py-3 px-4 font-medium text-[var(--warning)]">Android 后期受商业商店政策掣肘</td>
+              </tr>
+              <tr data-mcat="channel" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">第三方 IM 与社交软件整合</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">依赖开发者适配 BB10 Headless 插件（BBM/WhatsApp 原生内嵌完整会话，但后期主流 App 停止适配）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>基于 NotificationListener + RemoteInput</strong>，无需第三方专门适配即可通吃微信、WhatsApp、Slack、Telegram 等主流应用并支持快捷回复</td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">Android 生态覆盖广，但点击详情需跳原 App</td>
+              </tr>
+              <tr data-mcat="triage" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">列表行快捷分拣操作</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>Instant Actions (10.3+)</strong>：行右侧直接显示可点击的标旗/归档/删除及会议接受拒绝按钮</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>可定制左右滑动手势（Swipe Left / Right）</strong>：整行左滑/右滑触发删除、延后、已读、归档或静音</td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">Android 滑动防误触更好；BB10 单点零拖拽更快</td>
+              </tr>
+              <tr data-mcat="triage" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">延后提醒（Snooze）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">无原生 Snooze（仅支持邮件 Follow-up 标旗到期提醒）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>旗舰级多维 Snooze</strong>：支持按预设/自选时间、<strong>地理位置围栏（家/公司）及特定 Wi-Fi 连接</strong>重新弹出</td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">Android 版最成功的原创进化</td>
+              </tr>
+              <tr data-mcat="triage" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">智能筛选与自定义视图</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">单一智能 <strong>Priority Hub</strong> + <strong>双指捏合过滤（Pinch-to-Filter）</strong></td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>无限套 Custom Views（自定义组合条件视图）</strong> + 独立桌面快捷图标/小部件（取消双指捏合手势）</td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">BB10 捏合手势极快；Android 多视图灵活度极高</td>
+              </tr>
+              <tr data-mcat="triage" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">长按日期条“此前全部已读”</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">原生支持长按日期分割头一键 <code>Mark Prior Read</code> / <code>Delete Prior</code></td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">完整保留长按日期分割头触发 <code>Mark Prior Read</code> 经典设计</td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">两代标志性清零神器均完整保留</td>
+              </tr>
+              <tr data-mcat="mail" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">顶部下拉今日日程（Agenda）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]"><strong>原生支持</strong>：列表顶部继续下拉直接展开近期会议与一键电话入会</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">顶部下拉在 Android 中改为标准 <code>SwipeRefresh</code> 刷新同步；日程速览迁移至侧边 Productivity Tab</td>
+                <td class="py-3 px-4 font-medium text-[var(--primary)]">BB10 顶栏下拉看日程极具巧思</td>
+              </tr>
+              <tr data-mcat="mail" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">全局附件中心 &amp; 富文本</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">拥有独立 <strong>Attachment View</strong> 全局跨账户附件检索库；撰写格式较克制</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">支持在 Custom View 中过滤“含附件”邮件；新增<strong>账户专属色防发错顶栏、完整富文本格式栏、会话静音与原生打印</strong></td>
+                <td class="py-3 px-4 font-medium text-[var(--success)]">各有千秋（BB10 附件库直观，Android 撰写更强）</td>
+              </tr>
+              <tr data-mcat="mail" class="search-row">
+                <td class="py-3 px-4 font-semibold text-[var(--foreground)]">企业加密与工作个人分区</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">S/MIME + PGP + <strong>BlackBerry Balance</strong>（同一 Hub 内合并显示但禁止公私跨区拷贝转发）</td>
+                <td class="py-3 px-4 text-[var(--muted-foreground)]">S/MIME + <strong>Android Enterprise Work Profile</strong>（依托系统工作资料隔离或 UEM 策略管控）</td>
+                <td class="py-3 px-4 font-medium text-[var(--primary)]">BB10 Balance 在单视图融合度上更自然</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: KEYBOARD SHORTCUTS & GESTURES CHEAT SHEET -->
+    <section data-section="shortcuts" class="doc-section space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold tracking-tight">五、全键盘单键热键与经典触控手势速查表</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">通用覆盖 Q10 / Classic / Passport 及 Priv / KEYone / KEY2</span>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Physical QWERTY Shortcuts -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <h3 class="text-base font-semibold">5.1 物理全键盘（QWERTY）单键效率热键</h3>
+          <p class="text-xs text-[var(--muted-foreground)]">在 Hub 时间线或邮件阅读界面无需触屏，直接单按字母键瞬时触发：</p>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>新建撰写消息 (Compose)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">C</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>全局搜索消息 (Search)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">S</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>单人回复 (Reply)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">R</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>回复全部 (Reply All)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">L</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>转发邮件/消息 (Forward)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">F</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>切换已读 / 未读 (Mark)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">M</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>标旗 / 取消标旗 (Flag)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">W</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>归档至文件夹 (File)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">I</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>跳至列表顶部 / 底部</span>
+              <span class="space-x-1">
+                <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">T</kbd>
+                <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">B</kbd>
+              </span>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>跳至下一封未读 (Unread)</span>
+              <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">U</kbd>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>下一天 / 上一天（或上下封）</span>
+              <span class="space-x-1">
+                <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">N</kbd>
+                <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">P</kbd>
+              </span>
+            </div>
+            <div class="flex items-center justify-between px-3 py-2 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)]">
+              <span>删除当前项 / 延后 (Android)</span>
+              <span class="space-x-1">
+                <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">D / Del</kbd>
+                <kbd class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono font-bold">Z</kbd>
+              </span>
+            </div>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)] pt-1">
+            注：在阅读长邮件时按 <kbd class="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] font-mono">Space</kbd> 向下翻一屏，<kbd class="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] font-mono">Shift + Space</kbd> 向上翻一屏；在 Passport / KEYone / KEY2 电容触控键盘上可直接轻拂键面滚动时间线。
+          </p>
+        </div>
+
+        <!-- Touch Gestures Reference -->
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3 search-card">
+          <h3 class="text-base font-semibold">5.2 标志性触控手势交互汇总</h3>
+          <div class="space-y-2.5 text-xs">
+            <div class="p-3 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1">
+              <div class="flex items-center justify-between font-semibold text-[var(--foreground)]">
+                <span>底部上滑 → 向右折拉 (Flow &amp; Peek)</span>
+                <span class="text-[var(--primary)]">BB10 独占核心</span>
+              </div>
+              <p class="text-[var(--muted-foreground)]">第一段看左侧未读计数与状态栏百分比/日期，第二段右拉实时窥视 Hub 顶栏与最新消息，随时可反悔退回原应用。</p>
+            </div>
+
+            <div class="p-3 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1">
+              <div class="flex items-center justify-between font-semibold text-[var(--foreground)]">
+                <span>列表顶部继续下拉 (Pull-Down Agenda)</span>
+                <span class="text-[var(--primary)]">BB10 独占核心</span>
+              </div>
+              <p class="text-[var(--muted-foreground)]">无需切去日历，直接在消息流上方拉开今日接下来的会议日程卡片并一键拨号入会。</p>
+            </div>
+
+            <div class="p-3 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1">
+              <div class="flex items-center justify-between font-semibold text-[var(--foreground)]">
+                <span>列表双指捏合 / 张开 (Pinch-to-Filter)</span>
+                <span class="text-[var(--primary)]">BB10 10.1+</span>
+              </div>
+              <p class="text-[var(--muted-foreground)]">双指一捏瞬间筛出所有未读或标旗项，双指张开还原完整时间线。</p>
+            </div>
+
+            <div class="p-3 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1">
+              <div class="flex items-center justify-between font-semibold text-[var(--foreground)]">
+                <span>长按日期分组横条 (Mark Prior Read)</span>
+                <span class="text-[var(--success)]">BB10 &amp; Android 共通</span>
+              </div>
+              <p class="text-[var(--muted-foreground)]">一键将该日期分割线以下的所有历史未读消息批量标记为已读。</p>
+            </div>
+
+            <div class="p-3 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1">
+              <div class="flex items-center justify-between font-semibold text-[var(--foreground)]">
+                <span>单行左滑 / 右滑 + 屏幕侧边抽屉 (Swipe &amp; Productivity Tab)</span>
+                <span class="text-[var(--primary)]">Android Hub+</span>
+              </div>
+              <p class="text-[var(--muted-foreground)]">单指左右滑行快速执行删除/延后/已读；任意界面从屏幕边缘拉出 Productivity Tab 速览未读 Hub。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: ARCHITECTURAL BOUNDARIES & SYSTEM FUSION TAKEAWAYS -->
+    <section data-section="takeaways" class="doc-section space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold tracking-tight">六、后期 Android 版遇到的平台瓶颈与系统级融合启示</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">为什么“系统级定制 ROM”能超越当年纯应用态 Hub+</span>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4 search-card">
+        <p class="text-sm text-[var(--muted-foreground)] leading-relaxed">
+          回顾黑莓官方在 Android 时代维护 <code>BlackBerry Hub+ Inbox</code> 的历程，其最大的遗憾并非产品设计，而是<strong>作为第三方普通 Android 应用无法突破操作系统底层边界</strong>。梳理这些边界对于在现代 Android 系统源码层重构融合式 Hub 具有极高的工程参考价值：
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs leading-relaxed">
+          <div class="p-4 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="text-sm font-semibold text-[var(--foreground)]">1. 入口割裂：纯应用无法实现系统级 Flow &amp; Peek</div>
+            <p class="text-[var(--muted-foreground)]">
+              官方 Android 版 Hub+ 只能退而求其次采用悬浮窗 <code>Productivity Tab</code>，不仅遮挡应用边缘，也失去了 BB10 从底部自然上滑顺势右拉窥视的肌肉记忆。只有深度打通 <code>QuickStep / SystemUI / Launcher</code> 手势管线与跨进程 <code>SurfaceControlViewHost</code>，才能在现代 Android 上真正复活零延迟的两段式 Peek。
+            </p>
+          </div>
+
+          <div class="p-4 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="text-sm font-semibold text-[var(--foreground)]">2. 通知生命周期冲突：点击失效与状态栏双份冗余</div>
+            <p class="text-[var(--muted-foreground)]">
+              Android 原生通知大多带有 <code>FLAG_AUTO_CANCEL</code>（点击一次或划掉后 <code>PendingIntent</code> 即失效或被回收），且并非所有 Android 通知都适合塞进 Hub（如音乐播放控制条、下载/蓝牙传输实时进度条、前台常驻服务）。若像早期 Hub+ 那样仅做浅层镜像，极易出现“二次点击历史记录无响应”与“顶部下拉通知栏和 Hub 重复消两次”的割裂感，必须按通知语义分流（会话通信持久化入 Hub + 失效意图回退拉起宿主 App + 瞬态媒体/进度归还系统常驻栏或弹窗）。
+            </p>
+          </div>
+
+          <div class="p-4 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="text-sm font-semibold text-[var(--foreground)]">3. 电信数据断层：特权应用才能保住短信与通话全记录</div>
+            <p class="text-[var(--muted-foreground)]">
+              2019 年后商业商店应用无法再直接读取 <code>CallLog.Calls</code> 与 <code>Telephony.Sms</code> 数据库，导致后期 Google Play 版 Hub+ 痛失黑莓最经典的“通话记录+短信+社交一屏串联”。而在系统级 <code>system_ext/priv-app</code> 特权集成下，可合法直连底层电信数据库实现与 BB10 一致的双向回拨、已读回写与号码联系人聚合。
+            </p>
+          </div>
+
+          <div class="p-4 rounded-lg bg-[var(--sidebar)] border border-[var(--card-border)] space-y-1.5">
+            <div class="text-sm font-semibold text-[var(--foreground)]">4. 两代精华互补的最佳融合范式</div>
+            <p class="text-[var(--muted-foreground)]">
+              <strong>取 BB10 之骨</strong>（底部两段式 Flow &amp; Peek、最左固定页、Unseen Splat <code>*</code> 双态解耦、顶栏下拉日程 Agenda、双指捏合过滤、长按日期 <code>Mark Prior Read</code>、全键盘单键热键） + <strong>取 Android Hub+ 之翼</strong>（<code>RemoteInput</code> 跨社交软件行内回复、时间/位置/Wi-Fi 多维 <code>Snooze</code> 延后、<code>Custom Views</code> 多维自定义视图、账户专属色防误发、会话静音），即可构成兼顾黑莓纯粹基因与现代 Android 生态的最强形态。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function () {
+      const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+      const sections = Array.from(document.querySelectorAll('.doc-section'));
+      const searchInput = document.getElementById('global-search');
+      const searchStatus = document.getElementById('search-status');
+      const mcatButtons = Array.from(document.querySelectorAll('.mcat-btn'));
+      const matrixRows = Array.from(document.querySelectorAll('#matrix-tbody tr'));
+
+      let activeTab = 'all';
+      let activeMcat = 'all';
+
+      function updateTabs(nextTab) {
+        activeTab = nextTab;
+        tabButtons.forEach((btn) => {
+          const isSelected = btn.dataset.tab === activeTab;
+          btn.className = isSelected
+            ? 'tab-btn px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] transition'
+            : 'tab-btn px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+        });
+        applyVisibility();
+      }
+
+      function updateMatrixCategory(nextCat) {
+        activeMcat = nextCat;
+        mcatButtons.forEach((btn) => {
+          const isSelected = btn.dataset.mcat === activeMcat;
+          btn.className = isSelected
+            ? 'mcat-btn px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)]'
+            : 'mcat-btn px-2.5 py-1 rounded-md border border-[var(--border)] text-[var(--muted-foreground)]';
+        });
+        applyVisibility();
+      }
+
+      function applyVisibility() {
+        const query = (searchInput.value || '').trim().toLowerCase();
+        let matchedCount = 0;
+
+        sections.forEach((sec) => {
+          const tabMatch = activeTab === 'all' || sec.dataset.section === activeTab;
+          if (!tabMatch) {
+            sec.classList.add('hidden');
+            return;
+          }
+
+          const cards = Array.from(sec.querySelectorAll('.search-card'));
+          const rows = Array.from(sec.querySelectorAll('.search-row'));
+
+          if (!query) {
+            cards.forEach((c) => c.classList.remove('hidden'));
+            rows.forEach((r) => {
+              const catOk = activeMcat === 'all' || r.dataset.mcat === activeMcat;
+              r.classList.toggle('hidden', !catOk);
+            });
+            sec.classList.remove('hidden');
+            return;
+          }
+
+          let secHasHit = false;
+          cards.forEach((c) => {
+            const hit = c.textContent.toLowerCase().includes(query);
+            c.classList.toggle('hidden', !hit);
+            if (hit) {
+              secHasHit = true;
+              matchedCount++;
+            }
+          });
+
+          rows.forEach((r) => {
+            const catOk = activeMcat === 'all' || r.dataset.mcat === activeMcat;
+            const hit = catOk && r.textContent.toLowerCase().includes(query);
+            r.classList.toggle('hidden', !hit);
+            if (hit) {
+              secHasHit = true;
+              matchedCount++;
+            }
+          });
+
+          sec.classList.toggle('hidden', !secHasHit);
+        });
+
+        if (query) {
+          searchStatus.textContent = matchedCount > 0
+            ? '已匹配到 ' + matchedCount + ' 处相关功能模块或对比项（清空搜索框可恢复完整报告）'
+            : '未找到包含 "' + searchInput.value.trim() + '" 的条目，请尝试切换“全部章节”或更换关键词';
+          searchStatus.classList.remove('hidden');
+        } else {
+          searchStatus.classList.add('hidden');
+        }
+      }
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener('click', () => updateTabs(btn.dataset.tab));
+      });
+
+      mcatButtons.forEach((btn) => {
+        btn.addEventListener('click', () => updateMatrixCategory(btn.dataset.mcat));
+      });
+
+      searchInput.addEventListener('input', applyVisibility);
+    })();
+  </script>
+</body>
+</html>
