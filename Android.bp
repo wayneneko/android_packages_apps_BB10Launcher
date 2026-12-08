@@ -117,7 +117,12 @@ android_app {
     ],
 
     optimize: {
-        enabled: false,
+        enabled: true,
+        shrink: true,
+        optimize: true,
+        shrink_resources: true,
+        obfuscate: false,
+        proguard_flags_files: ["proguard.flags"],
     },
 }
 

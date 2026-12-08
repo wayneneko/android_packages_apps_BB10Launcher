@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Zinwa P26 Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# Keep exact Kotlin source file & line numbers for readable logcat stack traces
+-keepattributes SourceFile,LineNumberTable
+
+# Keep JNI native bridge entry points for libbb10_core_jni.so
+-keep class org.p26.bb10launcher.nativecore.BB10NativeCore { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+
+# Keep XML-inflated custom View constructors across org.p26.bb10launcher
+-keep public class org.p26.bb10launcher.** extends android.view.View {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+    public <init>(android.content.Context, android.util.AttributeSet, int, int);
+}
+
+-dontwarn kotlinx.coroutines.**
