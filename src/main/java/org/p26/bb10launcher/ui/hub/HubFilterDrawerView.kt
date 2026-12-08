@@ -86,9 +86,10 @@ class HubFilterDrawerView @JvmOverloads constructor(
         private set
 
     private val d: Float = resources.displayMetrics.density
-    private val fallbackDrawerWidthPx: Int = (252f * d).toInt()
-    private val baseTopSpacerPx: Int = (110f * d).toInt()
-    private val minRowHeightPx: Int = (48f * d).toInt()
+    private val fallbackDrawerWidthPx: Int = (281.5f * d).roundToInt()
+    private val baseTopSpacerPx: Int = (119f * d).roundToInt()
+    private val minRowHeightPx: Int = (50f * d).roundToInt()
+    private val rowDividerHeightPx: Int = maxOf(2, (0.77f * d).roundToInt())
     private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
     private val decelerate = DecelerateInterpolator()
 
@@ -172,7 +173,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
             else -> 0
         }
         return if (laidOutWidth > 0) {
-            (laidOutWidth * PANEL_WIDTH_FRACTION).toInt().coerceAtLeast(1)
+            (laidOutWidth * PANEL_WIDTH_FRACTION).roundToInt().coerceAtLeast(1)
         } else {
             fallbackDrawerWidthPx
         }
@@ -181,7 +182,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val specW = MeasureSpec.getSize(widthMeasureSpec)
         val targetW = if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED && specW > 0) {
-            (specW * PANEL_WIDTH_FRACTION).toInt().coerceAtLeast(1)
+            (specW * PANEL_WIDTH_FRACTION).roundToInt().coerceAtLeast(1)
         } else {
             drawerPanelWidth()
         }
@@ -767,7 +768,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = minRowHeightPx
             background = createRowBackground(selected)
-            setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
+            setPadding(dp(12f), 0, dp(14f), 0)
             clipChildren = false
             clipToPadding = false
             isClickable = true
@@ -788,12 +789,12 @@ class HubFilterDrawerView @JvmOverloads constructor(
         val iconFrame = FrameLayout(context).apply {
             clipChildren = false
             clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(dp(30f), dp(30f)).apply {
-                marginEnd = dp(12f)
+            layoutParams = LinearLayout.LayoutParams(dp(33f), dp(33f)).apply {
+                marginEnd = dp(11f)
             }
         }
 
-        val iconSize = if (glyph != null) dp(22f) else dp(24f)
+        val iconSize = dp(27f)
         val iconView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             when {
@@ -813,7 +814,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
             }
             iconFrame.addView(
                 splatView,
-                LayoutParams(dp(14f), dp(14f), Gravity.TOP or Gravity.END).apply {
+                LayoutParams(dp(16f), dp(16f), Gravity.TOP or Gravity.END).apply {
                     topMargin = -dp(1f)
                     marginEnd = -dp(2f)
                 },
@@ -833,13 +834,14 @@ class HubFilterDrawerView @JvmOverloads constructor(
         val titleTv = TextView(context).apply {
             text = label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
             typeface = if (selected || unreadCount > 0) {
                 Typeface.create("sans-serif-medium", Typeface.NORMAL)
             } else {
                 Typeface.DEFAULT
             }
             includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -849,15 +851,16 @@ class HubFilterDrawerView @JvmOverloads constructor(
             val subTv = TextView(context).apply {
                 text = subtitle
                 setTextColor(if (selected) SUBTITLE_SELECTED_COLOR else SUBTITLE_UNSELECTED_COLOR)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
                 includeFontPadding = false
+                isFallbackLineSpacing = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    topMargin = dp(1.5f)
+                    topMargin = dp(0.5f)
                 }
             }
             textColumn.addView(subTv)
@@ -869,12 +872,13 @@ class HubFilterDrawerView @JvmOverloads constructor(
             val badge = TextView(context).apply {
                 text = if (unreadCount > 999) "999+" else unreadCount.toString()
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                minWidth = dp(28f)
-                minimumHeight = dp(22f)
+                isFallbackLineSpacing = false
+                minWidth = dp(30f)
+                minimumHeight = dp(24f)
                 setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
                 background = createCountPillDrawable(selected)
             }
@@ -930,7 +934,10 @@ class HubFilterDrawerView @JvmOverloads constructor(
     private fun createHorizontalDivider(): View {
         return View(context).apply {
             setBackgroundColor(dividerColor)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                rowDividerHeightPx,
+            )
         }
     }
 
@@ -949,7 +956,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
     private fun dp(value: Float): Int = (value * d).roundToInt()
 
     companion object {
-        private const val PANEL_WIDTH_FRACTION = 0.56f
+        private const val PANEL_WIDTH_FRACTION = 0.508f
         private const val SEEN_TRIGGER_FRACTION = 0.35f
         private const val SETTLE_OPEN_FRACTION = 0.36f
         private const val FLING_VELOCITY_DP_PER_SEC = 450f

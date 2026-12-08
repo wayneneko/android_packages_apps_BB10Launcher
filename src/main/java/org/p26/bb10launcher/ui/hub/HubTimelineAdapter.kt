@@ -573,8 +573,9 @@ class HubTimelineAdapter(
 
     private fun createHeaderViews(context: Context): HeaderViews {
         val d = context.resources.displayMetrics.density
-        val bandHeightPx = (28f * d).roundToInt().coerceAtLeast(1)
-        val padHPx = (14f * d).roundToInt()
+        val bandHeightPx = (23f * d).roundToInt().coerceAtLeast(1)
+        val bottomBorderPx = max(2, (1.5f * d).roundToInt())
+        val padHPx = (10f * d).roundToInt()
 
         val root = FrameLayout(context).apply {
             layoutParams = RecyclerView.LayoutParams(
@@ -587,19 +588,21 @@ class HubTimelineAdapter(
         }
 
         val topBorder = View(context).apply {
+            visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                1,
+                0,
                 Gravity.TOP,
             )
         }
 
         val labelView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setPadding(padHPx, 0, padHPx, 0)
             layoutParams = FrameLayout.LayoutParams(
@@ -611,7 +614,7 @@ class HubTimelineAdapter(
         val bottomBorder = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                2,
+                bottomBorderPx,
                 Gravity.BOTTOM,
             )
         }
@@ -631,6 +634,8 @@ class HubTimelineAdapter(
     private fun createMessageRowView(context: Context): MessageRowViews {
         val d = context.resources.displayMetrics.density
         val dp = { v: Float -> (v * d).roundToInt() }
+        val rowBodyHeightPx = dp(ROW_BODY_HEIGHT_DP)
+        val dividerHeightPx = max(2, (0.77f * d).roundToInt())
 
         val root = FrameLayout(context).apply {
             layoutParams = RecyclerView.LayoutParams(
@@ -648,17 +653,19 @@ class HubTimelineAdapter(
         val rowContainer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(56f)
+            minimumHeight = rowBodyHeightPx
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
+                rowBodyHeightPx,
+            ).apply {
+                bottomMargin = dividerHeightPx
+            }
         }
 
         val contentWrap = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12f), dp(9f), dp(8f), dp(9f))
+            setPadding(dp(12f), 0, dp(8f), 0)
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -685,7 +692,7 @@ class HubTimelineAdapter(
         contentWrap.addView(checkBox)
 
         val iconFrame = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(34f), dp(34f)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(33f), dp(33f)).apply {
                 marginEnd = dp(11f)
             }
             clipChildren = false
@@ -695,13 +702,13 @@ class HubTimelineAdapter(
 
         val appIcon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = FrameLayout.LayoutParams(dp(34f), dp(34f), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(33f), dp(33f), Gravity.CENTER)
         }
         val rowSplatBadge = ImageView(context).apply {
             setImageResource(R.drawable.ic_bb10_splat)
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(dp(13f), dp(13f), Gravity.TOP or Gravity.END).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(15f), dp(15f), Gravity.TOP or Gravity.END).apply {
                 topMargin = -dp(2f)
                 marginEnd = -dp(3f)
             }
@@ -710,14 +717,14 @@ class HubTimelineAdapter(
         iconFrame.addView(rowSplatBadge)
         contentWrap.addView(iconFrame)
 
-        // Call-only 1dp x 26dp vertical divider between handset icon and phone number/name
+        // Call-only 1px x 32.5dp (84px) #BFBFBF vertical divider between handset icon and phone number/name
         val callDivider = View(context).apply {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
-                max(1, dp(1f)),
-                dp(26f),
+                1,
+                dp(32.5f),
             ).apply {
-                marginEnd = dp(11f)
+                marginEnd = dp(3.5f)
             }
         }
         contentWrap.addView(callDivider)
@@ -738,21 +745,22 @@ class HubTimelineAdapter(
         }
         val accountColorDot = View(context).apply {
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(7.5f), dp(7.5f)).apply {
                 marginEnd = dp(5f)
             }
         }
         val titleView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6f)
             }
         }
         val threadCountPill = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
             background = GradientDrawable().apply {
@@ -763,6 +771,7 @@ class HubTimelineAdapter(
             }
             setPadding(dp(6f), dp(1f), dp(6f), dp(1f))
             includeFontPadding = false
+            isFallbackLineSpacing = false
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -780,7 +789,7 @@ class HubTimelineAdapter(
                 ),
             )
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(13f), dp(13f)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(15f), dp(15f)).apply {
                 marginEnd = dp(4f)
             }
         }
@@ -793,7 +802,7 @@ class HubTimelineAdapter(
                 ),
             )
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f))
+            layoutParams = LinearLayout.LayoutParams(dp(16f), dp(16f))
         }
         topLine.addView(accountColorDot)
         topLine.addView(titleView)
@@ -803,12 +812,13 @@ class HubTimelineAdapter(
         textCol.addView(topLine)
 
         val bodyView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
             isSingleLine = true
             ellipsize = null
             isHorizontalFadingEdgeEnabled = true
-            setFadingEdgeLength((26 * d).toInt())
+            setFadingEdgeLength(dp(19f))
             includeFontPadding = false
+            isFallbackLineSpacing = false
             isClickable = false
             isLongClickable = false
             isFocusable = false
@@ -817,7 +827,7 @@ class HubTimelineAdapter(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(3f)
+                topMargin = dp(1f)
             }
         }
         textCol.addView(bodyView)
@@ -829,9 +839,10 @@ class HubTimelineAdapter(
         // Post-Return quick actions expand (0 -> targetW), timeView stays 100% visible (alpha=1f)
         // and glides smoothly leftward ahead of the incoming buttons without overlapping text.
         val timeView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             maxLines = 1
             includeFontPadding = false
+            isFallbackLineSpacing = false
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             alpha = 1f
             visibility = View.VISIBLE
@@ -840,8 +851,8 @@ class HubTimelineAdapter(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
                 gravity = Gravity.TOP
-                topMargin = dp(11f)
-                marginEnd = dp(12f)
+                topMargin = dp(9.5f)
+                marginEnd = dp(11.5f)
             }
         }
         rowContainer.addView(timeView)
@@ -849,6 +860,7 @@ class HubTimelineAdapter(
         // Animated-width right slot (width = 0, GONE at rest) pushing timeView & contentWrap left
         val actionBtnWidthPx = dp(INLINE_ACTION_BTN_WIDTH_DP)
         val actionIconSizePx = dp(INLINE_ACTION_ICON_SIZE_DP)
+        val actionSeparatorHeightPx = dp(32.5f)
         val inlineActionsSlot = FrameLayout(context).apply {
             visibility = View.GONE
             clipChildren = true
@@ -856,9 +868,7 @@ class HubTimelineAdapter(
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-            ).apply {
-                bottomMargin = 1
-            }
+            )
         }
 
         val inlineActionsContainer = LinearLayout(context).apply {
@@ -875,7 +885,7 @@ class HubTimelineAdapter(
             )
         }
 
-        // Instant Action Slot 1 (62dp wide: Reply / Copy OTP / Calendar RSVP / Flag)
+        // Instant Action Slot 1 (64.5dp / 168px wide: Reply / Copy OTP / Calendar RSVP / Flag)
         val quickActionCol = FrameLayout(context).apply {
             isClickable = true
             isLongClickable = true
@@ -889,8 +899,8 @@ class HubTimelineAdapter(
         val quickActionDivider = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 1,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.START,
+                actionSeparatorHeightPx,
+                Gravity.START or Gravity.CENTER_VERTICAL,
             )
         }
         val quickActionIcon = ImageView(context).apply {
@@ -901,7 +911,7 @@ class HubTimelineAdapter(
         quickActionCol.addView(quickActionIcon)
         inlineActionsContainer.addView(quickActionCol)
 
-        // Instant Action Slot 2 (62dp wide: Delete / File / Flag on long-press)
+        // Instant Action Slot 2 (64.5dp / 168px wide: Delete / File / Flag on long-press)
         val deleteCol = FrameLayout(context).apply {
             isClickable = true
             isLongClickable = true
@@ -916,8 +926,8 @@ class HubTimelineAdapter(
         val deleteColDivider = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 1,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.START,
+                actionSeparatorHeightPx,
+                Gravity.START or Gravity.CENTER_VERTICAL,
             )
         }
         val deleteColIcon = ImageView(context).apply {
@@ -935,7 +945,7 @@ class HubTimelineAdapter(
         val divider = View(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                1,
+                dividerHeightPx,
                 Gravity.BOTTOM,
             )
         }
@@ -1238,49 +1248,66 @@ class HubTimelineAdapter(
 
             bindTimeOnly(item)
 
+            val rowBodyHeightPx = (ROW_BODY_HEIGHT_DP * d).roundToInt()
+            views.rowContainer.minimumHeight = rowBodyHeightPx
+
+            val targetIconMarginEnd = if (isCallRow) (9f * d).roundToInt() else (11f * d).roundToInt()
+            (views.iconFrame.layoutParams as? LinearLayout.LayoutParams)?.let { ilp ->
+                if (ilp.marginEnd != targetIconMarginEnd) {
+                    ilp.marginEnd = targetIconMarginEnd
+                    views.iconFrame.layoutParams = ilp
+                }
+            }
+
+            val isSingleHeightRow = isCallRow || previewLines <= 1
+            val targetPadTop = if (isSingleHeightRow) 0 else (3.5f * d).roundToInt()
+            val targetPadBottom = if (isSingleHeightRow) 0 else (3f * d).roundToInt()
+            val padStart = (12f * d).roundToInt()
+            val padEnd = (8f * d).roundToInt()
+            if (views.contentWrap.paddingTop != targetPadTop ||
+                views.contentWrap.paddingBottom != targetPadBottom
+            ) {
+                views.contentWrap.setPadding(padStart, targetPadTop, padEnd, targetPadBottom)
+            }
+            val desiredContainerHeight = if (isSingleHeightRow) {
+                rowBodyHeightPx
+            } else if (lockedRowHeightPx > 0 &&
+                (matchesPostReturnTarget(item, lockedForItemId) ||
+                    matchesPostReturnTarget(item, animatingItemId))
+            ) {
+                lockedRowHeightPx
+            } else {
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            if (views.rowContainer.layoutParams.height != desiredContainerHeight) {
+                views.rowContainer.layoutParams.height = desiredContainerHeight
+            }
+
             if (isCallRow) {
-                views.rowContainer.minimumHeight = (54f * d).roundToInt()
                 views.callDivider.setBackgroundColor(
-                    ContextCompat.getColor(ctx, R.color.bb10_hub_divider),
+                    ContextCompat.getColor(ctx, R.color.bb10_hub_triage_divider),
                 )
                 views.callDivider.visibility = View.VISIBLE
-                val durationStr = item.formattedCallDuration.ifBlank {
-                    if (item.callDurationSec > 0L) {
-                        val mins = item.callDurationSec / 60L
-                        val secs = item.callDurationSec % 60L
-                        if (mins > 0L) {
-                            ctx.getString(R.string.hub_duration_min_sec, mins.toInt(), secs.toInt())
-                        } else {
-                            ctx.getString(R.string.hub_duration_sec, secs.toInt())
-                        }
-                    } else {
-                        ""
-                    }
-                }
-                val callSub = when {
-                    singleLineBodyRaw.isNotBlank() && durationStr.isNotBlank() && !singleLineBodyRaw.contains(durationStr) ->
-                        "$singleLineBodyRaw • $durationStr"
-                    durationStr.isNotBlank() -> durationStr
-                    else -> singleLineBodyRaw
-                }
-                if (callSub.isNotBlank() && previewLines > 0) {
+                val callBodyRanges = highlight?.bodyRanges
+                if (!callBodyRanges.isNullOrEmpty() && singleLineBodyRaw.isNotBlank() && previewLines > 0) {
                     views.bodyView.isSingleLine = true
                     views.bodyView.maxLines = 1
                     views.bodyView.ellipsize = TextUtils.TruncateAt.END
                     views.bodyView.isHorizontalFadingEdgeEnabled = false
                     views.bodyView.setTextColor(ContextCompat.getColor(ctx, R.color.bb10_hub_text_secondary))
-                    views.bodyView.text = callSub
+                    val spannedCall = SpannableString(singleLineBodyRaw)
+                    applyHighlightRanges(spannedCall, callBodyRanges, offset = 0, color = accentBlue)
+                    views.bodyView.setText(spannedCall, TextView.BufferType.SPANNABLE)
                     views.bodyView.visibility = View.VISIBLE
                 } else {
+                    views.bodyView.text = ""
                     views.bodyView.visibility = View.GONE
                 }
             } else if (previewLines <= 0) {
-                views.rowContainer.minimumHeight = (50f * d).roundToInt()
                 views.callDivider.visibility = View.GONE
                 views.bodyView.text = ""
                 views.bodyView.visibility = View.GONE
             } else {
-                views.rowContainer.minimumHeight = (58f * d).roundToInt()
                 views.callDivider.visibility = View.GONE
 
                 if (previewLines == 1) {
@@ -1329,10 +1356,7 @@ class HubTimelineAdapter(
                     views.bodyView.visibility = View.VISIBLE
                     views.bodyView.scrollTo(0, 0)
                     views.bodyView.setTextColor(
-                        ContextCompat.getColor(
-                            ctx,
-                            if (unread) R.color.bb10_hub_text_primary else R.color.bb10_hub_text_secondary,
-                        ),
+                        ContextCompat.getColor(ctx, R.color.bb10_hub_text_secondary),
                     )
                     if (isSmsRow) {
                         val effectiveBody = singleLineBody.ifEmpty {
@@ -1368,12 +1392,12 @@ class HubTimelineAdapter(
                 }
             }
 
-            // Align timeView vertically: top-aligned with sender/title line when bodyView is shown,
-            // or vertically centered on single-line rows (Call rows without subtext / 0 preview lines).
+            // Align timeView vertically: top-aligned (baseline ~60px) on 2-line rows AND 1-line
+            // BB10 Call rows (Screenshot 1 Row 5), or centered on 0-preview non-call rows.
             (views.timeView.layoutParams as? LinearLayout.LayoutParams)?.let { tlp ->
-                val hasBodyLine = views.bodyView.visibility == View.VISIBLE
-                val targetGravity = if (hasBodyLine) Gravity.TOP else Gravity.CENTER_VERTICAL
-                val targetTopMargin = if (hasBodyLine) (11f * d).roundToInt() else 0
+                val topAlignTime = views.bodyView.visibility == View.VISIBLE || isCallRow
+                val targetGravity = if (topAlignTime) Gravity.TOP else Gravity.CENTER_VERTICAL
+                val targetTopMargin = if (topAlignTime) (9.5f * d).roundToInt() else 0
                 if (tlp.gravity != targetGravity || tlp.topMargin != targetTopMargin) {
                     tlp.gravity = targetGravity
                     tlp.topMargin = targetTopMargin
@@ -1705,13 +1729,19 @@ class HubTimelineAdapter(
         }
 
         private fun releaseRowHeightLock() {
+            val d = views.root.resources.displayMetrics.density
+            val restingHeight = if (previewLines <= 1) {
+                (ROW_BODY_HEIGHT_DP * d).roundToInt()
+            } else {
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            }
             val needsRowRelease = lockedRowHeightPx > 0 ||
-                views.rowContainer.layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT
+                views.rowContainer.layoutParams.height != restingHeight
             lockedRowHeightPx = 0
             lockedForItemId = null
             lockedForPreviewLines = -1
             if (needsRowRelease) {
-                views.rowContainer.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                views.rowContainer.layoutParams.height = restingHeight
                 views.rowContainer.requestLayout()
             }
             if (lockedBodyMaxLines > 0) {
@@ -1944,9 +1974,10 @@ class HubTimelineAdapter(
         private const val PAYLOAD_POST_RETURN_EXIT = "post_return_exit"
         private const val PAYLOAD_POST_RETURN_CLEAR = "post_return_clear"
 
+        private const val ROW_BODY_HEIGHT_DP = 50f
         private const val POST_RETURN_SLIDE_DP = 18f
-        private const val INLINE_ACTION_BTN_WIDTH_DP = 62f
-        private const val INLINE_ACTION_ICON_SIZE_DP = 22f
+        private const val INLINE_ACTION_BTN_WIDTH_DP = 64.5f
+        private const val INLINE_ACTION_ICON_SIZE_DP = 23f
         const val POST_RETURN_ANIM_DURATION_MS = 360L
 
         private fun createFullHeaderDateFormat(locale: Locale): SimpleDateFormat {

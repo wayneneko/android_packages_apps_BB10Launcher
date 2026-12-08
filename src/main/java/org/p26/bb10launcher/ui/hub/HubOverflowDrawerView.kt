@@ -82,9 +82,10 @@ class HubOverflowDrawerView @JvmOverloads constructor(
     private val flingCloseVelocityPxPerSec: Float = 520f * d
     private val decelerate = DecelerateInterpolator()
 
-    private val shadowWidthPx: Int = dp(12f)
-    private val topSpacerHeightPx: Int = dp(44f)
-    private val rowHeightPx: Int = dp(48f)
+    private val shadowWidthPx: Int = dp(7.5f)
+    private val topSpacerHeightPx: Int = dp(64f)
+    private val rowHeightPx: Int = dp(50f)
+    private val rowDividerHeightPx: Int = maxOf(2, (0.77f * d).roundToInt())
 
     private var currentPanelWidthPx: Int =
         (resources.displayMetrics.widthPixels * PANEL_WIDTH_FRACTION).roundToInt().coerceAtLeast(dp(180f))
@@ -544,15 +545,17 @@ class HubOverflowDrawerView @JvmOverloads constructor(
         }
         row.addView(
             iconView,
-            LayoutParams(dp(22f), dp(22f), Gravity.START or Gravity.CENTER_VERTICAL).apply {
-                marginStart = dp(16f)
+            LayoutParams(dp(27f), dp(27f), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(15f)
             },
         )
 
         val titleView = TextView(context).apply {
             text = labelText
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
@@ -564,7 +567,7 @@ class HubOverflowDrawerView @JvmOverloads constructor(
                 LayoutParams.WRAP_CONTENT,
                 Gravity.START or Gravity.CENTER_VERTICAL,
             ).apply {
-                marginStart = dp(52f)
+                marginStart = dp(56.5f)
                 marginEnd = if (spec.shortcut.isNotEmpty()) dp(28f) else dp(14f)
             },
         )
@@ -573,8 +576,9 @@ class HubOverflowDrawerView @JvmOverloads constructor(
             val shortcutBadge = TextView(context).apply {
                 text = spec.shortcut
                 setTextColor(SHORTCUT_BADGE_COLOR)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
                 includeFontPadding = false
+                isFallbackLineSpacing = false
             }
             row.addView(
                 shortcutBadge,
@@ -595,7 +599,10 @@ class HubOverflowDrawerView @JvmOverloads constructor(
     private fun createHorizontalDivider(color: Int): View {
         return View(context).apply {
             setBackgroundColor(color)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                rowDividerHeightPx,
+            )
         }
     }
 
@@ -662,6 +669,6 @@ class HubOverflowDrawerView @JvmOverloads constructor(
         private const val PANEL_WIDTH_FRACTION = 0.554f
         private const val OPEN_DURATION_MS = 200L
         private const val CLOSE_DURATION_MS = 180L
-        private const val SHORTCUT_BADGE_COLOR = 0xFF9E9E9E.toInt()
+        private const val SHORTCUT_BADGE_COLOR = 0xFFB1B1B1.toInt()
     }
 }

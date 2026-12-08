@@ -151,17 +151,18 @@ class HubContextActionStripView @JvmOverloads constructor(
     private val enterInterpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
     private val exitInterpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
-    private val stripWidthPx: Int = dp(58f)
-    private val stripEnterZoneWidthPx: Float = 76f * d
-    private val stripScrubZoneWidthPx: Float = 96f * d
+    private val stripWidthPx: Int = dp(62.5f)
+    private val stripEnterZoneWidthPx: Float = 82f * d
+    private val stripScrubZoneWidthPx: Float = 104f * d
     private val expandReleaseMaxDriftPx: Float = 36f * d
-    private val shadowWidthPx: Int = dp(12f)
-    private val glyphSizePx: Int = dp(22f)
-    private val tooltipIconSizePx: Int = dp(20f)
-    private val idealSlotHeightPx: Int = dp(52f)
+    private val shadowWidthPx: Int = dp(7.5f)
+    private val glyphSizePx: Int = dp(27f)
+    private val tooltipIconSizePx: Int = dp(25f)
+    private val idealSlotHeightPx: Int = dp(51f)
     private val minSlotHeightPx: Int = dp(30f)
     private val hitEdgeGracePx: Float = 8f * d
-    private val expandedRowMinHeightPx: Int = dp(48f)
+    private val expandedRowMinHeightPx: Int = dp(50f)
+    private val menuDividerHeightPx: Int = max(2, (0.77f * d).roundToInt())
 
     private var currentExpandedWidthPx: Int = computeExpandedWidthPx(resources.displayMetrics.widthPixels)
 
@@ -277,18 +278,20 @@ class HubContextActionStripView @JvmOverloads constructor(
         }
         expandedHeaderTitleView = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
         }
         expandedHeaderSubtitleView = TextView(context).apply {
             setTextColor(EXPANDED_HEADER_SUBTITLE_COLOR)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
             visibility = GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -314,7 +317,7 @@ class HubContextActionStripView @JvmOverloads constructor(
             headerAccentRule,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                max(2, dp(2f)),
+                max(2, dp(2.5f)),
             ),
         )
 
@@ -360,8 +363,8 @@ class HubContextActionStripView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
             background = tooltipBg
             elevation = 12f * d
-            minimumHeight = dp(42f)
-            setPadding(dp(12f), 0, 0, 0)
+            minimumHeight = dp(48f)
+            setPadding(dp(13f), 0, 0, 0)
             visibility = GONE
             isClickable = false
             isFocusable = false
@@ -369,23 +372,24 @@ class HubContextActionStripView @JvmOverloads constructor(
         tooltipIconView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(tooltipIconSizePx, tooltipIconSizePx).apply {
-                topMargin = dp(9f)
-                bottomMargin = dp(9f)
-                marginEnd = dp(10f)
+                topMargin = dp(10f)
+                bottomMargin = dp(10f)
+                marginEnd = dp(11f)
             }
         }
         tooltipLabelView = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
-            setPadding(0, dp(9f), dp(13f), dp(9f))
+            isFallbackLineSpacing = false
+            setPadding(0, dp(10f), dp(14f), dp(10f))
         }
         val tooltipRightAccentBar = View(context).apply {
             setBackgroundColor(accentColor)
-            layoutParams = LinearLayout.LayoutParams(max(3, dp(3f)), LinearLayout.LayoutParams.MATCH_PARENT)
+            layoutParams = LinearLayout.LayoutParams(max(3, dp(2.5f)), LinearLayout.LayoutParams.MATCH_PARENT)
         }
         tooltipCard.addView(tooltipIconView)
         tooltipCard.addView(
@@ -1213,7 +1217,7 @@ class HubContextActionStripView @JvmOverloads constructor(
                 }
                 slotsContainer.addView(
                     divider,
-                    LayoutParams(LayoutParams.MATCH_PARENT, 1, Gravity.TOP),
+                    LayoutParams(LayoutParams.MATCH_PARENT, menuDividerHeightPx, Gravity.TOP),
                 )
                 dividerViews.add(divider)
             }
@@ -1232,7 +1236,7 @@ class HubContextActionStripView @JvmOverloads constructor(
                     setBackgroundColor(EXPANDED_ROW_DIVIDER_COLOR)
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
-                        1,
+                        menuDividerHeightPx,
                     )
                 },
             )
@@ -1485,7 +1489,7 @@ class HubContextActionStripView @JvmOverloads constructor(
             minimumHeight = expandedRowMinHeightPx
             background = createExpandedRowSelector()
             contentDescription = spec.label
-            setPadding(dp(16f), dp(10f), dp(17f), dp(10f))
+            setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -1496,10 +1500,11 @@ class HubContextActionStripView @JvmOverloads constructor(
         val labelView = TextView(context).apply {
             text = spec.label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1683,9 +1688,9 @@ class HubContextActionStripView @JvmOverloads constructor(
         tooltipLabelView.maxWidth = max(dp(72f), maxTooltipW - dp(48f))
         tooltipCard.measure(
             MeasureSpec.makeMeasureSpec(maxTooltipW, MeasureSpec.AT_MOST),
-            MeasureSpec.makeMeasureSpec(dp(72f), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(dp(84f), MeasureSpec.AT_MOST),
         )
-        val tipHeight = tooltipCard.measuredHeight.coerceAtLeast(dp(42f))
+        val tipHeight = tooltipCard.measuredHeight.coerceAtLeast(dp(48f))
         val slotCenterY = (slot.topPx + slot.bottomPx) * 0.5f
         val minTop = (topInsetPx + dp(4f)).toFloat()
         val maxTop = max(minTop, (viewH - bottomInsetPx - tipHeight - dp(4f)).toFloat())
@@ -1750,15 +1755,15 @@ class HubContextActionStripView @JvmOverloads constructor(
         private const val EXPAND_FULL_MENU_DURATION_MS = 260L
         private const val CLOSE_EXPANDED_DURATION_MS = 220L
 
-        private const val EXPANDED_WIDTH_FRACTION = 0.58f
+        private const val EXPANDED_WIDTH_FRACTION = 0.554f
         private const val UPPER_COLUMN_VERTICAL_BIAS = 0.42f
 
         private const val EXPANDED_SCRIM_COLOR = 0x66000000
         private const val EXPANDED_DRAWER_BG_COLOR = 0xFF14161A.toInt()
         private const val EXPANDED_HEADER_SUBTITLE_COLOR = 0xFFA2AAB5.toInt()
-        private const val EXPANDED_ROW_DIVIDER_COLOR = 0xFF262A32.toInt()
+        private const val EXPANDED_ROW_DIVIDER_COLOR = 0xFF222222.toInt()
         private const val STRIP_LEFT_BORDER_COLOR = 0xFF333842.toInt()
-        private const val SLOT_DIVIDER_COLOR = 0xFF2B2F38.toInt()
+        private const val SLOT_DIVIDER_COLOR = 0xFF222222.toInt()
         private const val TOOLTIP_BG_COLOR = 0xFF14161A.toInt()
     }
 }

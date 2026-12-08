@@ -17,7 +17,7 @@
     <color name="bb10_hub_header_icon">#FFE4E8F0</color>
     <color name="bb10_hub_header_divider">#FF343B46</color>
     <color name="bb10_hub_section_bg">#FF1D222A</color>
-    <color name="bb10_hub_section_border_top">#FF282E38</color>
+    <color name="bb10_hub_section_border_top">#00000000</color>
     <color name="bb10_hub_section_border_bottom">#FF323946</color>
     <color name="bb10_hub_section_text">#FFA2AAB8</color>
     <color name="bb10_hub_chip_bg">#FF20252E</color>
@@ -30,7 +30,7 @@
     <color name="bb10_hub_bottom_bar_text">#FFD4DAE4</color>
     <color name="bb10_hub_drawer_bg">#FF000000</color>
     <color name="bb10_hub_drawer_selected">#FF0092CC</color>
-    <color name="bb10_hub_drawer_divider">#FF222222</color>
+    <color name="bb10_hub_drawer_divider">#FF191919</color>
     <color name="bb10_hub_context_strip_bg">#FF16181C</color>
     <color name="bb10_hub_instant_reply_bg">#F51E222A</color>
     <color name="bb10_hub_instant_reply_input_bg">#FF13161B</color>

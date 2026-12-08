@@ -38,20 +38,18 @@ class HubStickyDateHeaderDecoration(
     private val metrics = context.resources.displayMetrics
     private val density = metrics.density
 
-    val stickyHeaderHeightPx: Int = (28f * density).roundToInt().coerceAtLeast(1)
-    private val horizontalPaddingPx: Float = 14f * density
+    val stickyHeaderHeightPx: Int = (23f * density).roundToInt().coerceAtLeast(1)
+    private val bottomBorderHeightPx: Float = maxOf(2, (1.5f * density).roundToInt()).toFloat()
+    private val horizontalPaddingPx: Float = (10f * density).roundToInt().toFloat()
 
     private val bgPaint = Paint().apply {
-        style = Paint.Style.FILL
-    }
-    private val topBorderPaint = Paint().apply {
         style = Paint.Style.FILL
     }
     private val bottomBorderPaint = Paint().apply {
         style = Paint.Style.FILL
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, metrics)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14f, metrics)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.LEFT
     }
@@ -67,7 +65,6 @@ class HubStickyDateHeaderDecoration(
         val label = resolveHeaderLabel(layout.activePos, itemCount) ?: return
 
         bgPaint.color = ContextCompat.getColor(context, R.color.bb10_hub_section_bg)
-        topBorderPaint.color = ContextCompat.getColor(context, R.color.bb10_hub_section_border_top)
         bottomBorderPaint.color = ContextCompat.getColor(context, R.color.bb10_hub_section_border_bottom)
         textPaint.color = ContextCompat.getColor(context, R.color.bb10_hub_section_text)
 
@@ -79,8 +76,7 @@ class HubStickyDateHeaderDecoration(
         c.clipRect(0f, 0f, width, height)
 
         c.drawRect(0f, top, width, bottom, bgPaint)
-        c.drawRect(0f, top, width, top + 1f, topBorderPaint)
-        c.drawRect(0f, bottom - 2f, width, bottom, bottomBorderPaint)
+        c.drawRect(0f, bottom - bottomBorderHeightPx, width, bottom, bottomBorderPaint)
 
         val maxTextWidth = (width - horizontalPaddingPx * 2f).coerceAtLeast(0f)
         val renderedText = if (maxTextWidth > 0f && textPaint.measureText(label) > maxTextWidth) {

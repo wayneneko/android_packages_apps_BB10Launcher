@@ -310,18 +310,19 @@ class HubPageView @JvmOverloads constructor(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_bg))
-            minimumHeight = dp(48f)
-            setPadding(dp(14f), dp(8f), dp(6f), dp(8f))
+            minimumHeight = dp(48.5f)
+            setPadding(dp(11f), 0, 0, 0)
         }
 
         titleText = TextView(context).apply {
             text = context.getString(R.string.page_hub_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_header_text))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -343,10 +344,12 @@ class HubPageView @JvmOverloads constructor(
         calendarBtn = ImageButton(context).apply {
             contentDescription = context.getString(R.string.cd_hub_calendar)
             background = createBorderlessRipple()
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            val pad = dp(9f)
-            setPadding(pad, pad, pad, pad)
-            layoutParams = LinearLayout.LayoutParams(dp(40f), dp(40f))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(15.75f), dp(12.25f), dp(15.75f), dp(12.25f))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(55.5f),
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
             setOnClickListener {
                 if (latestState.calendarEnabled) {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -358,19 +361,18 @@ class HubPageView @JvmOverloads constructor(
 
         headerActionDivider = View(context).apply {
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_divider))
-            layoutParams = LinearLayout.LayoutParams(max(1, dp(1f)), dp(22f)).apply {
-                marginStart = dp(2f)
-                marginEnd = dp(2f)
-            }
+            layoutParams = LinearLayout.LayoutParams(1, dp(32.5f))
         }
 
         triageBtn = ImageButton(context).apply {
             contentDescription = context.getString(R.string.hub_menu_select_more)
             background = createBorderlessRipple()
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            val pad = dp(9f)
-            setPadding(pad, pad, pad, pad)
-            layoutParams = LinearLayout.LayoutParams(dp(42f), dp(40f))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(20.25f), dp(11.25f), dp(20.25f), dp(11.25f))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(66.5f),
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 if (multiSelectMode) {
@@ -389,7 +391,7 @@ class HubPageView @JvmOverloads constructor(
             header,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48.5f),
             ),
         )
 
@@ -439,7 +441,9 @@ class HubPageView @JvmOverloads constructor(
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
             setHintTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_tertiary))
             hint = context.getString(R.string.hub_search_hint)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             inputType = InputType.TYPE_CLASS_TEXT
@@ -481,8 +485,10 @@ class HubPageView @JvmOverloads constructor(
         }
         remoteSearchBtn = TextView(context).apply {
             text = context.getString(R.string.hub_search_remote_btn)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
@@ -506,7 +512,9 @@ class HubPageView @JvmOverloads constructor(
         }
         val searchCloseBtn = TextView(context).apply {
             text = "✕"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
             gravity = Gravity.CENTER
             contentDescription = context.getString(R.string.action_cancel)
@@ -553,14 +561,14 @@ class HubPageView @JvmOverloads constructor(
         }
         bannerText = TextView(context).apply {
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8f)
             }
         }
         bannerActionBtn = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setBackgroundResource(R.drawable.bg_hub_chip_active)
             setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
@@ -726,14 +734,16 @@ class HubPageView @JvmOverloads constructor(
         emptyTitleView = TextView(context).apply {
             text = context.getString(R.string.hub_empty_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isFallbackLineSpacing = false
             gravity = Gravity.CENTER
         }
         emptySubtitleView = TextView(context).apply {
             text = context.getString(R.string.hub_empty_subtitle)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
+            isFallbackLineSpacing = false
             gravity = Gravity.CENTER
             setPadding(0, dp(6f), 0, 0)
         }
@@ -804,7 +814,9 @@ class HubPageView @JvmOverloads constructor(
         val undoText = TextView(context).apply {
             text = context.getString(R.string.hub_deleted_toast)
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1214,7 +1226,7 @@ class HubPageView @JvmOverloads constructor(
             val label = TextView(context).apply {
                 text = context.getString(R.string.hub_reset_overlay_preparing)
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setPadding(dp(24f), dp(16f), dp(24f), 0)
@@ -2049,7 +2061,7 @@ class HubPageView @JvmOverloads constructor(
         statusBarSpacer.layoutParams = statusBarSpacer.layoutParams.apply {
             height = topInsetPx
         }
-        header.setPadding(dp(14f), dp(8f), dp(6f), dp(8f))
+        header.setPadding(dp(11f), 0, 0, 0)
 
         // Strictly isolate HubBottomActionBarView & Multi-Select strip to navigationBars() bottom
         // inset (NEVER imeBottomInsetPx!) so SMS/overlay keyboards can never leave the bar elevated!
@@ -2545,7 +2557,7 @@ class HubPageView @JvmOverloads constructor(
             navBarBottomInsetPx
         }
         val listBottomPad = if (compact && !multiSelectMode) {
-            timelineBottomInset + dp(50f)
+            timelineBottomInset + dp(52f)
         } else {
             bottomActionBar.barStripHeightPx + navBarBottomInsetPx + dp(18f)
         }
@@ -2569,7 +2581,7 @@ class HubPageView @JvmOverloads constructor(
         }
         val barTopClearance = when {
             multiSelectMode -> bottomActionBar.barStripHeightPx + navBarBottomInsetPx + dp(8f)
-            compact -> effectiveBottom + dp(48f)
+            compact -> effectiveBottom + dp(52f)
             else -> bottomActionBar.barStripHeightPx + bottomActionBar.topOverhangPx + navBarBottomInsetPx + dp(6f)
         }
         (undoBar.layoutParams as? LayoutParams)?.let { lp ->
@@ -3045,10 +3057,11 @@ class HubPageView @JvmOverloads constructor(
         }
         outer.addView(topLine)
 
+        val batchBarHeightPx = dp(55.5f)
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52f)
+            minimumHeight = batchBarHeightPx
         }
 
         fun addBatchCell(
@@ -3065,7 +3078,7 @@ class HubPageView @JvmOverloads constructor(
                 setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
                 isClickable = true
                 isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(0, dp(52f), weight)
+                layoutParams = LinearLayout.LayoutParams(0, batchBarHeightPx, weight)
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     onClick()
@@ -3075,8 +3088,8 @@ class HubPageView @JvmOverloads constructor(
                 val iv = ImageView(context).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     setImageDrawable(HubCategoryIcons.createDrawable(glyph, tint))
-                    layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
-                        bottomMargin = dp(2f)
+                    layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f)).apply {
+                        bottomMargin = dp(2.5f)
                     }
                 }
                 cell.addView(iv)
@@ -3084,8 +3097,10 @@ class HubPageView @JvmOverloads constructor(
             val tv = TextView(context).apply {
                 text = labelText
                 setTextColor(tint)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                includeFontPadding = false
+                isFallbackLineSpacing = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
@@ -3099,7 +3114,7 @@ class HubPageView @JvmOverloads constructor(
             row.addView(
                 View(context).apply {
                     setBackgroundColor(borderColor)
-                    layoutParams = LinearLayout.LayoutParams(1, dp(28f))
+                    layoutParams = LinearLayout.LayoutParams(1, dp(32.5f))
                 },
             )
         }
@@ -3161,7 +3176,7 @@ class HubPageView @JvmOverloads constructor(
 
         outer.addView(
             row,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f)),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, batchBarHeightPx),
         )
         return outer to delTv
     }

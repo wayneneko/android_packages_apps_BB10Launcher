@@ -95,18 +95,19 @@ class HubPeekContentView @JvmOverloads constructor(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_bg))
-            minimumHeight = dp(48f)
-            setPadding(dp(14f), dp(8f), dp(6f), dp(8f))
+            minimumHeight = dp(48.5f)
+            setPadding(dp(11f), 0, 0, 0)
         }
 
         titleText = TextView(context).apply {
             text = context.getString(R.string.page_hub_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_header_text))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
+            isFallbackLineSpacing = false
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -117,32 +118,34 @@ class HubPeekContentView @JvmOverloads constructor(
         }
 
         val headerIconColor = ContextCompat.getColor(context, R.color.bb10_hub_header_icon)
-        val iconPad = dp(9f)
 
         calendarIcon = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(iconPad, iconPad, iconPad, iconPad)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(15.75f), dp(12.25f), dp(15.75f), dp(12.25f))
             setImageDrawable(
                 HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.CHEVRON_DOWN, headerIconColor),
             )
-            layoutParams = LinearLayout.LayoutParams(dp(40f), dp(40f))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(55.5f),
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
         }
 
         headerActionDivider = View(context).apply {
             setBackgroundColor(ContextCompat.getColor(context, R.color.bb10_hub_header_divider))
-            layoutParams = LinearLayout.LayoutParams(max(1, dp(1f)), dp(22f)).apply {
-                marginStart = dp(2f)
-                marginEnd = dp(2f)
-            }
+            layoutParams = LinearLayout.LayoutParams(1, dp(32.5f))
         }
 
         triageIcon = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(iconPad, iconPad, iconPad, iconPad)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(20.25f), dp(11.25f), dp(20.25f), dp(11.25f))
             setImageDrawable(
                 HubCategoryIcons.createDrawable(HubCategoryIcons.Glyph.TRIAGE_TOGGLE, headerIconColor),
             )
-            layoutParams = LinearLayout.LayoutParams(dp(42f), dp(40f))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(66.5f),
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
         }
 
         header.addView(titleText)
@@ -153,7 +156,7 @@ class HubPeekContentView @JvmOverloads constructor(
             header,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48.5f),
             ),
         )
 
@@ -199,14 +202,16 @@ class HubPeekContentView @JvmOverloads constructor(
         val emptyTitle = TextView(context).apply {
             text = context.getString(R.string.hub_empty_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
-            textSize = 16f
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isFallbackLineSpacing = false
             gravity = Gravity.CENTER
         }
         val emptySub = TextView(context).apply {
             text = context.getString(R.string.hub_empty_subtitle)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
-            textSize = 13f
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
+            isFallbackLineSpacing = false
             gravity = Gravity.CENTER
             setPadding(0, dp(6f), 0, 0)
         }
@@ -345,6 +350,6 @@ class HubPeekContentView @JvmOverloads constructor(
     private fun dp(value: Float): Int = (value * d).roundToInt()
 
     companion object {
-        private const val DEFAULT_STATUS_BAR_DP = 26f
+        private const val DEFAULT_STATUS_BAR_DP = 28f
     }
 }

@@ -62,13 +62,13 @@ class HubBottomActionBarView @JvmOverloads constructor(
 
     private val d: Float = resources.displayMetrics.density
 
-    val barStripHeightPx: Int = dp(52f)
-    val topOverhangPx: Int = dp(16f)
+    val barStripHeightPx: Int = dp(55.5f)
+    val topOverhangPx: Int = dp(18.5f)
 
-    private val cornerSlotWidthPx: Int = dp(54f)
-    private val centerComposeSlotWidthPx: Int = dp(74f)
-    private val composeCircleSizePx: Int = dp(46f)
-    private val compactButtonHeightPx: Int = dp(42f)
+    private val cornerSlotWidthPx: Int = dp(55.5f)
+    private val centerComposeSlotWidthPx: Int = dp(76f)
+    private val composeCircleSizePx: Int = dp(55.5f)
+    private val compactButtonHeightPx: Int = dp(46f)
 
     private var bottomInsetPx: Int = 0
     private var hasUnseenSplat: Boolean = false
@@ -158,18 +158,18 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         drawerSlot.addView(
             drawerIcon,
-            LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
+            LayoutParams(dp(26f), dp(26f), Gravity.CENTER),
         )
         normalDrawerSplat = ImageView(context).apply {
             setImageResource(R.drawable.ic_bb10_splat)
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = GONE
-            translationX = dp(9f).toFloat()
-            translationY = (-dp(8f)).toFloat()
+            translationX = dp(9.5f).toFloat()
+            translationY = (-dp(8.5f)).toFloat()
         }
         drawerSlot.addView(
             normalDrawerSplat,
-            LayoutParams(dp(18f), dp(18f), Gravity.CENTER),
+            LayoutParams(dp(17f), dp(17f), Gravity.CENTER),
         )
         normalRow.addView(
             drawerSlot,
@@ -197,15 +197,16 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         prioritySlot.addView(
             priorityIconView,
-            LinearLayout.LayoutParams(dp(21f), dp(21f)).apply {
-                topMargin = dp(6f)
+            LinearLayout.LayoutParams(dp(24f), dp(24f)).apply {
+                topMargin = dp(11f)
             },
         )
         priorityLabelView = TextView(context).apply {
             text = context.getString(R.string.hub_bar_priority)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
             includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_HORIZONTAL
@@ -217,7 +218,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(3f)
+                topMargin = dp(3.5f)
             },
         )
         normalRow.addView(
@@ -253,15 +254,16 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         searchSlot.addView(
             searchIcon,
-            LinearLayout.LayoutParams(dp(21f), dp(21f)).apply {
-                topMargin = dp(6f)
+            LinearLayout.LayoutParams(dp(24f), dp(24f)).apply {
+                topMargin = dp(11f)
             },
         )
         val searchLabel = TextView(context).apply {
             text = context.getString(R.string.hub_bar_search)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
             includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_HORIZONTAL
@@ -273,7 +275,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(3f)
+                topMargin = dp(3.5f)
             },
         )
         normalRow.addView(
@@ -281,7 +283,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f),
         )
 
-        // Slot 5: Far-right 54dp Overflow vertical dots
+        // Slot 5: Far-right 55.5dp Overflow vertical dots
         val overflowSlot = FrameLayout(context).apply {
             background = createSlotFeedbackDrawable(accentColor)
             contentDescription = context.getString(R.string.cd_hub_more)
@@ -300,7 +302,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         overflowSlot.addView(
             overflowIcon,
-            LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
+            LayoutParams(dp(26f), dp(26f), Gravity.CENTER),
         )
         normalRow.addView(
             overflowSlot,
@@ -340,7 +342,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         composeCircle.addView(
             composeIcon,
-            LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
+            LayoutParams(dp(26f), dp(26f), Gravity.CENTER),
         )
         composeSlot.addView(
             composeCircle,
@@ -349,8 +351,9 @@ class HubBottomActionBarView @JvmOverloads constructor(
         val composeLabel = TextView(context).apply {
             text = context.getString(R.string.hub_bar_compose)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
             includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
@@ -362,7 +365,9 @@ class HubBottomActionBarView @JvmOverloads constructor(
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
+            ).apply {
+                topMargin = dp(1.5f)
+            },
         )
         addView(
             composeSlot,
@@ -404,14 +409,14 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         compactLeftBtn.addView(
             compactDrawerIcon,
-            LayoutParams(dp(22f), dp(22f), Gravity.CENTER),
+            LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
         )
         compactDrawerSplat = ImageView(context).apply {
             setImageResource(R.drawable.ic_bb10_splat)
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = GONE
-            translationX = dp(8f).toFloat()
-            translationY = (-dp(7f)).toFloat()
+            translationX = dp(8.5f).toFloat()
+            translationY = (-dp(7.5f)).toFloat()
         }
         compactLeftBtn.addView(
             compactDrawerSplat,
@@ -445,7 +450,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         compactRightBtn.addView(
             compactOverflowIcon,
-            LayoutParams(dp(22f), dp(22f), Gravity.CENTER),
+            LayoutParams(dp(24f), dp(24f), Gravity.CENTER),
         )
         compactCornersContainer.addView(
             compactRightBtn,
@@ -479,8 +484,10 @@ class HubBottomActionBarView @JvmOverloads constructor(
         val cancelLabel = TextView(context).apply {
             text = context.getString(R.string.action_cancel)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -514,15 +521,17 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         multiMarkReadBtn.addView(
             multiMarkReadIcon,
-            LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+            LinearLayout.LayoutParams(dp(20f), dp(20f)).apply {
                 marginEnd = dp(5f)
             },
         )
         val multiMarkReadLabel = TextView(context).apply {
             text = context.getString(R.string.hub_action_mark_read)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -556,15 +565,17 @@ class HubBottomActionBarView @JvmOverloads constructor(
         }
         multiDeleteBtn.addView(
             multiDeleteIconView,
-            LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+            LinearLayout.LayoutParams(dp(20f), dp(20f)).apply {
                 marginEnd = dp(5f)
             },
         )
         multiDeleteLabelView = TextView(context).apply {
             text = context.getString(R.string.hub_action_delete)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            includeFontPadding = false
+            isFallbackLineSpacing = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
