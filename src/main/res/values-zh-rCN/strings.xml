@@ -214,8 +214,14 @@
     <string name="cd_close_active_frame">关闭 %1$s</string>
     <string name="frame_action_lock">锁定卡片（防一键清理）</string>
     <string name="frame_action_unlock">解锁卡片</string>
+    <string name="frame_action_split_screen">分屏显示</string>
+    <string name="frame_action_exit_split_fullscreen">解除分屏并全屏打开</string>
     <string name="frame_action_close">关闭该应用</string>
     <string name="frame_action_close_all">关闭全部未锁定应用</string>
+    <string name="split_staging_banner_hint">已选 %1$s 分屏 · 点击另一张卡片或选择应用</string>
+    <string name="toast_split_select_another_card">请选择另一张卡片或其他应用组合分屏</string>
+    <string name="toast_split_same_app_unsupported">%1$s 不支持双窗口同时分屏，请选择其他应用</string>
+    <string name="toast_split_screen_unavailable">当前无法进入分屏模式</string>
 
     <!-- Edit mode & folders -->
     <string name="edit_mode_hint">拖动图标排序，拖到另一个图标上可新建文件夹</string>

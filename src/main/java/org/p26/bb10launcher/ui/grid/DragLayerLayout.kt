@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.widget.FrameLayout
+import org.p26.bb10launcher.ui.activeframes.ActiveFrameSplitDragController
 import org.p26.bb10launcher.ui.flow.BB10HomeFlowController
 
 /**
@@ -27,6 +28,7 @@ class DragLayerLayout @JvmOverloads constructor(
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
     var dragController: DragController? = null
+    var splitDragController: ActiveFrameSplitDragController? = null
     var homeFlowController: BB10HomeFlowController? = null
 
     /**
@@ -76,6 +78,27 @@ class DragLayerLayout @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val splitDrag = splitDragController
+        if (splitDrag != null && splitDrag.isSessionActive) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    splitDrag.handleTouchEvent(ev)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val cancelChild = MotionEvent.obtain(ev).apply {
+                        action = MotionEvent.ACTION_CANCEL
+                    }
+                    try {
+                        super.dispatchTouchEvent(cancelChild)
+                    } finally {
+                        cancelChild.recycle()
+                    }
+                    splitDrag.handleTouchEvent(ev)
+                    return true
+                }
+            }
+        }
         val controller = dragController
         if (controller != null && controller.isDragging) {
             val action = ev.actionMasked
@@ -89,6 +112,10 @@ class DragLayerLayout @JvmOverloads constructor(
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        val splitDrag = splitDragController
+        if (splitDrag != null && splitDrag.isSessionActive) {
+            return true
+        }
         val controller = dragController
         if (controller != null && controller.isDragging) {
             return true

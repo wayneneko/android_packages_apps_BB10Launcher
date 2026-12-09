@@ -70,6 +70,7 @@ class ActiveFramesPageView @JvmOverloads constructor(
     private var activeMinimizeUserId: Int = -1
     private var minimizePreviewRevealed: Boolean = true
     private var minimizeFooterProgress: Float = 1f
+    private var stagedSplitTaskId: Int = -1
 
     private val hasActiveMinimizeTarget: Boolean
         get() = activeMinimizeTaskId >= 0 || activeMinimizePkg != null
@@ -178,6 +179,7 @@ class ActiveFramesPageView @JvmOverloads constructor(
         val wasEmpty = taskCount == 0
         taskCount = tasks.size
         framesLayout.cardListener = listener
+        framesLayout.setStagedSplitTaskId(stagedSplitTaskId)
         framesLayout.submitTasks(tasks)
         if (tasks.size <= 8 && scrollView.scrollY != 0) {
             scrollView.scrollTo(0, 0)
@@ -269,6 +271,29 @@ class ActiveFramesPageView @JvmOverloads constructor(
         ensureCardVisibleInScroll(card)
         return card
     }
+
+    fun setStagedSplitTaskId(taskId: Int) {
+        stagedSplitTaskId = taskId
+        framesLayout.setStagedSplitTaskId(taskId)
+    }
+
+    fun setDraggedSourceTaskId(taskId: Int) {
+        framesLayout.setDraggedSourceTaskId(taskId)
+    }
+
+    fun setDropHighlightedTaskId(taskId: Int) {
+        framesLayout.setDropHighlightedTaskId(taskId)
+    }
+
+    fun clearSplitDragVisuals() {
+        framesLayout.clearSplitDragVisuals()
+    }
+
+    fun findDropTargetCardAtRaw(
+        rawX: Float,
+        rawY: Float,
+        excludeTaskId: Int,
+    ): ActiveFrameCardView? = framesLayout.findDropTargetCardAtRaw(rawX, rawY, excludeTaskId)
 
     /**
      * Computes the exact settled screen-space [RectF] of Slot 0's **preview area** (excluding the

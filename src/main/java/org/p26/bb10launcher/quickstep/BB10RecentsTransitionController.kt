@@ -34,6 +34,7 @@ import android.view.RemoteAnimationTarget
 import android.view.Surface
 import android.view.SurfaceControl
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
@@ -46,6 +47,12 @@ import com.android.systemui.shared.system.QuickStepContract
 import java.util.concurrent.atomic.AtomicLong
 import com.android.wm.shell.recents.IRecentsAnimationController
 import com.android.wm.shell.recents.IRecentsAnimationRunner
+import com.android.wm.shell.shared.TransitionUtil
+import com.android.wm.shell.shared.split.SplitBounds
+import com.android.wm.shell.shared.split.SplitScreenConstants
+import org.p26.bb10launcher.BB10LauncherApplication
+import org.p26.bb10launcher.model.RecentTasksRepository
+import org.p26.bb10launcher.ui.activeframes.ActiveFrameCardView
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -89,6 +96,20 @@ internal class BB10RecentsTransitionController(
         val vyPxPerMs: Float,
     )
 
+    private data class SplitTargetSettleSpec(
+        val target: RemoteAnimationTarget,
+        val bufW: Int,
+        val bufH: Int,
+        val deltaRot: Int,
+        val startDstRect: RectF,
+        val endDstRect: RectF,
+        val startRotCrop: RectF,
+        val endRotCrop: RectF,
+        val endRadiusPx: Float,
+        val endShadowPx: Float,
+        val fadeOut: Boolean,
+    )
+
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val helperThread = HandlerThread(
@@ -108,9 +129,14 @@ internal class BB10RecentsTransitionController(
     private val pipInterpolator = PathInterpolator(0.20f, 0f, 0f, 1f)
 
     private val appMatrix = Matrix()
+    private val dividerMatrix = Matrix()
     private val homeMatrix = Matrix()
     private val tmpFloat9 = FloatArray(9)
     private val appCrop = Rect()
+    private val dividerCrop = Rect()
+    private val tmpScreenRect = Rect()
+    private val tmpVisibleRect = Rect()
+    private val tmpDisplayRect = Rect()
     private val currentAppRect = RectF()
 
     @Volatile
@@ -145,8 +171,14 @@ internal class BB10RecentsTransitionController(
     private var activeController: IRecentsAnimationController? = null
     private var allReceivedTargets: Array<RemoteAnimationTarget> = emptyArray()
     private var closingAppTargets: List<RemoteAnimationTarget> = emptyList()
+    private var closingDividerTargets: List<RemoteAnimationTarget> = emptyList()
+    private var closingDimLayerTargets: List<RemoteAnimationTarget> = emptyList()
+    private var activeSplitBounds: SplitBounds? = null
     private var openingHomeTargets: List<RemoteAnimationTarget> = emptyList()
     private var wallpaperTargets: List<RemoteAnimationTarget> = emptyList()
+
+    private val isMultiSplitClosing: Boolean
+        get() = closingAppTargets.size >= 2 || closingDividerTargets.isNotEmpty()
 
     // Display geometry captured at gesture start (in current logical display rotation)
     private var displayW: Int = 1440
@@ -313,6 +345,9 @@ internal class BB10RecentsTransitionController(
         activeController = null
         allReceivedTargets = emptyArray()
         closingAppTargets = emptyList()
+        closingDividerTargets = emptyList()
+        closingDimLayerTargets = emptyList()
+        activeSplitBounds = null
         openingHomeTargets = emptyList()
         wallpaperTargets = emptyList()
         pendingRelease = null
@@ -819,22 +854,52 @@ internal class BB10RecentsTransitionController(
 
         currentAppRect.set(targetLeft, targetTop, targetLeft + scaledW, targetTop + scaledH)
 
-        if (closingAppTargets.isNotEmpty() || openingHomeTargets.isNotEmpty()) {
+        if (closingAppTargets.isNotEmpty() ||
+            closingDividerTargets.isNotEmpty() ||
+            openingHomeTargets.isNotEmpty()
+        ) {
             val shadowPx = if (vp > 0.02f) 14f * density else 0f
             try {
                 val tx = SurfaceControl.Transaction()
                 tx.setFrameTimelineVsync(Choreographer.getInstance().vsyncId)
                 ensureUnderlaySurfacesVisible(tx, homeScale = 1f)
-                for (target in closingAppTargets) {
-                    applyClosingTargetRect(
-                        tx = tx,
-                        target = target,
-                        dstRect = currentAppRect,
-                        screenCornerRadiusPx = 0f,
-                        shadowRadiusPx = shadowPx,
-                        alpha = 1f,
-                        fitCenter = false,
-                    )
+                if (isMultiSplitClosing) {
+                    for (target in closingAppTargets) {
+                        applyCompositeAppTarget(
+                            tx = tx,
+                            target = target,
+                            dstCompositeRect = currentAppRect,
+                            shadowRadiusPx = shadowPx,
+                            alpha = 1f,
+                        )
+                    }
+                    for (divider in closingDividerTargets) {
+                        applyCompositeDividerTarget(
+                            tx = tx,
+                            target = divider,
+                            dstCompositeRect = currentAppRect,
+                            alpha = 1f,
+                        )
+                    }
+                    for (dim in closingDimLayerTargets) {
+                        applyDimLayerAlpha(
+                            tx = tx,
+                            target = dim,
+                            alpha = SplitScreenConstants.DEFAULT_OFFSCREEN_DIM,
+                        )
+                    }
+                } else {
+                    for (target in closingAppTargets) {
+                        applyClosingTargetRect(
+                            tx = tx,
+                            target = target,
+                            dstRect = currentAppRect,
+                            screenCornerRadiusPx = 0f,
+                            shadowRadiusPx = shadowPx,
+                            alpha = 1f,
+                            fitCenter = false,
+                        )
+                    }
                 }
                 tx.apply()
             } catch (e: Exception) {
@@ -950,6 +1015,244 @@ internal class BB10RecentsTransitionController(
         tx.setCornerRadius(leash, preMatrixCornerRadius)
         tx.setShadowRadius(leash, shadowRadiusPx)
         tx.setAlpha(leash, alpha.coerceIn(0f, 1f))
+    }
+
+    /**
+     * Resolves a closing split task's true starting screen-space bounds (`startAbsBounds` /
+     * `endAbsBounds`). Never prefers `localBounds` first because child tasks inside a secondary
+     * split stage (`mSideStage`) carry stage-relative `(0, 0)` `endRelOffset` in `localBounds`.
+     */
+    private fun resolveTargetStartScreenBounds(
+        target: RemoteAnimationTarget,
+        outRect: Rect,
+    ) {
+        val startB = target.startBounds?.takeIf { it.width() > 0 && it.height() > 0 }
+        if (startB != null) {
+            outRect.set(startB)
+            return
+        }
+        val screenB = target.screenSpaceBounds?.takeIf { it.width() > 0 && it.height() > 0 }
+        if (screenB != null) {
+            outRect.set(screenB)
+            return
+        }
+        val sb = activeSplitBounds
+        val tid = target.taskInfo?.taskId ?: target.taskId
+        if (sb != null && tid >= 0) {
+            if (sb.leftTopTaskIds.contains(tid) &&
+                sb.leftTopBounds.width() > 0 &&
+                sb.leftTopBounds.height() > 0
+            ) {
+                outRect.set(sb.leftTopBounds)
+                return
+            }
+            if (sb.rightBottomTaskIds.contains(tid) &&
+                sb.rightBottomBounds.width() > 0 &&
+                sb.rightBottomBounds.height() > 0
+            ) {
+                outRect.set(sb.rightBottomBounds)
+                return
+            }
+        }
+        val wcB = target.windowConfiguration.bounds.takeIf { it.width() > 0 && it.height() > 0 }
+        if (wcB != null) {
+            outRect.set(wcB)
+            return
+        }
+        val localB = target.localBounds?.takeIf { it.width() > 0 && it.height() > 0 }
+        if (localB != null) {
+            outRect.set(localB)
+            return
+        }
+        outRect.set(0, 0, displayW, displayH)
+    }
+
+    /**
+     * Maps a crop rectangle in rotated target space `[0, 0, rotW, rotH]` back into pre-matrix
+     * unrotated buffer space `[0, 0, bufW, bufH]` for `SurfaceControl.Transaction.setWindowCrop`.
+     */
+    private fun mapRotatedCropToBufferCrop(
+        rL: Float,
+        rT: Float,
+        rR: Float,
+        rB: Float,
+        bufW: Int,
+        bufH: Int,
+        deltaRot: Int,
+        outCrop: Rect,
+    ) {
+        val l: Int
+        val t: Int
+        val r: Int
+        val b: Int
+        when (deltaRot) {
+            1 -> {
+                l = rT.roundToInt()
+                t = (bufH - rR).roundToInt()
+                r = rB.roundToInt()
+                b = (bufH - rL).roundToInt()
+            }
+            2 -> {
+                l = (bufW - rR).roundToInt()
+                t = (bufH - rB).roundToInt()
+                r = (bufW - rL).roundToInt()
+                b = (bufH - rT).roundToInt()
+            }
+            3 -> {
+                l = (bufW - rB).roundToInt()
+                t = rL.roundToInt()
+                r = (bufW - rT).roundToInt()
+                b = rR.roundToInt()
+            }
+            else -> {
+                l = rL.roundToInt()
+                t = rT.roundToInt()
+                r = rR.roundToInt()
+                b = rB.roundToInt()
+            }
+        }
+        val clampedL = l.coerceIn(0, bufW)
+        val clampedT = t.coerceIn(0, bufH)
+        val clampedR = r.coerceIn(clampedL, bufW)
+        val clampedB = b.coerceIn(clampedT, bufH)
+        outCrop.set(clampedL, clampedT, clampedR, clampedB)
+    }
+
+    /**
+     * Maps a split-screen app target proportionally as part of the `[0, 0, displayW, displayH]`
+     * composite display frame projected onto [dstCompositeRect], clipping offscreen `10:90` /
+     * `90:10` portions cleanly to `[0, 0, displayW, displayH]` so offscreen split surfaces never
+     * bleed outside [dstCompositeRect] when shrunk during Peek / Hub Drawer drag.
+     */
+    private fun applyCompositeAppTarget(
+        tx: SurfaceControl.Transaction,
+        target: RemoteAnimationTarget,
+        dstCompositeRect: RectF,
+        shadowRadiusPx: Float,
+        alpha: Float,
+    ) {
+        val leash = target.leash ?: return
+        if (!leash.isValid) return
+
+        resolveTargetStartScreenBounds(target, tmpScreenRect)
+        tmpDisplayRect.set(0, 0, displayW, displayH)
+        tmpVisibleRect.set(tmpScreenRect)
+        if (!tmpVisibleRect.intersect(tmpDisplayRect) || tmpVisibleRect.isEmpty) {
+            tx.setAlpha(leash, 0f)
+            tx.hide(leash)
+            return
+        }
+
+        val rotW = tmpScreenRect.width().coerceAtLeast(1)
+        val rotH = tmpScreenRect.height().coerceAtLeast(1)
+        val deltaRot = ((-target.rotationChange) % 4 + 4) % 4
+        val bufW = if (deltaRot % 2 == 1) rotH else rotW
+        val bufH = if (deltaRot % 2 == 1) rotW else rotH
+
+        val compScaleX =
+            (dstCompositeRect.width() / displayW.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val compScaleY =
+            (dstCompositeRect.height() / displayH.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val dstL = dstCompositeRect.left + tmpScreenRect.left * compScaleX
+        val dstT = dstCompositeRect.top + tmpScreenRect.top * compScaleY
+
+        mapRotatedCropToBufferCrop(
+            rL = (tmpVisibleRect.left - tmpScreenRect.left).toFloat(),
+            rT = (tmpVisibleRect.top - tmpScreenRect.top).toFloat(),
+            rR = (tmpVisibleRect.right - tmpScreenRect.left).toFloat(),
+            rB = (tmpVisibleRect.bottom - tmpScreenRect.top).toFloat(),
+            bufW = bufW,
+            bufH = bufH,
+            deltaRot = deltaRot,
+            outCrop = appCrop,
+        )
+
+        appMatrix.reset()
+        when (deltaRot) {
+            1 -> {
+                appMatrix.postRotate(90f)
+                appMatrix.postTranslate(bufH.toFloat(), 0f)
+            }
+            2 -> {
+                appMatrix.postRotate(180f)
+                appMatrix.postTranslate(bufW.toFloat(), bufH.toFloat())
+            }
+            3 -> {
+                appMatrix.postRotate(270f)
+                appMatrix.postTranslate(0f, bufW.toFloat())
+            }
+        }
+        appMatrix.postScale(compScaleX, compScaleY)
+        appMatrix.postTranslate(dstL, dstT)
+
+        tx.show(leash)
+        tx.setMatrix(leash, appMatrix, tmpFloat9)
+        tx.setWindowCrop(leash, appCrop)
+        tx.setCornerRadius(leash, 0f)
+        tx.setShadowRadius(leash, shadowRadiusPx)
+        tx.setAlpha(leash, alpha.coerceIn(0f, 1f))
+    }
+
+    /**
+     * Maps a `TYPE_DOCK_DIVIDER` outer transition leash proportionally with [dstCompositeRect].
+     *
+     * Note on WM Shell `TransitionUtil.createLeash` divider coordinates:
+     * Unlike task leashes (whose inner surface is reset to `(0, 0)` while the outer leash is placed
+     * at `startAbsBounds`), `TransitionUtil` places the divider's outer transition leash at `(0, 0)`
+     * and preserves the inner `SplitWindowManager` divider surface at `(dividerLeashBounds.left,
+     * dividerLeashBounds.top)` in display space so `returnToApp` reparenting stays intact. Scaling
+     * around `(0, 0)` and translating by `(dstCompositeRect.left, dstCompositeRect.top)` therefore
+     * places the divider at `(dstCompositeRect.left + dividerLeft * sx, dstCompositeRect.top +
+     * dividerTop * sy)` without double-offsetting!
+     */
+    private fun applyCompositeDividerTarget(
+        tx: SurfaceControl.Transaction,
+        target: RemoteAnimationTarget,
+        dstCompositeRect: RectF,
+        alpha: Float,
+    ) {
+        val leash = target.leash ?: return
+        if (!leash.isValid) return
+        val clampedAlpha = alpha.coerceIn(0f, 1f)
+        if (clampedAlpha <= 0.001f) {
+            tx.setAlpha(leash, 0f)
+            tx.hide(leash)
+            return
+        }
+        val sx =
+            (dstCompositeRect.width() / displayW.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val sy =
+            (dstCompositeRect.height() / displayH.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        dividerCrop.set(0, 0, displayW, displayH)
+        dividerMatrix.reset()
+        dividerMatrix.setScale(sx, sy)
+        dividerMatrix.postTranslate(dstCompositeRect.left, dstCompositeRect.top)
+        tx.show(leash)
+        tx.setMatrix(leash, dividerMatrix, tmpFloat9)
+        tx.setWindowCrop(leash, dividerCrop)
+        tx.setAlpha(leash, clampedAlpha)
+    }
+
+    /**
+     * Adjusts alpha on a `TYPE_SPLIT_SCREEN_DIM_LAYER` target (`10:90` / `90:10` offscreen dim
+     * veil). Because `SplitTransitionModifier` parents `dimLayerCopy` directly under the associated
+     * offscreen app surface at `(0, 0)`, it automatically inherits that app leash's matrix & crop.
+     */
+    private fun applyDimLayerAlpha(
+        tx: SurfaceControl.Transaction,
+        target: RemoteAnimationTarget,
+        alpha: Float,
+    ) {
+        val leash = target.leash ?: return
+        if (!leash.isValid) return
+        val clamped = alpha.coerceIn(0f, 1f)
+        if (clamped <= 0.001f) {
+            tx.setAlpha(leash, 0f)
+            tx.hide(leash)
+        } else {
+            tx.show(leash)
+            tx.setAlpha(leash, clamped)
+        }
     }
 
     private fun resolveReleaseBranch(release: PendingRelease): ReleaseBranch {
@@ -1189,6 +1492,11 @@ internal class BB10RecentsTransitionController(
             immediateClear = false,
         )
 
+        if (isMultiSplitClosing) {
+            settleMultiSplitCommitActiveFrames()
+            return
+        }
+
         if (primaryTarget != null &&
             taskInfo != null &&
             primaryTarget.allowEnterPip &&
@@ -1336,6 +1644,515 @@ internal class BB10RecentsTransitionController(
         settleAnimator = anim
         anim.start()
     }
+
+    /**
+     * Settles a multi-target split-screen session cleanly into BB10 Active Frames:
+     * - Skips single-app `trySettleAutoPip` so a split video player never leaves its partner app
+     *   and divider bar stranded on screen;
+     * - Captures fresh `TaskSnapshot`s for ALL closing `taskInfo.taskId`s;
+     * - Fades out `closingDividerTargets` and `closingDimLayerTargets` cleanly while shrinking each
+     *   visible split app pane smoothly from its live composite position into its exact
+     *   `PassportFramesLayout` Active Frame card preview rect (`FIT_CENTER`-aligned).
+     */
+    private fun settleMultiSplitCommitActiveFrames() {
+        state = State.SETTLING_HOME
+        willFinishToHome = true
+        minimizingToSlot0 = true
+        slot0Revealed = false
+        scheduleFinishWatchdog(SETTLE_WATCHDOG_TIMEOUT_MS)
+
+        postSetWillFinishToHome(true)
+        postDetachNavigationBar(moveHomeToTop = true)
+
+        for (target in closingAppTargets) {
+            val tid = target.taskInfo?.taskId ?: -1
+            if (tid >= 0) {
+                captureTaskSnapshotAsync(tid)
+            }
+        }
+
+        val sessionId = activeSessionId
+        val host = BB10QuickstepHostRegistry.activeHost
+        if (closingAppTargets.isEmpty()) {
+            try {
+                val tx = SurfaceControl.Transaction()
+                ensureUnderlaySurfacesVisible(tx, homeScale = 1f)
+                for (divider in closingDividerTargets) {
+                    applyCompositeDividerTarget(tx, divider, currentAppRect, alpha = 0f)
+                }
+                for (dim in closingDimLayerTargets) {
+                    applyDimLayerAlpha(tx, dim, alpha = 0f)
+                }
+                tx.apply()
+            } catch (_: Exception) {
+            }
+            host?.onInAppMinimizeRevealSlot0()
+            finishController(
+                sessionId = sessionId,
+                toHome = true,
+                sendUserLeaveHint = true,
+                onFinishedMain = {
+                    BB10QuickstepHostRegistry.activeHost?.onInAppMinimizeFinished()
+                },
+            )
+            return
+        }
+
+        val repoTasks = getRecentTasksRepositorySafe()?.tasks?.value.orEmpty()
+        val sb = activeSplitBounds
+        val existingIndices = IntArray(closingAppTargets.size) { i ->
+            val tid = closingAppTargets[i].taskInfo?.taskId ?: -1
+            if (tid >= 0) repoTasks.indexOfFirst { it.taskId == tid } else -1
+        }
+        val isPrimarySplitParticipant = BooleanArray(closingAppTargets.size) { i ->
+            val t = closingAppTargets[i]
+            val tid = t.taskInfo?.taskId ?: -1
+            val inSb = sb != null && tid >= 0 &&
+                (sb.leftTopTaskIds.contains(tid) || sb.rightBottomTaskIds.contains(tid))
+            existingIndices[i] >= 0 ||
+                inSb ||
+                t.windowConfiguration.windowingMode == WindowConfiguration.WINDOWING_MODE_MULTI_WINDOW ||
+                !t.isNotInRecents ||
+                closingAppTargets.size <= 2
+        }
+
+        val participantIndices = ArrayList<Int>(closingAppTargets.size)
+        var missingParticipantCount = 0
+        for (i in closingAppTargets.indices) {
+            if (isPrimarySplitParticipant[i]) {
+                participantIndices.add(i)
+                if (existingIndices[i] < 0) {
+                    missingParticipantCount++
+                }
+            }
+        }
+        val pCount = participantIndices.size
+        val alreadyAtFrontSlots = pCount > 0 && run {
+            val seen = HashSet<Int>(pCount)
+            participantIndices.all { idx ->
+                val existing = existingIndices[idx]
+                existing in 0 until pCount && seen.add(existing)
+            }
+        }
+
+        val assignedSlots = IntArray(closingAppTargets.size) { -1 }
+        if (alreadyAtFrontSlots) {
+            for (idx in participantIndices) {
+                assignedSlots[idx] = existingIndices[idx]
+            }
+        } else {
+            for (rank in participantIndices.indices) {
+                assignedSlots[participantIndices[rank]] = rank
+            }
+        }
+        val predictedTotalCards = (repoTasks.size + missingParticipantCount)
+            .coerceAtLeast(pCount.coerceAtLeast(1))
+
+        var stageTargetIdx = 0
+        var bestSlot = Int.MAX_VALUE
+        for (i in closingAppTargets.indices) {
+            val s = assignedSlots[i]
+            if (s in 0 until bestSlot) {
+                bestSlot = s
+                stageTargetIdx = i
+            }
+        }
+        val stageTaskInfo = closingAppTargets[stageTargetIdx].taskInfo
+        val stageTaskId = stageTaskInfo?.taskId ?: -1
+        val stagePkg = resolveTargetPackageName(stageTaskInfo)
+        val stageUserId = stageTaskInfo?.userId ?: 0
+
+        val resolvedSlot0 = if (host != null && (stageTaskId >= 0 || stagePkg != null)) {
+            host.prepareAndResolveMinimizeSlot0Rect(stageTaskId, stagePkg, stageUserId)
+        } else {
+            host?.onInAppPeekCancelled()
+            null
+        }
+        val targetSlot0Rect = resolvedSlot0?.takeIf { !it.isEmpty }
+            ?: computeFallbackSlot0PreviewRect(displayW, displayH)
+
+        val startCompositeRect = RectF(currentAppRect)
+        val compScaleX0 =
+            (startCompositeRect.width() / displayW.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val compScaleY0 =
+            (startCompositeRect.height() / displayH.toFloat().coerceAtLeast(1f)).coerceAtLeast(0.01f)
+        val targetCornerRadiusScreenPx = SLOT0_CORNER_RADIUS_DP * density
+        val startShadowPx = if (verticalProgress > 0.02f) 14f * density else 0f
+        val endShadowPx = 3f * density
+
+        val specs = ArrayList<SplitTargetSettleSpec>(closingAppTargets.size)
+        val pairTargetEnvelope = RectF()
+        val slotPreviewRect = RectF()
+        tmpDisplayRect.set(0, 0, displayW, displayH)
+
+        for (i in closingAppTargets.indices) {
+            val target = closingAppTargets[i]
+            val leash = target.leash
+            if (leash == null || !leash.isValid) continue
+
+            resolveTargetStartScreenBounds(target, tmpScreenRect)
+            tmpVisibleRect.set(tmpScreenRect)
+            if (!tmpVisibleRect.intersect(tmpDisplayRect) || tmpVisibleRect.isEmpty) {
+                try {
+                    SurfaceControl.Transaction().apply {
+                        setAlpha(leash, 0f)
+                        hide(leash)
+                        apply()
+                    }
+                } catch (_: Exception) {
+                }
+                continue
+            }
+
+            val rotW = tmpScreenRect.width().coerceAtLeast(1)
+            val rotH = tmpScreenRect.height().coerceAtLeast(1)
+            val deltaRot = ((-target.rotationChange) % 4 + 4) % 4
+            val bufW = if (deltaRot % 2 == 1) rotH else rotW
+            val bufH = if (deltaRot % 2 == 1) rotW else rotH
+
+            val startDst = RectF(
+                startCompositeRect.left + tmpVisibleRect.left * compScaleX0,
+                startCompositeRect.top + tmpVisibleRect.top * compScaleY0,
+                startCompositeRect.left + tmpVisibleRect.right * compScaleX0,
+                startCompositeRect.top + tmpVisibleRect.bottom * compScaleY0,
+            )
+            val startRotCrop = RectF(
+                (tmpVisibleRect.left - tmpScreenRect.left).toFloat(),
+                (tmpVisibleRect.top - tmpScreenRect.top).toFloat(),
+                (tmpVisibleRect.right - tmpScreenRect.left).toFloat(),
+                (tmpVisibleRect.bottom - tmpScreenRect.top).toFloat(),
+            )
+            val endRotCrop = RectF(0f, 0f, rotW.toFloat(), rotH.toFloat())
+
+            val slotIdx = assignedSlots[i]
+            val fadeOut = slotIdx !in 0..7
+            computeActiveFrameSlotPreviewRect(
+                slotIndex = if (slotIdx in 0..7) slotIdx else 0,
+                totalCount = predictedTotalCards,
+                slot0PreviewRect = targetSlot0Rect,
+                outRect = slotPreviewRect,
+            )
+            pairTargetEnvelope.union(slotPreviewRect)
+
+            val fitScale = min(
+                slotPreviewRect.width() / rotW.toFloat().coerceAtLeast(1f),
+                slotPreviewRect.height() / rotH.toFloat().coerceAtLeast(1f),
+            ).coerceAtLeast(0.01f)
+            val fittedW = rotW * fitScale
+            val fittedH = rotH * fitScale
+            val endDst = RectF(
+                slotPreviewRect.left + (slotPreviewRect.width() - fittedW) * 0.5f,
+                slotPreviewRect.top + (slotPreviewRect.height() - fittedH) * 0.5f,
+                slotPreviewRect.left + (slotPreviewRect.width() + fittedW) * 0.5f,
+                slotPreviewRect.top + (slotPreviewRect.height() + fittedH) * 0.5f,
+            )
+            val hasMatteBars =
+                (slotPreviewRect.width() - fittedW) > 2f || (slotPreviewRect.height() - fittedH) > 2f
+
+            specs.add(
+                SplitTargetSettleSpec(
+                    target = target,
+                    bufW = bufW,
+                    bufH = bufH,
+                    deltaRot = deltaRot,
+                    startDstRect = startDst,
+                    endDstRect = endDst,
+                    startRotCrop = startRotCrop,
+                    endRotCrop = endRotCrop,
+                    endRadiusPx = if (hasMatteBars) 0f else targetCornerRadiusScreenPx,
+                    endShadowPx = if (hasMatteBars) 0f else endShadowPx,
+                    fadeOut = fadeOut,
+                ),
+            )
+        }
+
+        if (pairTargetEnvelope.isEmpty) {
+            pairTargetEnvelope.set(targetSlot0Rect)
+        }
+
+        val curTargetDst = RectF()
+        val curRotCrop = RectF()
+        val curDividerEnvelope = RectF()
+
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SLOT0_MINIMIZE_ANIM_MS
+            interpolator = minimizeInterpolator
+            addUpdateListener { va ->
+                if (activeSessionId != sessionId || state != State.SETTLING_HOME) {
+                    return@addUpdateListener
+                }
+                val rawT = va.animatedFraction.coerceIn(0f, 1f)
+                val easedT = (va.animatedValue as Float).coerceIn(0f, 1f)
+                val homeScale = lerp(HOME_MINIMIZE_START_SCALE, 1f, easedT)
+                val dividerAlpha = (1f - (rawT / DIVIDER_SETTLE_FADE_FRACTION)).coerceIn(0f, 1f)
+                val dimAlpha = SplitScreenConstants.DEFAULT_OFFSCREEN_DIM * (1f - easedT)
+                lerpRectF(startCompositeRect, pairTargetEnvelope, easedT, curDividerEnvelope)
+
+                try {
+                    val tx = SurfaceControl.Transaction()
+                    tx.setFrameTimelineVsync(Choreographer.getInstance().vsyncId)
+                    ensureUnderlaySurfacesVisible(tx, homeScale = homeScale)
+                    for (spec in specs) {
+                        lerpRectF(spec.startDstRect, spec.endDstRect, easedT, curTargetDst)
+                        lerpRectF(spec.startRotCrop, spec.endRotCrop, easedT, curRotCrop)
+                        applySplitSettleSpecFrame(
+                            tx = tx,
+                            spec = spec,
+                            dstRect = curTargetDst,
+                            rotCrop = curRotCrop,
+                            screenCornerRadiusPx = lerp(0f, spec.endRadiusPx, easedT),
+                            shadowRadiusPx = lerp(startShadowPx, spec.endShadowPx, easedT),
+                            alpha = if (spec.fadeOut) (1f - easedT).coerceIn(0f, 1f) else 1f,
+                        )
+                    }
+                    for (divider in closingDividerTargets) {
+                        applyCompositeDividerTarget(
+                            tx = tx,
+                            target = divider,
+                            dstCompositeRect = curDividerEnvelope,
+                            alpha = dividerAlpha,
+                        )
+                    }
+                    for (dim in closingDimLayerTargets) {
+                        applyDimLayerAlpha(tx = tx, target = dim, alpha = dimAlpha)
+                    }
+                    tx.apply()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed applying multi-split minimize frame", e)
+                }
+
+                if (!slot0Revealed && rawT >= SLOT0_REVEAL_RAW_FRACTION) {
+                    slot0Revealed = true
+                    BB10QuickstepHostRegistry.activeHost?.onInAppMinimizeRevealSlot0()
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var animCancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    animCancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (settleAnimator === animation) {
+                        settleAnimator = null
+                    }
+                    if (animCancelled || activeSessionId != sessionId || state != State.SETTLING_HOME) {
+                        return
+                    }
+                    if (!slot0Revealed) {
+                        slot0Revealed = true
+                        BB10QuickstepHostRegistry.activeHost?.onInAppMinimizeRevealSlot0()
+                    }
+                    try {
+                        val tx = SurfaceControl.Transaction()
+                        ensureUnderlaySurfacesVisible(tx, homeScale = 1f)
+                        for (spec in specs) {
+                            applySplitSettleSpecFrame(
+                                tx = tx,
+                                spec = spec,
+                                dstRect = spec.endDstRect,
+                                rotCrop = spec.endRotCrop,
+                                screenCornerRadiusPx = spec.endRadiusPx,
+                                shadowRadiusPx = spec.endShadowPx,
+                                alpha = if (spec.fadeOut) 0f else 1f,
+                            )
+                        }
+                        for (divider in closingDividerTargets) {
+                            applyCompositeDividerTarget(
+                                tx = tx,
+                                target = divider,
+                                dstCompositeRect = pairTargetEnvelope,
+                                alpha = 0f,
+                            )
+                        }
+                        for (dim in closingDimLayerTargets) {
+                            applyDimLayerAlpha(tx = tx, target = dim, alpha = 0f)
+                        }
+                        tx.apply()
+                    } catch (_: Exception) {
+                    }
+
+                    finishController(
+                        sessionId = sessionId,
+                        toHome = true,
+                        sendUserLeaveHint = true,
+                        onFinishedMain = {
+                            BB10QuickstepHostRegistry.activeHost?.onInAppMinimizeFinished()
+                        },
+                    )
+                }
+            })
+        }
+        settleAnimator = anim
+        anim.start()
+    }
+
+    private fun applySplitSettleSpecFrame(
+        tx: SurfaceControl.Transaction,
+        spec: SplitTargetSettleSpec,
+        dstRect: RectF,
+        rotCrop: RectF,
+        screenCornerRadiusPx: Float,
+        shadowRadiusPx: Float,
+        alpha: Float,
+    ) {
+        val leash = spec.target.leash ?: return
+        if (!leash.isValid) return
+        val clampedAlpha = alpha.coerceIn(0f, 1f)
+        if (clampedAlpha <= 0.001f) {
+            tx.setAlpha(leash, 0f)
+            tx.hide(leash)
+            return
+        }
+
+        val cropW = rotCrop.width().coerceAtLeast(1f)
+        val cropH = rotCrop.height().coerceAtLeast(1f)
+        val sx = (dstRect.width() / cropW).coerceAtLeast(0.01f)
+        val sy = (dstRect.height() / cropH).coerceAtLeast(0.01f)
+        val dstL = dstRect.left - rotCrop.left * sx
+        val dstT = dstRect.top - rotCrop.top * sy
+
+        mapRotatedCropToBufferCrop(
+            rL = rotCrop.left,
+            rT = rotCrop.top,
+            rR = rotCrop.right,
+            rB = rotCrop.bottom,
+            bufW = spec.bufW,
+            bufH = spec.bufH,
+            deltaRot = spec.deltaRot,
+            outCrop = appCrop,
+        )
+
+        appMatrix.reset()
+        when (spec.deltaRot) {
+            1 -> {
+                appMatrix.postRotate(90f)
+                appMatrix.postTranslate(spec.bufH.toFloat(), 0f)
+            }
+            2 -> {
+                appMatrix.postRotate(180f)
+                appMatrix.postTranslate(spec.bufW.toFloat(), spec.bufH.toFloat())
+            }
+            3 -> {
+                appMatrix.postRotate(270f)
+                appMatrix.postTranslate(0f, spec.bufW.toFloat())
+            }
+        }
+        appMatrix.postScale(sx, sy)
+        appMatrix.postTranslate(dstL, dstT)
+
+        val avgScale = ((sx + sy) * 0.5f).coerceAtLeast(0.05f)
+        val preMatrixCornerRadius = if (screenCornerRadiusPx > 0f) {
+            screenCornerRadiusPx / avgScale
+        } else {
+            0f
+        }
+
+        tx.show(leash)
+        tx.setMatrix(leash, appMatrix, tmpFloat9)
+        tx.setWindowCrop(leash, appCrop)
+        tx.setCornerRadius(leash, preMatrixCornerRadius)
+        tx.setShadowRadius(leash, shadowRadiusPx)
+        tx.setAlpha(leash, clampedAlpha)
+    }
+
+    /**
+     * Derives the exact settled screen-space preview [RectF] of Active Frame [slotIndex] (`0..7`)
+     * directly from [slot0PreviewRect], matching `PassportFramesLayout.computeSlots` and
+     * `ActiveFramesPageView.resolveGestureTargetScreenRect` to the pixel.
+     */
+    private fun computeActiveFrameSlotPreviewRect(
+        slotIndex: Int,
+        totalCount: Int,
+        slot0PreviewRect: RectF,
+        outRect: RectF,
+    ) {
+        if (slotIndex <= 0) {
+            outRect.set(slot0PreviewRect)
+            return
+        }
+        val res = appContext.resources
+        val x0 = slot0PreviewRect.left
+        val y0 = slot0PreviewRect.top
+        val cw = slot0PreviewRect.width()
+        val stdPreviewH = slot0PreviewRect.height()
+        val baseFooterH = ActiveFrameCardView.baseFooterHeightPx(res).toFloat()
+        val rowHInt = (stdPreviewH + baseFooterH).roundToInt().coerceAtLeast(1)
+        val rowH = rowHInt.toFloat()
+        val gapInt = (6.5f * density).roundToInt()
+        val gap = gapInt.toFloat()
+        val x1 = x0 + cw + gap
+        val x2 = x0 + 2f * (cw + gap)
+        val y1 = y0 + rowH + gap
+
+        when (slotIndex) {
+            1 -> {
+                outRect.set(x1, y0, x1 + cw, y0 + stdPreviewH)
+                return
+            }
+            2 -> {
+                outRect.set(x2, y0, x2 + cw, y0 + stdPreviewH)
+                return
+            }
+            3 -> {
+                outRect.set(x0, y1, x0 + cw, y1 + stdPreviewH)
+                return
+            }
+        }
+
+        if (totalCount <= 6 && slotIndex in 4..5) {
+            val left = if (slotIndex == 4) x1 else x2
+            outRect.set(left, y1, left + cw, y1 + stdPreviewH)
+            return
+        }
+
+        val smallHInt = ((rowHInt - gapInt) / 2).coerceAtLeast(1)
+        val smallH = smallHInt.toFloat()
+        val y1Bottom = y1 + smallH + gap
+        val row1BottomEdge = max(y1 + rowH, y1Bottom + 1f)
+
+        if (totalCount == 7) {
+            when (slotIndex) {
+                4 -> {
+                    outRect.set(x1, y1, x1 + cw, y1 + stdPreviewH)
+                    return
+                }
+                5 -> {
+                    val footerH = ActiveFrameCardView.computeFooterHeightPx(smallHInt, res).toFloat()
+                    outRect.set(x2, y1, x2 + cw, (y1 + smallH - footerH).coerceAtLeast(y1 + 1f))
+                    return
+                }
+                6 -> {
+                    val cardH = (row1BottomEdge - y1Bottom).roundToInt().coerceAtLeast(1)
+                    val footerH = ActiveFrameCardView.computeFooterHeightPx(cardH, res).toFloat()
+                    outRect.set(
+                        x2,
+                        y1Bottom,
+                        x2 + cw,
+                        (row1BottomEdge - footerH).coerceAtLeast(y1Bottom + 1f),
+                    )
+                    return
+                }
+            }
+        }
+
+        if (slotIndex in 4..7) {
+            val left = if (slotIndex == 4 || slotIndex == 6) x1 else x2
+            val top = if (slotIndex <= 5) y1 else y1Bottom
+            val bottom = if (slotIndex <= 5) (y1 + smallH) else row1BottomEdge
+            val cardH = (bottom - top).roundToInt().coerceAtLeast(1)
+            val footerH = ActiveFrameCardView.computeFooterHeightPx(cardH, res).toFloat()
+            outRect.set(left, top, left + cw, (bottom - footerH).coerceAtLeast(top + 1f))
+            return
+        }
+
+        outRect.set(slot0PreviewRect)
+    }
+
+    private fun getRecentTasksRepositorySafe(): RecentTasksRepository? =
+        runCatching {
+            (appContext as? BB10LauncherApplication)?.recentTasksRepository
+        }.getOrNull()
 
     private fun trySettleAutoPip(
         primaryTarget: RemoteAnimationTarget,
@@ -1678,6 +2495,9 @@ internal class BB10RecentsTransitionController(
         releaseTargetLeashes(allReceivedTargets)
         allReceivedTargets = emptyArray()
         closingAppTargets = emptyList()
+        closingDividerTargets = emptyList()
+        closingDimLayerTargets = emptyList()
+        activeSplitBounds = null
         openingHomeTargets = emptyList()
         wallpaperTargets = emptyList()
         activeController = null
@@ -1723,6 +2543,9 @@ internal class BB10RecentsTransitionController(
         releaseTargetLeashes(prevTargets)
         allReceivedTargets = emptyArray()
         closingAppTargets = emptyList()
+        closingDividerTargets = emptyList()
+        closingDimLayerTargets = emptyList()
+        activeSplitBounds = null
         openingHomeTargets = emptyList()
         wallpaperTargets = emptyList()
         activeController = null
@@ -1812,9 +2635,39 @@ internal class BB10RecentsTransitionController(
                 allReceivedTargets = combined
                 wallpaperTargets = wpArray.toList()
 
+                activeSplitBounds = try {
+                    extras?.classLoader = SplitBounds::class.java.classLoader
+                    extras?.getParcelable(SplitBounds.KEY_EXTRA_SPLIT_BOUNDS, SplitBounds::class.java)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed reading KEY_EXTRA_SPLIT_BOUNDS from recents extras", e)
+                    null
+                }
+
                 val homes = ArrayList<RemoteAnimationTarget>()
                 val closings = ArrayList<RemoteAnimationTarget>()
+                val dividers = ArrayList<RemoteAnimationTarget>()
+                val dimLayers = ArrayList<RemoteAnimationTarget>()
                 for (target in appArray) {
+                    val leash = target.leash
+                    val hasValidLeash = leash != null && leash.isValid
+                    if (target.windowType == WindowManager.LayoutParams.TYPE_DOCK_DIVIDER) {
+                        if (hasValidLeash && target.mode == RemoteAnimationTarget.MODE_CLOSING) {
+                            dividers.add(target)
+                        }
+                        continue
+                    }
+                    if (target.windowType == TransitionUtil.TYPE_SPLIT_SCREEN_DIM_LAYER) {
+                        if (hasValidLeash && target.mode == RemoteAnimationTarget.MODE_CLOSING) {
+                            dimLayers.add(target)
+                        }
+                        continue
+                    }
+                    if (target.taskInfo == null) {
+                        if (hasValidLeash && target.mode == RemoteAnimationTarget.MODE_CLOSING) {
+                            dividers.add(target)
+                        }
+                        continue
+                    }
                     val activityType = target.windowConfiguration.activityType
                     val topType = target.taskInfo?.topActivityType ?: WindowConfiguration.ACTIVITY_TYPE_UNDEFINED
                     val targetCn = target.taskInfo?.topActivity
@@ -1831,20 +2684,27 @@ internal class BB10RecentsTransitionController(
                         homes.add(target)
                     } else if (!isRecents &&
                         target.mode == RemoteAnimationTarget.MODE_CLOSING &&
-                        target.leash != null &&
-                        target.leash.isValid
+                        hasValidLeash
                     ) {
                         closings.add(target)
                     }
                 }
                 openingHomeTargets = homes
                 closingAppTargets = closings
+                closingDividerTargets = dividers
+                closingDimLayerTargets = dimLayers
 
                 if (closings.isEmpty()) {
                     Log.w(TAG, "onAnimationStart received 0 closing app targets; finishing cleanly")
                     try {
                         val tx = SurfaceControl.Transaction()
                         ensureUnderlaySurfacesVisible(tx, homeScale = 1f)
+                        for (divider in dividers) {
+                            applyCompositeDividerTarget(tx, divider, currentAppRect, alpha = 0f)
+                        }
+                        for (dim in dimLayers) {
+                            applyDimLayerAlpha(tx, dim, alpha = 0f)
+                        }
                         tx.apply()
                     } catch (_: Exception) {
                     }
@@ -1863,6 +2723,10 @@ internal class BB10RecentsTransitionController(
                         onFinishedMain = null,
                     )
                     return@post
+                }
+
+                if (isMultiSplitClosing) {
+                    getRecentTasksRepositorySafe()?.refreshNow()
                 }
 
                 helperHandler.post {
@@ -1940,6 +2804,12 @@ internal class BB10RecentsTransitionController(
                 val nonHomeOpening = ArrayList<RemoteAnimationTarget>()
                 var addedHome = false
                 for (target in appeared) {
+                    if (target.taskInfo == null ||
+                        target.windowType == WindowManager.LayoutParams.TYPE_DOCK_DIVIDER ||
+                        target.windowType == TransitionUtil.TYPE_SPLIT_SCREEN_DIM_LAYER
+                    ) {
+                        continue
+                    }
                     val activityType = target.windowConfiguration.activityType
                     val topType = target.taskInfo?.topActivityType ?: WindowConfiguration.ACTIVITY_TYPE_UNDEFINED
                     val targetCn = target.taskInfo?.topActivity
@@ -2059,6 +2929,7 @@ internal class BB10RecentsTransitionController(
         // Slot-0 Active Frames minimize & Auto-PiP constants
         private const val SLOT0_MINIMIZE_ANIM_MS = 215L
         private const val SLOT0_REVEAL_RAW_FRACTION = 0.92f
+        private const val DIVIDER_SETTLE_FADE_FRACTION = 0.45f
         private const val SLOT0_CORNER_RADIUS_DP = 1.5f
         private const val HOME_MINIMIZE_START_SCALE = 0.925f
         private const val PIP_SETTLE_ANIM_MS = 210L

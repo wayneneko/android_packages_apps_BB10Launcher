@@ -45,6 +45,7 @@ class BB10FlowPagerAdapter(
     private var imeBottomInsetPx: Int = 0
     private var bottomBarHeightPx: Int = 0
     private var editModeBarHeightPx: Int = 0
+    private var stagedSplitTaskId: Int = -1
 
     private val attachedGridViews = SparseArray<AppGridPageView>()
     var activeFramesView: ActiveFramesPageView? = null
@@ -145,7 +146,13 @@ class BB10FlowPagerAdapter(
 
     fun updateActiveFrames(tasks: List<ActiveFrameTask>) {
         activeTasks = tasks
+        activeFramesView?.setStagedSplitTaskId(stagedSplitTaskId)
         activeFramesView?.submitTasks(tasks, activeFrameListener)
+    }
+
+    fun setStagedSplitTaskId(taskId: Int) {
+        stagedSplitTaskId = taskId
+        activeFramesView?.setStagedSplitTaskId(taskId)
     }
 
     fun getGridPageViewAt(pagerPosition: Int): AppGridPageView? {
@@ -176,6 +183,7 @@ class BB10FlowPagerAdapter(
             }
             TYPE_ACTIVE_FRAMES -> ActiveFramesPageView(parent.context).apply {
                 setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+                setStagedSplitTaskId(stagedSplitTaskId)
                 submitTasks(activeTasks, activeFrameListener)
             }.also { activeFramesView = it }
             else -> AppGridPageView(parent.context).also { applyGridInsets(it) }
@@ -202,6 +210,7 @@ class BB10FlowPagerAdapter(
             is ActiveFramesPageView -> {
                 activeFramesView = view
                 view.setPadding(0, topInsetPx, 0, bottomInsetPx + bottomBarHeightPx)
+                view.setStagedSplitTaskId(stagedSplitTaskId)
                 view.submitTasks(activeTasks, activeFrameListener)
             }
             is AppGridPageView -> {

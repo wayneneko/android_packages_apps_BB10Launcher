@@ -8,6 +8,7 @@ package org.p26.bb10launcher.model
 import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.ActivityTaskManager
+import android.app.TaskInfo
 import android.app.TaskStackListener
 import android.app.WindowConfiguration
 import android.content.ComponentName
@@ -16,6 +17,7 @@ import android.content.Intent
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Bundle
 import android.os.UserHandle
 import android.util.Log
 import android.util.LruCache
@@ -24,6 +26,9 @@ import android.window.TaskSnapshot
 import android.window.TaskSnapshotListener
 import android.window.TaskSnapshotManager
 import androidx.core.content.ContextCompat
+import com.android.wm.shell.shared.GroupedTaskInfo
+import com.android.wm.shell.shared.split.SplitBounds
+import com.android.wm.shell.shared.split.SplitScreenConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.R
+import org.p26.bb10launcher.quickstep.BB10SystemUiBridge
 import org.p26.bb10launcher.util.IconLoader
 import org.p26.bb10launcher.util.SystemActions
 import java.util.Collections
@@ -87,6 +93,17 @@ class RecentTasksRepository(
     @Volatile
     private var modeEnabled = false
     private var listenersRegistered = false
+
+    private data class RawRecentTaskEntry(
+        val taskInfo: TaskInfo,
+        val splitBounds: SplitBounds?,
+    )
+
+    private val shellTaskChangeCallback: () -> Unit = {
+        if (modeEnabled) {
+            scheduleRefresh(25L)
+        }
+    }
 
     private val taskStackListener = object : TaskStackListener() {
         override fun onTaskStackChanged() {
@@ -158,6 +175,7 @@ class RecentTasksRepository(
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to register TaskSnapshotListener", e)
                 }
+                BB10SystemUiBridge.addShellTaskChangeCallback(shellTaskChangeCallback)
             }
             refreshNow()
         } else {
@@ -172,6 +190,7 @@ class RecentTasksRepository(
                 }
             }
             if (shouldUnregister) {
+                BB10SystemUiBridge.removeShellTaskChangeCallback(shellTaskChangeCallback)
                 try {
                     atm.unregisterTaskStackListener(taskStackListener)
                 } catch (e: Exception) {
@@ -267,6 +286,89 @@ class RecentTasksRepository(
     }
 
     /**
+     * Resumes an existing split-screen pair preserving exact Left/Top & Right/Bottom stage order
+     * from [SplitBounds.leftTopTaskId] and [SplitBounds.rightBottomTaskId] (never `taskInfo1/2`,
+     * which are ordered by recency and would flip sides if the Right/Bottom pane was last focused).
+     */
+    fun resumeSplitPair(
+        context: Context,
+        task: ActiveFrameTask,
+    ) {
+        val sb = task.splitBounds
+        if (sb != null &&
+            sb.leftTopTaskId != ActivityTaskManager.INVALID_TASK_ID &&
+            sb.rightBottomTaskId != ActivityTaskManager.INVALID_TASK_ID
+        ) {
+            mainScope.launch {
+                val started = BB10SystemUiBridge.startSplitTasks(
+                    taskId1 = sb.leftTopTaskId,
+                    options1 = Bundle(),
+                    taskId2 = sb.rightBottomTaskId,
+                    options2 = Bundle(),
+                    splitPosition = SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT,
+                    snapPosition = sb.snapPosition,
+                )
+                if (!started) {
+                    resumeTask(context, task)
+                }
+            }
+            return
+        }
+        resumeTask(context, task)
+    }
+
+    /**
+     * Atomically unpairs [task] from its split pair and launches it in full screen via WM Shell's
+     * single-task `ISplitScreen.startTasks(taskId, opts, INVALID_TASK_ID, null, ...)` path
+     * (`StageCoordinator.startSingleTask`), avoiding the `exitSplitScreen` + `startActivityFromRecents`
+     * race condition.
+     */
+    fun unpairAndOpenFullscreen(
+        context: Context,
+        task: ActiveFrameTask,
+    ) {
+        val partnerId = task.pairedTaskId
+        synchronized(placeholderLock) {
+            lastRealTasks = lastRealTasks.map { existing ->
+                if (existing.taskId == task.taskId ||
+                    (partnerId != ActivityTaskManager.INVALID_TASK_ID && existing.taskId == partnerId) ||
+                    existing.pairedTaskId == task.taskId
+                ) {
+                    existing.clearSplitPairing()
+                } else {
+                    existing
+                }
+            }
+            publishLocked()
+        }
+
+        mainScope.launch {
+            val started = BB10SystemUiBridge.startSingleTaskFullscreen(
+                taskId = task.taskId,
+                options = Bundle(),
+            )
+            if (!started) {
+                resumeTask(context, task)
+            } else {
+                scheduleRefresh(80L)
+            }
+        }
+    }
+
+    private fun ActiveFrameTask.clearSplitPairing(): ActiveFrameTask =
+        if (!isSplitPaired && pairedTaskId == ActivityTaskManager.INVALID_TASK_ID && splitBounds == null) {
+            this
+        } else {
+            copy(
+                pairedTaskId = ActivityTaskManager.INVALID_TASK_ID,
+                pairedPackageName = null,
+                pairedTitle = null,
+                splitBounds = null,
+                isLeftTopInSplit = false,
+            )
+        }
+
+    /**
      * Inserts a synthetic BB10 launching Active Frame (solid black preview + app name) at Slot 0
      * if [entry]'s main launcher task is not already open in Active Frames. If [entry]'s main
      * launcher task is already open (ignoring isolated multi-task sub-tasks like Mini Programs),
@@ -356,13 +458,31 @@ class RecentTasksRepository(
         if (taskId == LAUNCH_PLACEHOLDER_TASK_ID) return
         pendingRemovalTaskIds.add(taskId)
         refreshJob?.cancel()
+        var wasSplitPaired = false
         synchronized(placeholderLock) {
-            lastRealTasks = lastRealTasks.filterNot { it.taskId == taskId }
+            val closingTask = lastRealTasks.firstOrNull { it.taskId == taskId }
+            val partnerId = closingTask?.pairedTaskId ?: ActivityTaskManager.INVALID_TASK_ID
+            wasSplitPaired = partnerId != ActivityTaskManager.INVALID_TASK_ID ||
+                lastRealTasks.any { it.pairedTaskId == taskId }
+            lastRealTasks = lastRealTasks
+                .filterNot { it.taskId == taskId }
+                .map { existing ->
+                    if ((partnerId != ActivityTaskManager.INVALID_TASK_ID && existing.taskId == partnerId) ||
+                        existing.pairedTaskId == taskId
+                    ) {
+                        existing.clearSplitPairing()
+                    } else {
+                        existing
+                    }
+                }
             publishLocked()
         }
         snapshotCache.remove(taskId)
 
         scope.launch {
+            if (wasSplitPaired) {
+                BB10SystemUiBridge.exitSplitScreen(ActivityTaskManager.INVALID_TASK_ID)
+            }
             try {
                 ActivityTaskManager.getService().removeTask(taskId)
             } catch (e: Exception) {
@@ -375,20 +495,35 @@ class RecentTasksRepository(
     }
 
     fun closeAllUnlockedTasks() {
+        var anySplitClosed = false
         val toClose = synchronized(placeholderLock) {
             val targets = lastRealTasks.filterNot { it.isLocked }
             if (targets.isEmpty()) return
+            val closingIds = targets.mapTo(HashSet(targets.size)) { it.taskId }
+            anySplitClosed = targets.any { it.pairedTaskId != ActivityTaskManager.INVALID_TASK_ID } ||
+                lastRealTasks.any { it.isLocked && it.pairedTaskId in closingIds }
             targets.forEach {
                 pendingRemovalTaskIds.add(it.taskId)
                 snapshotCache.remove(it.taskId)
             }
-            lastRealTasks = lastRealTasks.filter { it.isLocked }
+            lastRealTasks = lastRealTasks
+                .filter { it.isLocked }
+                .map { surviving ->
+                    if (surviving.pairedTaskId in closingIds) {
+                        surviving.clearSplitPairing()
+                    } else {
+                        surviving
+                    }
+                }
             publishLocked()
             targets
         }
         refreshJob?.cancel()
 
         scope.launch {
+            if (anySplitClosed) {
+                BB10SystemUiBridge.exitSplitScreen(ActivityTaskManager.INVALID_TASK_ID)
+            }
             for (t in toClose) {
                 try {
                     ActivityTaskManager.getService().removeTask(t.taskId)
@@ -421,24 +556,19 @@ class RecentTasksRepository(
     private suspend fun loadRecentTasksInternal() {
         if (!modeEnabled) return
         val userId = UserHandle.myUserId()
-        val rawList = try {
-            atm.getRecentTasks(
-                MAX_RECENT_TASKS,
-                ActivityManager.RECENT_IGNORE_UNAVAILABLE,
-                userId,
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "getRecentTasks failed", e)
-            return
-        }
+        val rawEntries = fetchRawRecentTaskEntries(userId) ?: return
 
         val lockedKeys = prefs.lockedTaskKeys
         val myPackage = context.packageName
         val multiLauncherByPkgUser = HashMap<String, Boolean>()
-        val result = ArrayList<ActiveFrameTask>(rawList.size)
+        val prelimTasks = ArrayList<ActiveFrameTask>(rawEntries.size)
+        val splitBoundsByTaskId = HashMap<Int, SplitBounds>()
+        val seenTaskIds = HashSet<Int>(rawEntries.size)
 
-        for (info in rawList) {
+        for (entry in rawEntries) {
+            val info = entry.taskInfo
             if (info.taskId < 0 || info.taskId in pendingRemovalTaskIds) continue
+            if (!seenTaskIds.add(info.taskId)) continue
             if (info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_HOME ||
                 info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_RECENTS ||
                 info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_ASSISTANT
@@ -446,7 +576,7 @@ class RecentTasksRepository(
                 continue
             }
 
-            val baseIntent = info.baseIntent
+            val baseIntent: Intent? = info.baseIntent
             val component: ComponentName = info.realActivity
                 ?: info.topActivity
                 ?: info.baseActivity
@@ -480,7 +610,10 @@ class RecentTasksRepository(
                 ?: defaultFallbackColor
 
             val lockKey = LauncherPrefs.makeTaskLockKey(pkg, info.userId)
-            result.add(
+            if (entry.splitBounds != null) {
+                splitBoundsByTaskId[info.taskId] = entry.splitBounds
+            }
+            prelimTasks.add(
                 ActiveFrameTask(
                     taskId = info.taskId,
                     userId = info.userId,
@@ -506,12 +639,116 @@ class RecentTasksRepository(
             )
         }
 
+        val tasksById = HashMap<Int, ActiveFrameTask>(prelimTasks.size)
+        for (task in prelimTasks) {
+            tasksById[task.taskId] = task
+        }
+        val result = ArrayList<ActiveFrameTask>(prelimTasks.size)
+        for (task in prelimTasks) {
+            val sb = splitBoundsByTaskId[task.taskId]
+            if (sb != null) {
+                val isLeftTop = sb.leftTopTaskId == task.taskId || sb.leftTopTaskIds.contains(task.taskId)
+                val isRightBottom = sb.rightBottomTaskId == task.taskId || sb.rightBottomTaskIds.contains(task.taskId)
+                val partnerId = when {
+                    isLeftTop -> sb.rightBottomTaskId
+                    isRightBottom -> sb.leftTopTaskId
+                    else -> ActivityTaskManager.INVALID_TASK_ID
+                }
+                val partner = if (partnerId != ActivityTaskManager.INVALID_TASK_ID && partnerId != task.taskId) {
+                    tasksById[partnerId]
+                } else {
+                    null
+                }
+                if (partner != null) {
+                    result.add(
+                        task.copy(
+                            pairedTaskId = partner.taskId,
+                            pairedPackageName = partner.packageName,
+                            pairedTitle = partner.title,
+                            splitBounds = sb,
+                            isLeftTopInSplit = isLeftTop,
+                        ),
+                    )
+                    continue
+                }
+            }
+            result.add(task)
+        }
+
         if (!currentCoroutineContext().isActive) return
         val filtered = result.filterNot { it.taskId in pendingRemovalTaskIds }
-        Log.i(TAG, "Loaded ${filtered.size} Active Frame tasks (raw=${rawList.size})")
+        Log.i(TAG, "Loaded ${filtered.size} Active Frame tasks (raw=${rawEntries.size})")
         synchronized(placeholderLock) {
             lastRealTasks = filtered
             publishLocked()
+        }
+    }
+
+    /**
+     * Queries WM Shell [com.android.wm.shell.recents.IRecentTasks.getRecentTasks] when Quickstep is
+     * connected so `TYPE_SPLIT` [SplitBounds] pairings are preserved, safely unwrapping
+     * `TYPE_MIXED` via [GroupedTaskInfo.getBaseGroupedTask] and skipping `TYPE_DESK`. Falls back
+     * cleanly to [ActivityTaskManager.getRecentTasks] during early boot before `onInitialize` binds.
+     */
+    private fun fetchRawRecentTaskEntries(userId: Int): List<RawRecentTaskEntry>? {
+        val recentTasksProxy = BB10SystemUiBridge.getRecentTasksProxy()
+        if (recentTasksProxy != null) {
+            try {
+                val groupedArray = recentTasksProxy.getRecentTasks(
+                    MAX_RECENT_TASKS,
+                    ActivityManager.RECENT_IGNORE_UNAVAILABLE,
+                    userId,
+                )
+                if (groupedArray != null) {
+                    val out = ArrayList<RawRecentTaskEntry>(groupedArray.size * 2)
+                    for (group in groupedArray) {
+                        if (group == null) continue
+                        val base = group.baseGroupedTask
+                        if (base.isBaseType(GroupedTaskInfo.TYPE_DESK)) {
+                            continue
+                        }
+                        if (base.isBaseType(GroupedTaskInfo.TYPE_SPLIT)) {
+                            val sb = base.splitBounds
+                            val t1 = base.taskInfo1
+                            val t2 = base.taskInfo2
+                            if (t1 != null) out.add(RawRecentTaskEntry(t1, sb))
+                            if (t2 != null) out.add(RawRecentTaskEntry(t2, sb))
+                            for (extra in group.taskInfoList) {
+                                if (extra.taskId != t1?.taskId &&
+                                    extra.taskId != t2?.taskId &&
+                                    extra.configuration.windowConfiguration.windowingMode !=
+                                        WindowConfiguration.WINDOWING_MODE_FREEFORM
+                                ) {
+                                    out.add(RawRecentTaskEntry(extra, null))
+                                }
+                            }
+                        } else {
+                            for (ti in group.taskInfoList) {
+                                if (ti.configuration.windowConfiguration.windowingMode !=
+                                    WindowConfiguration.WINDOWING_MODE_FREEFORM
+                                ) {
+                                    out.add(RawRecentTaskEntry(ti, null))
+                                }
+                            }
+                        }
+                    }
+                    return out
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "IRecentTasks.getRecentTasks failed; falling back to ATM", e)
+            }
+        }
+
+        return try {
+            val rawList = atm.getRecentTasks(
+                MAX_RECENT_TASKS,
+                ActivityManager.RECENT_IGNORE_UNAVAILABLE,
+                userId,
+            )
+            rawList.map { RawRecentTaskEntry(it, null) }
+        } catch (e: Exception) {
+            Log.e(TAG, "ATM.getRecentTasks failed", e)
+            null
         }
     }
 
@@ -582,7 +819,7 @@ class RecentTasksRepository(
     }
 
     private fun resolveTaskTitle(
-        info: ActivityManager.RecentTaskInfo,
+        info: TaskInfo,
         component: ComponentName,
     ): String {
         val descLabel = info.taskDescription?.label?.trim()

@@ -16,10 +16,12 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.TextPaint
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
@@ -69,6 +71,7 @@ class ActiveFrameCardView @JvmOverloads constructor(
     private val previewContainer: FrameLayout
     private val snapshotImage: FullSnapshotView
     private val fallbackIcon: ImageView
+    private val splitPairBadge: SplitPairBadgeView
     private val footerClipContainer: FrameLayout
     private val footer: SeamFooterLayout
     private val footerIcon: ImageView
@@ -102,14 +105,40 @@ class ActiveFrameCardView @JvmOverloads constructor(
         color = 0x220092CC
         style = Paint.Style.FILL
     }
+    private val splitDropStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.bb10_accent)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.75f * d
+    }
+    private val splitDropFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x280092CC
+        style = Paint.Style.FILL
+    }
+    private val splitStagedStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC0092CC.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * d
+    }
+    private val splitStagedFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x160092CC
+        style = Paint.Style.FILL
+    }
 
     private val borderRect = RectF()
     private var cardBorderAlpha: Float = 1f
     private var isDyingCard: Boolean = false
     private var isInMinimizeStaging: Boolean = false
+    private var isSplitDropHighlighted: Boolean = false
+    private var isSplitStagedSource: Boolean = false
+    private var isDragSourceDimmed: Boolean = false
     private var appliedFooterHeightPx: Int = -1
     private var appliedIconSizePx: Int = -1
     private var appliedCloseSizePx: Int = -1
+
+    var lastTouchRawX: Float = 0f
+        private set
+    var lastTouchRawY: Float = 0f
+        private set
 
     var boundTask: ActiveFrameTask? = null
         private set
@@ -155,8 +184,21 @@ class ActiveFrameCardView @JvmOverloads constructor(
             )
         }
 
+        splitPairBadge = SplitPairBadgeView(context).apply {
+            visibility = GONE
+            val margin = (5f * d).roundToInt()
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            ).apply {
+                setMargins(margin, margin, margin, margin)
+            }
+        }
+
         previewContainer.addView(fallbackIcon)
         previewContainer.addView(snapshotImage)
+        previewContainer.addView(splitPairBadge)
         addView(previewContainer, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         // 2. Iconic BB10 10.3 bottom title bar flush beneath preview: [Icon] [Title] [Lock?] [×]
@@ -259,11 +301,20 @@ class ActiveFrameCardView @JvmOverloads constructor(
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE) {
+            lastTouchRawX = ev.rawX
+            lastTouchRawY = ev.rawY
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val targetCardH = MeasureSpec.getSize(heightMeasureSpec)
         if (targetCardH > 0) {
             val desiredFooterH = computeFooterHeightPx(targetCardH, resources)
             val stdFrac = computeStandardFraction(targetCardH, resources)
+            splitPairBadge.setCompactIconOnly(stdFrac < 0.45f)
             val desiredIconPx = lerpInt(compactIconSizePx, baseIconSizePx, stdFrac)
             val desiredClosePx = lerpInt(compactCloseSizePx, baseCloseSizePx, stdFrac)
             val desiredTextPx = compactTextSizePx + (baseTextSizePx - compactTextSizePx) * stdFrac
@@ -338,7 +389,7 @@ class ActiveFrameCardView @JvmOverloads constructor(
         closeButton.isClickable = true
         closeButton.isFocusable = true
         translationZ = 0f
-        alpha = 1f
+        alpha = if (isDragSourceDimmed) DRAG_SOURCE_DIM_ALPHA else 1f
         scaleX = 1f
         scaleY = 1f
         setMinimizeStaging(previewVisible = true, footerProgress = 1f)
@@ -348,6 +399,16 @@ class ActiveFrameCardView @JvmOverloads constructor(
         footerTitle.text = task.title
         closeButton.contentDescription = context.getString(R.string.cd_close_active_frame, task.title)
         lockIndicator.visibility = if (task.isLocked && !task.isLaunchingPlaceholder) VISIBLE else GONE
+        if (task.isSplitPaired && !task.isLaunchingPlaceholder) {
+            splitPairBadge.bind(
+                isLeftTop = task.isLeftTopInSplit,
+                stackedVertically = task.splitBounds?.appsStackedVertically == true,
+                partnerTitle = task.pairedTitle,
+            )
+            splitPairBadge.visibility = VISIBLE
+        } else {
+            splitPairBadge.visibility = GONE
+        }
         closeButton.visibility = if (task.isLaunchingPlaceholder) INVISIBLE else VISIBLE
         closeButton.isEnabled = !task.isLaunchingPlaceholder
         closeButton.isClickable = !task.isLaunchingPlaceholder
@@ -496,11 +557,34 @@ class ActiveFrameCardView @JvmOverloads constructor(
         }
     }
 
+    fun setSplitDropHighlight(highlighted: Boolean) {
+        if (isSplitDropHighlighted == highlighted) return
+        isSplitDropHighlighted = highlighted
+        invalidate()
+    }
+
+    fun setSplitStagedSource(staged: Boolean) {
+        if (isSplitStagedSource == staged) return
+        isSplitStagedSource = staged
+        invalidate()
+    }
+
+    fun setDragSourceDimmed(dimmed: Boolean) {
+        if (isDragSourceDimmed == dimmed) return
+        isDragSourceDimmed = dimmed
+        if (!isDyingCard) {
+            alpha = if (dimmed) DRAG_SOURCE_DIM_ALPHA else 1f
+        }
+    }
+
     /**
      * Disables all touch/focus targets and lowers Z below surviving cards during fade-out.
      */
     fun markDying() {
         isDyingCard = true
+        isSplitDropHighlighted = false
+        isSplitStagedSource = false
+        isDragSourceDimmed = false
         animate().cancel()
         snapshotImage.animate().cancel()
         clearFocus()
@@ -522,7 +606,17 @@ class ActiveFrameCardView @JvmOverloads constructor(
         if (isPressed && !closeButton.isPressed && !isDyingCard) {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), pressVeilPaint)
         }
-        if (isFocused && !isDyingCard) {
+        if (isSplitDropHighlighted && !isDyingCard) {
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), splitDropFillPaint)
+            val half = splitDropStrokePaint.strokeWidth * 0.5f
+            borderRect.set(half, half, width - half, height - half)
+            canvas.drawRoundRect(borderRect, cornerRadiusPx, cornerRadiusPx, splitDropStrokePaint)
+        } else if (isSplitStagedSource && !isDyingCard) {
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), splitStagedFillPaint)
+            val half = splitStagedStrokePaint.strokeWidth * 0.5f
+            borderRect.set(half, half, width - half, height - half)
+            canvas.drawRoundRect(borderRect, cornerRadiusPx, cornerRadiusPx, splitStagedStrokePaint)
+        } else if (isFocused && !isDyingCard) {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), focusFillPaint)
             val fHalf = focusStrokePaint.strokeWidth * 0.5f
             borderRect.set(fHalf, fHalf, width - fHalf, height - fHalf)
@@ -533,6 +627,158 @@ class ActiveFrameCardView @JvmOverloads constructor(
             val half = borderPaint.strokeWidth * 0.5f
             borderRect.set(half, half, width - half, height - half)
             canvas.drawRoundRect(borderRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
+        }
+    }
+
+    /**
+     * Subtle frosted BB10 split-pair badge overlaid in the top-start corner of paired Active Frame
+     * previews: renders a crisp dual-pane glyph highlighting this card's exact stage (`Left`/`Right`
+     * or `Top`/`Bottom` in `#0092CC`) alongside `"+ <Partner>"` on standard cards.
+     */
+    private class SplitPairBadgeView(context: Context) : View(context) {
+        private val d = resources.displayMetrics.density
+        private val badgeHeightPx = (19f * d).roundToInt()
+        private val padHPx = 5.5f * d
+        private val glyphW = 12.5f * d
+        private val glyphH = 10.5f * d
+        private val glyphGapPx = 4.5f * d
+        private val glyphPaneGapPx = 1.25f * d
+        private val glyphRadiusPx = 1.6f * d
+        private val maxLabelWidthPx = 74f * d
+        private val pillRadiusPx = badgeHeightPx * 0.5f
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xD412161D.toInt()
+            style = Paint.Style.FILL
+        }
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x990092CC.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = max(1f, 0.85f * d)
+        }
+        private val activePanePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0092CC.toInt()
+            style = Paint.Style.FILL
+        }
+        private val partnerPanePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x72FFFFFF
+            style = Paint.Style.FILL
+        }
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xF2FFFFFF.toInt()
+            typeface = FOOTER_TYPEFACE
+            textSize = 10f * d
+        }
+
+        private val pillRect = RectF()
+        private val paneARect = RectF()
+        private val paneBRect = RectF()
+
+        private var isLeftTop: Boolean = true
+        private var stackedVertically: Boolean = false
+        private var rawPartnerTitle: String = ""
+        private var displayLabel: String = ""
+        private var compactIconOnly: Boolean = false
+
+        init {
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        fun bind(
+            isLeftTop: Boolean,
+            stackedVertically: Boolean,
+            partnerTitle: String?,
+        ) {
+            val cleaned = partnerTitle?.trim().orEmpty()
+            if (this.isLeftTop == isLeftTop &&
+                this.stackedVertically == stackedVertically &&
+                this.rawPartnerTitle == cleaned
+            ) {
+                return
+            }
+            this.isLeftTop = isLeftTop
+            this.stackedVertically = stackedVertically
+            this.rawPartnerTitle = cleaned
+            rebuildLabel()
+            requestLayout()
+            invalidate()
+        }
+
+        fun setCompactIconOnly(compact: Boolean) {
+            if (compactIconOnly == compact) return
+            compactIconOnly = compact
+            rebuildLabel()
+            if (!isInLayout) {
+                requestLayout()
+            }
+            invalidate()
+        }
+
+        private fun rebuildLabel() {
+            displayLabel = if (compactIconOnly || rawPartnerTitle.isEmpty()) {
+                ""
+            } else {
+                TextUtils.ellipsize(
+                    "+ $rawPartnerTitle",
+                    textPaint,
+                    maxLabelWidthPx,
+                    TextUtils.TruncateAt.END,
+                ).toString()
+            }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val textW = if (displayLabel.isNotEmpty()) {
+                glyphGapPx + textPaint.measureText(displayLabel)
+            } else {
+                0f
+            }
+            val desiredW = (padHPx * 2f + glyphW + textW).roundToInt().coerceAtLeast(badgeHeightPx)
+            setMeasuredDimension(
+                resolveSize(desiredW, widthMeasureSpec),
+                resolveSize(badgeHeightPx, heightMeasureSpec),
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (width <= 0 || height <= 0) return
+            val halfRim = rimPaint.strokeWidth * 0.5f
+            pillRect.set(halfRim, halfRim, width - halfRim, height - halfRim)
+            canvas.drawRoundRect(pillRect, pillRadiusPx, pillRadiusPx, bgPaint)
+            canvas.drawRoundRect(pillRect, pillRadiusPx, pillRadiusPx, rimPaint)
+
+            val gLeft = padHPx
+            val gTop = (height - glyphH) * 0.5f
+            if (stackedVertically) {
+                val paneH = ((glyphH - glyphPaneGapPx) * 0.5f).coerceAtLeast(1f)
+                paneARect.set(gLeft, gTop, gLeft + glyphW, gTop + paneH)
+                paneBRect.set(gLeft, gTop + paneH + glyphPaneGapPx, gLeft + glyphW, gTop + glyphH)
+            } else {
+                val paneW = ((glyphW - glyphPaneGapPx) * 0.5f).coerceAtLeast(1f)
+                paneARect.set(gLeft, gTop, gLeft + paneW, gTop + glyphH)
+                paneBRect.set(gLeft + paneW + glyphPaneGapPx, gTop, gLeft + glyphW, gTop + glyphH)
+            }
+            canvas.drawRoundRect(
+                paneARect,
+                glyphRadiusPx,
+                glyphRadiusPx,
+                if (isLeftTop) activePanePaint else partnerPanePaint,
+            )
+            canvas.drawRoundRect(
+                paneBRect,
+                glyphRadiusPx,
+                glyphRadiusPx,
+                if (isLeftTop) partnerPanePaint else activePanePaint,
+            )
+
+            if (displayLabel.isNotEmpty()) {
+                val textX = gLeft + glyphW + glyphGapPx
+                val fm = textPaint.fontMetrics
+                val baseline = height * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                canvas.drawText(displayLabel, textX, baseline, textPaint)
+            }
         }
     }
 
@@ -642,6 +888,7 @@ class ActiveFrameCardView @JvmOverloads constructor(
 
     companion object {
         private const val PRESSED_CARD_SCALE = 0.982f
+        private const val DRAG_SOURCE_DIM_ALPHA = 0.34f
         private const val PRESS_IN_DURATION_MS = 85L
         private const val PRESS_OUT_DURATION_MS = 165L
 

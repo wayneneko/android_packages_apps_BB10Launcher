@@ -8,14 +8,18 @@ package org.p26.bb10launcher
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.ActivityTaskManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
@@ -62,6 +66,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import com.android.wm.shell.shared.split.SplitScreenConstants
 import kotlinx.coroutines.launch
 import org.p26.bb10launcher.hub.HubCalendarEvent
 import org.p26.bb10launcher.hub.HubCategory
@@ -88,8 +93,11 @@ import org.p26.bb10launcher.nativecore.BB10NativeCore
 import org.p26.bb10launcher.quickstep.BB10QuickstepHost
 import org.p26.bb10launcher.quickstep.BB10QuickstepHostRegistry
 import org.p26.bb10launcher.quickstep.BB10QuickstepService
+import org.p26.bb10launcher.quickstep.BB10SystemUiBridge
 import org.p26.bb10launcher.ui.activeframes.ActiveFrameCardView
 import org.p26.bb10launcher.ui.activeframes.ActiveFrameExpandOverlayView
+import org.p26.bb10launcher.ui.activeframes.ActiveFrameSplitDragController
+import org.p26.bb10launcher.ui.activeframes.ActiveFramesPageView
 import org.p26.bb10launcher.ui.activeframes.PassportFramesLayout
 import org.p26.bb10launcher.ui.bottombar.BottomBarView
 import org.p26.bb10launcher.ui.flow.BB10HomeFlowController
@@ -131,6 +139,10 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
     private lateinit var mainContent: View
     private lateinit var editModeBar: View
     private lateinit var editModeDoneBtn: View
+    private lateinit var splitStagingBar: View
+    private lateinit var splitStagingIcon: ImageView
+    private lateinit var splitStagingHint: TextView
+    private lateinit var splitStagingCancelBtn: View
     private lateinit var flowPager: ViewPager2
     private lateinit var bottomBar: BottomBarView
     private lateinit var homePeekOverlay: BB10HomePeekOverlayView
@@ -144,7 +156,23 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
 
     private lateinit var pagerAdapter: BB10FlowPagerAdapter
     private lateinit var dragController: DragController
+    private lateinit var splitDragController: ActiveFrameSplitDragController
     private lateinit var homeFlowController: BB10HomeFlowController
+
+    private data class SplitStageSelection(
+        val taskId: Int,
+        val userId: Int,
+        val packageName: String,
+        var title: String,
+        var icon: Bitmap,
+        val desiredStagePosition: Int,
+        var seenInTaskList: Boolean,
+        val createdAtUptimeMs: Long,
+    )
+
+    private var stagedSplitSelection: SplitStageSelection? = null
+    private val isSplitStagingActive: Boolean
+        get() = stagedSplitSelection != null
 
     @Volatile
     private var isResumedState: Boolean = false
@@ -333,6 +361,10 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         mainContent = findViewById(R.id.main_content)
         editModeBar = findViewById(R.id.edit_mode_bar)
         editModeDoneBtn = findViewById(R.id.edit_mode_done)
+        splitStagingBar = findViewById(R.id.split_staging_bar)
+        splitStagingIcon = findViewById(R.id.split_staging_icon)
+        splitStagingHint = findViewById(R.id.split_staging_hint)
+        splitStagingCancelBtn = findViewById(R.id.split_staging_cancel)
         flowPager = findViewById(R.id.flow_pager)
         bottomBar = findViewById(R.id.bottom_bar)
         homePeekOverlay = findViewById(R.id.home_flow_peek_overlay)
@@ -352,6 +384,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         homePeekOverlay.setSystemUiOwnsDateHeader(app.prefs.isBB10UiEnabled())
 
         setupDragController()
+        setupSplitDragController()
         setupHomeFlowController()
         setupFlowPager()
         setupUniversalSearch()
@@ -361,6 +394,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         observeState()
 
         editModeDoneBtn.setOnClickListener { exitEditMode() }
+        splitStagingCancelBtn.setOnClickListener { clearSplitStagingMode() }
         app.prefs.registerListener(prefsListener)
         registerUnlockAndProfileReceiver()
         registerPackageUninstallListeners()
@@ -379,6 +413,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             enterInAppPeekStage()
         } else {
             applyTargetPageFromIntent(intent, smooth = false)
+            applyStageSplitFromIntentIfPresent(intent)
             ensureBottomBarInvariant(snapExitAnim = true)
             if (openMailAccounts) {
                 jumpToPageImmediate(BB10PageIndicatorView.PAGE_HUB)
@@ -568,6 +603,9 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         if (!inAppPeekStageActive) {
             homeFlowController.cancelImmediately()
         }
+        if (::splitDragController.isInitialized) {
+            splitDragController.cancel()
+        }
         super.onPause()
     }
 
@@ -625,6 +663,12 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         }
         homeFlowController.cancelImmediately()
         dragController.cancelDrag()
+        if (::splitDragController.isInitialized) {
+            splitDragController.cancel()
+        }
+        if (isSplitStagingActive) {
+            clearSplitStagingMode()
+        }
         if (::flowPager.isInitialized) {
             if (flowPager.scrollState != ViewPager2.SCROLL_STATE_IDLE) {
                 flowPager.setCurrentItem(flowPager.currentItem, false)
@@ -652,6 +696,12 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         cancelHubScrubDismissAnimator()
         pendingMinimizeLandingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingMinimizeLandingTimeoutRunnable = null
+        if (::splitDragController.isInitialized) {
+            splitDragController.cancel()
+        }
+        if (isSplitStagingActive) {
+            clearSplitStagingMode()
+        }
         homeFlowController.cancelImmediately()
         activeUninstallPromptDialog?.takeIf { it.isShowing }?.dismiss()
         activeUninstallPromptDialog = null
@@ -708,6 +758,9 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         if (isEditMode) {
             exitEditMode()
         }
+        if (::splitDragController.isInitialized) {
+            splitDragController.cancel()
+        }
 
         if (app.prefs.isBB10UiEnabled()) {
             app.recentTasksRepository.refreshNow()
@@ -735,6 +788,10 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         }
 
         val openMailAccounts = consumeOpenMailAccountsFlag(intent)
+        val enteredStageSplit = applyStageSplitFromIntentIfPresent(intent)
+        if (!enteredStageSplit && isSplitStagingActive) {
+            clearSplitStagingMode()
+        }
         val canSmooth = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             hasWindowFocus() &&
             !intent.getBooleanExtra(EXTRA_SKIP_GESTURE_CONTRACT, false)
@@ -745,7 +802,11 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 pagerAdapter.hubView?.openMailAccountSetup()
             }
         } else if (!applyTargetPageFromIntent(intent, smooth = canSmooth)) {
-            navigateHomeDefault(smooth = canSmooth)
+            if (enteredStageSplit) {
+                jumpToPageImmediate(BB10PageIndicatorView.PAGE_ACTIVE_FRAMES)
+            } else {
+                navigateHomeDefault(smooth = canSmooth)
+            }
         }
         ensureBottomBarInvariant(snapExitAnim = true)
     }
@@ -960,9 +1021,12 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         }
 
         val activelyDraggingIcon = ::dragController.isInitialized && dragController.isDragging
+        val activelyDraggingSplitCard =
+            ::splitDragController.isInitialized && splitDragController.isSessionActive
         val activelyHandlingFlow = ::homeFlowController.isInitialized && homeFlowController.isHandlingGesture
         if (!inAppPeekStageActive &&
             !activelyDraggingIcon &&
+            !activelyDraggingSplitCard &&
             !activelyHandlingFlow &&
             ::flowPager.isInitialized
         ) {
@@ -1271,6 +1335,12 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         if (isEditMode) {
             exitEditMode()
         }
+        if (::splitDragController.isInitialized) {
+            splitDragController.cancel()
+        }
+        if (isSplitStagingActive) {
+            clearSplitStagingMode()
+        }
 
         inAppPeekStageActive = true
         mainContent.visibility = View.VISIBLE
@@ -1355,6 +1425,10 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             bottomBar.setPadding(bars.left, 0, bars.right, navBars.bottom)
 
             editModeBar.setPadding(editPadStart, bars.top + editPadBaseV, editPadEnd, editPadBaseV)
+            (splitStagingBar.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.topMargin = bars.top + (6 * resources.displayMetrics.density).roundToInt()
+                splitStagingBar.layoutParams = lp
+            }
             hubUnderlay.applySystemInsets(bars.top, navBars.bottom)
             homePeekOverlay.setTopInset(bars.top)
             universalSearchOverlay.applySystemInsets(bars.top, navBars.bottom, imeBottom)
@@ -1494,6 +1568,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                         !inAppPeekStageActive &&
                         !isEditMode &&
                         !dragController.isDragging &&
+                        !(::splitDragController.isInitialized && splitDragController.isSessionActive) &&
                         !folderOverlay.isOpen &&
                         !universalSearchOverlay.isShowing &&
                         !cardExpandOverlay.isExpanding &&
@@ -1599,6 +1674,9 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     flowPager.isUserInputEnabled = enabled
                 }
                 override fun onDragStarted() {
+                    if (isSplitStagingActive) {
+                        clearSplitStagingMode()
+                    }
                     if (!isEditMode) {
                         isEditMode = true
                         pagerAdapter.setEditModeInPlace(true)
@@ -1614,6 +1692,55 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             },
         )
         dragLayer.dragController = dragController
+    }
+
+    private fun setupSplitDragController() {
+        splitDragController = ActiveFrameSplitDragController(
+            context = this,
+            dragLayer = dragLayer,
+            overlayContainer = dragOverlayContainer,
+            callbacks = object : ActiveFrameSplitDragController.Callbacks {
+                override fun setPagerUserInputEnabled(enabled: Boolean) {
+                    if (::flowPager.isInitialized) {
+                        flowPager.isUserInputEnabled = enabled
+                    }
+                }
+
+                override fun getActiveFramesPageView(): ActiveFramesPageView? {
+                    return if (::pagerAdapter.isInitialized) pagerAdapter.activeFramesView else null
+                }
+
+                override fun onDragExceededSlop() {
+                    if (isSplitStagingActive) {
+                        clearSplitStagingMode()
+                    }
+                }
+
+                override fun onStationaryLongPress(task: ActiveFrameTask) {
+                    showActiveFrameMenu(task)
+                }
+
+                override fun onPairDroppedTasks(targetB: ActiveFrameTask, draggedA: ActiveFrameTask) {
+                    if (targetB.taskId == draggedA.taskId) return
+                    val ok = BB10SystemUiBridge.startSplitTasks(
+                        taskId1 = targetB.taskId,
+                        options1 = Bundle(),
+                        taskId2 = draggedA.taskId,
+                        options2 = Bundle(),
+                        splitPosition = SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT,
+                        snapPosition = SplitScreenConstants.SNAP_TO_2_50_50,
+                    )
+                    if (!ok) {
+                        Toast.makeText(
+                            this@LauncherActivity,
+                            R.string.toast_split_screen_unavailable,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+        )
+        dragLayer.splitDragController = splitDragController
     }
 
     private fun setupFlowPager() {
@@ -1937,8 +2064,43 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             activeFrameListener = object : PassportFramesLayout.CardListener {
                 override fun onCardClicked(task: ActiveFrameTask, cardView: ActiveFrameCardView) {
                     if (task.isLaunchingPlaceholder || cardExpandOverlay.isExpanding) return
+                    val staged = stagedSplitSelection
+                    if (staged != null) {
+                        if (task.taskId == staged.taskId) {
+                            Toast.makeText(
+                                this@LauncherActivity,
+                                R.string.toast_split_select_another_card,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return
+                        }
+                        cancelPendingHomeLaunch(clearPlaceholder = true)
+                        SystemActions.hapticClick(cardView)
+                        clearSplitStagingMode()
+                        val ok = BB10SystemUiBridge.startSplitTasks(
+                            taskId1 = staged.taskId,
+                            options1 = Bundle(),
+                            taskId2 = task.taskId,
+                            options2 = Bundle(),
+                            splitPosition = staged.desiredStagePosition,
+                            snapPosition = SplitScreenConstants.SNAP_TO_2_50_50,
+                        )
+                        if (!ok) {
+                            Toast.makeText(
+                                this@LauncherActivity,
+                                R.string.toast_split_screen_unavailable,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        return
+                    }
+
                     cancelPendingHomeLaunch(clearPlaceholder = true)
                     SystemActions.hapticClick(cardView)
+                    if (task.isSplitPaired) {
+                        app.recentTasksRepository.resumeSplitPair(this@LauncherActivity, task)
+                        return
+                    }
                     expandCardAndLaunch(task, cardView) {
                         app.recentTasksRepository.resumeTask(
                             this@LauncherActivity,
@@ -1951,12 +2113,32 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 override fun onCardLongClicked(task: ActiveFrameTask, cardView: ActiveFrameCardView) {
                     if (task.isLaunchingPlaceholder || cardExpandOverlay.isExpanding) return
                     SystemActions.hapticLongPress(cardView)
-                    showActiveFrameMenu(task)
+                    val realCardCount = app.recentTasksRepository.tasks.value.count {
+                        !it.isLaunchingPlaceholder && it.taskId >= 0
+                    }
+                    val isMinimizingNow = inAppPeekStageActive ||
+                        (pagerAdapter.activeFramesView?.activeMinimizeTaskId ?: -1) >= 0
+                    if (realCardCount >= 2 &&
+                        !isMinimizingNow &&
+                        !BB10SystemUiBridge.isKeyguardOrShadeBlockingOverlays()
+                    ) {
+                        splitDragController.beginArmedSession(
+                            task = task,
+                            sourceCard = cardView,
+                            engageRawX = cardView.lastTouchRawX,
+                            engageRawY = cardView.lastTouchRawY,
+                        )
+                    } else {
+                        showActiveFrameMenu(task)
+                    }
                 }
 
                 override fun onCardCloseClicked(task: ActiveFrameTask) {
                     if (task.isLaunchingPlaceholder || cardExpandOverlay.isExpanding) return
                     SystemActions.hapticClick(dragLayer)
+                    if (stagedSplitSelection?.taskId == task.taskId) {
+                        clearSplitStagingMode()
+                    }
                     app.recentTasksRepository.closeTask(task.taskId)
                 }
             },
@@ -2194,7 +2376,10 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             return
         }
 
-        if (::dragController.isInitialized && !dragController.isDragging) {
+        if (::dragController.isInitialized &&
+            !dragController.isDragging &&
+            !(::splitDragController.isInitialized && splitDragController.isSessionActive)
+        ) {
             flowPager.isUserInputEnabled = true
         }
 
@@ -2435,6 +2620,11 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
      * 3. Expands the app window directly out of that Active Frame card via clip-reveal animation.
      */
     private fun launchAppViaHome(entry: AppEntry) {
+        val staged = stagedSplitSelection
+        if (staged != null) {
+            handleStagedSplitAppLaunch(staged, entry)
+            return
+        }
         if (pendingLaunchEntryKey == entry.key && pendingLaunchRunnable != null) {
             return
         }
@@ -2706,6 +2896,10 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     exitEditMode()
                     return
                 }
+                if (isSplitStagingActive) {
+                    clearSplitStagingMode()
+                    return
+                }
                 if (::flowPager.isInitialized &&
                     ::pagerAdapter.isInitialized &&
                     flowPager.currentItem == BB10PageIndicatorView.PAGE_HUB &&
@@ -2791,6 +2985,24 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                     app.recentTasksRepository.tasks.collect { tasks ->
                         val hadTasks = previousTaskCount > 0
                         previousTaskCount = tasks.size
+                        stagedSplitSelection?.let { staged ->
+                            val matched = tasks.firstOrNull {
+                                it.taskId == staged.taskId && !it.isLaunchingPlaceholder
+                            }
+                            if (matched != null) {
+                                staged.seenInTaskList = true
+                                if (staged.title != matched.title || staged.icon !== matched.icon) {
+                                    staged.title = matched.title
+                                    staged.icon = matched.icon
+                                    bindSplitStagingBannerVisuals(staged)
+                                }
+                            } else if (staged.seenInTaskList ||
+                                (SystemClock.uptimeMillis() - staged.createdAtUptimeMs) >
+                                    SPLIT_STAGE_INITIAL_SYNC_GRACE_MS
+                            ) {
+                                clearSplitStagingMode()
+                            }
+                        }
                         pagerAdapter.updateActiveFrames(tasks)
 
                         if (hadTasks &&
@@ -2997,6 +3209,9 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
 
     private fun enterEditMode() {
         if (isEditMode) return
+        if (isSplitStagingActive) {
+            clearSplitStagingMode()
+        }
         isEditMode = true
         showEditModeBar(true)
         applyAdapterState()
@@ -3068,6 +3283,7 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
     private fun isLauncherModalOpen(): Boolean {
         return isEditMode ||
             (::dragController.isInitialized && dragController.isDragging) ||
+            (::splitDragController.isInitialized && splitDragController.isSessionActive) ||
             (::folderOverlay.isInitialized && folderOverlay.isOpen) ||
             (::universalSearchOverlay.isInitialized && universalSearchOverlay.isShowing) ||
             (::cardExpandOverlay.isInitialized && cardExpandOverlay.isExpanding)
@@ -3079,6 +3295,15 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
                 return true
             }
             return super.dispatchKeyEvent(event)
+        }
+
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            isSplitStagingActive &&
+            !isLauncherModalOpen()
+        ) {
+            clearSplitStagingMode()
+            return true
         }
 
         if (::flowPager.isInitialized &&
@@ -3333,6 +3558,257 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         SystemActions.launchApp(this, entry)
     }
 
+    private fun enterSplitStagingMode(
+        task: ActiveFrameTask,
+        desiredStagePosition: Int,
+    ) {
+        if (task.isLaunchingPlaceholder || task.taskId < 0) return
+        if (BB10SystemUiBridge.isKeyguardOrShadeBlockingOverlays()) return
+        if (isEditMode) {
+            exitEditMode()
+        }
+        if (::splitDragController.isInitialized) {
+            splitDragController.cancel()
+        }
+        val selection = SplitStageSelection(
+            taskId = task.taskId,
+            userId = task.userId,
+            packageName = task.packageName,
+            title = task.title,
+            icon = task.icon,
+            desiredStagePosition = desiredStagePosition,
+            seenInTaskList = true,
+            createdAtUptimeMs = SystemClock.uptimeMillis(),
+        )
+        stagedSplitSelection = selection
+        bindSplitStagingBannerVisuals(selection)
+        splitStagingBar.visibility = View.VISIBLE
+        if (::pagerAdapter.isInitialized) {
+            pagerAdapter.setStagedSplitTaskId(selection.taskId)
+        }
+    }
+
+    private fun applyStageSplitFromIntentIfPresent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val stageTaskId = intent.getIntExtra(EXTRA_STAGE_SPLIT_TASK_ID, ActivityTaskManager.INVALID_TASK_ID)
+        if (stageTaskId == ActivityTaskManager.INVALID_TASK_ID || stageTaskId < 0) {
+            return false
+        }
+        val desiredPos = intent.getIntExtra(
+            EXTRA_STAGE_SPLIT_POSITION,
+            SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT,
+        )
+        val pkg = intent.getStringExtra(EXTRA_STAGE_SPLIT_PKG)?.trim().orEmpty()
+        val userId = intent.getIntExtra(EXTRA_STAGE_SPLIT_USER_ID, UserHandle.myUserId())
+        intent.removeExtra(EXTRA_STAGE_SPLIT_TASK_ID)
+        intent.removeExtra(EXTRA_STAGE_SPLIT_POSITION)
+        intent.removeExtra(EXTRA_STAGE_SPLIT_PKG)
+        intent.removeExtra(EXTRA_STAGE_SPLIT_USER_ID)
+
+        if (BB10SystemUiBridge.isKeyguardOrShadeBlockingOverlays() || pkg.isEmpty()) {
+            return false
+        }
+
+        val existingTask = app.recentTasksRepository.tasks.value.firstOrNull {
+            it.taskId == stageTaskId && !it.isLaunchingPlaceholder
+        }
+        val resolvedTitle = existingTask?.title ?: resolveAppLabelFallback(pkg, userId)
+        val resolvedIcon = existingTask?.icon ?: app.iconLoader.getPackageIcon(pkg, userId)
+        val selection = SplitStageSelection(
+            taskId = stageTaskId,
+            userId = userId,
+            packageName = pkg,
+            title = resolvedTitle,
+            icon = resolvedIcon,
+            desiredStagePosition = desiredPos,
+            seenInTaskList = existingTask != null,
+            createdAtUptimeMs = SystemClock.uptimeMillis(),
+        )
+        stagedSplitSelection = selection
+        bindSplitStagingBannerVisuals(selection)
+        splitStagingBar.visibility = View.VISIBLE
+        if (::pagerAdapter.isInitialized) {
+            pagerAdapter.setStagedSplitTaskId(selection.taskId)
+        }
+        return true
+    }
+
+    private fun resolveAppLabelFallback(packageName: String, userId: Int): String {
+        app.appRepository.allApps.value.firstOrNull {
+            it.packageName == packageName && it.userHandle.identifier == userId
+        }?.label?.takeIf { it.isNotBlank() }?.let { return it }
+
+        return try {
+            val launcherApps = getSystemService(LauncherApps::class.java)
+            val appInfo = launcherApps?.getApplicationInfo(packageName, 0, UserHandle.of(userId))
+            if (appInfo != null) {
+                packageManager.getApplicationLabel(appInfo).toString().trim().ifEmpty { packageName }
+            } else {
+                packageName
+            }
+        } catch (_: Exception) {
+            packageName
+        }
+    }
+
+    private fun bindSplitStagingBannerVisuals(selection: SplitStageSelection) {
+        if (!::splitStagingBar.isInitialized) return
+        splitStagingIcon.setImageBitmap(selection.icon)
+        splitStagingHint.text = getString(R.string.split_staging_banner_hint, selection.title)
+    }
+
+    private fun clearSplitStagingMode() {
+        val hadStaged = stagedSplitSelection != null
+        stagedSplitSelection = null
+        if (::splitStagingBar.isInitialized && splitStagingBar.visibility != View.GONE) {
+            splitStagingBar.visibility = View.GONE
+        }
+        if (hadStaged && ::pagerAdapter.isInitialized) {
+            pagerAdapter.setStagedSplitTaskId(-1)
+        }
+    }
+
+    /**
+     * Intercepts ALL app launch entry points (App Grid, `FolderOverlayView`, physical-keyboard
+     * `UniversalSearchOverlayView`, and Bottom Bar shortcuts) while Split Staging Mode is active.
+     */
+    private fun handleStagedSplitAppLaunch(
+        staged: SplitStageSelection,
+        entry: AppEntry,
+    ) {
+        app.searchRepository.recordAppLaunch(entry.key)
+        cancelPendingHomeLaunch(clearPlaceholder = true)
+        if (::universalSearchOverlay.isInitialized && universalSearchOverlay.isShowing) {
+            universalSearchOverlay.close(animate = false)
+        }
+        if (::folderOverlay.isInitialized && folderOverlay.isOpen) {
+            folderOverlay.dismiss()
+        }
+        if (isEditMode) {
+            exitEditMode()
+        }
+        homeFlowController.cancelImmediately()
+
+        val targetUserId = entry.userHandle.identifier
+        val runningTasks = app.recentTasksRepository.tasks.value
+        val existingPartner = runningTasks.firstOrNull {
+            !it.isLaunchingPlaceholder &&
+                it.taskId >= 0 &&
+                it.taskId != staged.taskId &&
+                it.matchesMainLauncherEntry(entry)
+        } ?: runningTasks.firstOrNull {
+            !it.isLaunchingPlaceholder &&
+                it.taskId >= 0 &&
+                it.taskId != staged.taskId &&
+                it.packageName == entry.packageName &&
+                it.userId == targetUserId
+        }
+
+        if (existingPartner != null) {
+            clearSplitStagingMode()
+            val ok = BB10SystemUiBridge.startSplitTasks(
+                taskId1 = staged.taskId,
+                options1 = Bundle(),
+                taskId2 = existingPartner.taskId,
+                options2 = Bundle(),
+                splitPosition = staged.desiredStagePosition,
+                snapPosition = SplitScreenConstants.SNAP_TO_2_50_50,
+            )
+            if (!ok) {
+                Toast.makeText(this, R.string.toast_split_screen_unavailable, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        if (entry.packageName == staged.packageName &&
+            targetUserId == staged.userId &&
+            !supportsMultiInstanceSplit(entry.componentName, targetUserId)
+        ) {
+            Toast.makeText(
+                this,
+                getString(R.string.toast_split_same_app_unsupported, entry.label),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+
+        val explicitLaunchIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            component = entry.componentName
+            setPackage(entry.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        val pendingIntent = try {
+            PendingIntent.getActivityAsUser(
+                this,
+                0,
+                explicitLaunchIntent,
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                null,
+                entry.userHandle,
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed creating PendingIntent for split launch ${entry.componentName}", e)
+            null
+        }
+
+        // `pendingIntent` ALWAYS enters `sidePosition` in WM Shell `StageCoordinator.startIntentAndTask`
+        // while `staged.taskId` enters the opposite stage (`mMainStage`), so reverse `desiredStagePosition`!
+        val sidePosition = if (staged.desiredStagePosition == SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT) {
+            SplitScreenConstants.SPLIT_POSITION_BOTTOM_OR_RIGHT
+        } else {
+            SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT
+        }
+
+        clearSplitStagingMode()
+        val ok = if (pendingIntent != null) {
+            BB10SystemUiBridge.startIntentAndTask(
+                pendingIntent = pendingIntent,
+                userId1 = targetUserId,
+                options1 = Bundle(),
+                taskId = staged.taskId,
+                options2 = Bundle(), // Must be non-null so WM Shell attaches fillInIntent when needed!
+                sidePosition = sidePosition,
+                snapPosition = SplitScreenConstants.SNAP_TO_2_50_50,
+            )
+        } else {
+            false
+        }
+        if (!ok) {
+            Toast.makeText(this, R.string.toast_split_screen_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun supportsMultiInstanceSplit(componentName: ComponentName, userId: Int): Boolean {
+        try {
+            val activityProp = packageManager.getPropertyAsUser(
+                WindowManager.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI,
+                componentName.packageName,
+                componentName.className,
+                userId,
+            )
+            if (activityProp.isBoolean) {
+                return activityProp.boolean
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+        } catch (_: Exception) {
+        }
+        try {
+            val appProp = packageManager.getPropertyAsUser(
+                WindowManager.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI,
+                componentName.packageName,
+                null,
+                userId,
+            )
+            if (appProp.isBoolean) {
+                return appProp.boolean
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+        } catch (_: Exception) {
+        }
+        return false
+    }
+
     private fun showActiveFrameMenu(task: ActiveFrameTask) {
         val lockLabel = if (task.isLocked) {
             getString(R.string.frame_action_unlock)
@@ -3340,22 +3816,38 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
             getString(R.string.frame_action_lock)
         }
 
-        val actions = mutableListOf<Pair<String, () -> Unit>>(
-            lockLabel to { app.recentTasksRepository.toggleLock(task.packageName, task.userId) },
-            getString(R.string.app_action_app_info) to {
-                val entry = AppEntry(
-                    componentName = task.componentName,
-                    userHandle = UserHandle.of(task.userId),
-                    userSerial = 0L,
-                    label = task.title,
-                    isSystemApp = false,
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (!task.isLaunchingPlaceholder && !BB10SystemUiBridge.isKeyguardOrShadeBlockingOverlays()) {
+            actions += getString(R.string.frame_action_split_screen) to {
+                enterSplitStagingMode(
+                    task = task,
+                    desiredStagePosition = SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT,
                 )
-                SystemActions.openAppInfo(this, entry)
-            },
-            getString(R.string.frame_action_close) to {
-                app.recentTasksRepository.closeTask(task.taskId)
-            },
-        )
+            }
+            if (task.isSplitPaired) {
+                actions += getString(R.string.frame_action_exit_split_fullscreen) to {
+                    clearSplitStagingMode()
+                    app.recentTasksRepository.unpairAndOpenFullscreen(this, task)
+                }
+            }
+        }
+        actions += lockLabel to { app.recentTasksRepository.toggleLock(task.packageName, task.userId) }
+        actions += getString(R.string.app_action_app_info) to {
+            val entry = AppEntry(
+                componentName = task.componentName,
+                userHandle = UserHandle.of(task.userId),
+                userSerial = 0L,
+                label = task.title,
+                isSystemApp = false,
+            )
+            SystemActions.openAppInfo(this, entry)
+        }
+        actions += getString(R.string.frame_action_close) to {
+            if (stagedSplitSelection?.taskId == task.taskId) {
+                clearSplitStagingMode()
+            }
+            app.recentTasksRepository.closeTask(task.taskId)
+        }
 
         if (app.recentTasksRepository.tasks.value.any { !it.isLocked }) {
             actions += getString(R.string.frame_action_close_all) to {
@@ -3415,11 +3907,16 @@ class LauncherActivity : AppCompatActivity(), BB10QuickstepHost {
         private const val PLACEHOLDER_SAFETY_TIMEOUT_MS = 5500L
         private const val RESUME_OVERLAY_GRACE_MS = 650L
         private const val MINIMIZE_LANDING_SAFETY_TIMEOUT_MS = 650L
+        private const val SPLIT_STAGE_INITIAL_SYNC_GRACE_MS = 1500L
         const val EXTRA_TARGET_PAGE = "org.p26.bb10launcher.extra.TARGET_PAGE"
         const val EXTRA_QUICKSTEP_TARGET_PAGE = "bb10_target_page"
         const val EXTRA_TRANSIENT_IN_APP_PEEK = "bb10_transient_in_app_peek"
         const val EXTRA_TRANSIENT_IN_APP_PEEK_ALT = "org.p26.bb10launcher.extra.TRANSIENT_IN_APP_PEEK"
         const val EXTRA_SKIP_GESTURE_CONTRACT = "org.p26.bb10launcher.extra.SKIP_GESTURE_CONTRACT"
+        const val EXTRA_STAGE_SPLIT_TASK_ID = "org.p26.bb10launcher.extra.STAGE_SPLIT_TASK_ID"
+        const val EXTRA_STAGE_SPLIT_POSITION = "org.p26.bb10launcher.extra.STAGE_SPLIT_POSITION"
+        const val EXTRA_STAGE_SPLIT_PKG = "org.p26.bb10launcher.extra.STAGE_SPLIT_PKG"
+        const val EXTRA_STAGE_SPLIT_USER_ID = "org.p26.bb10launcher.extra.STAGE_SPLIT_USER_ID"
         const val TARGET_HUB = "hub"
         const val TARGET_ACTIVE_FRAMES = "active_frames"
         const val TARGET_APP_GRID = "app_grid"

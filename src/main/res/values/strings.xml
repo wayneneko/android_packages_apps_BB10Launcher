@@ -214,8 +214,14 @@
     <string name="cd_close_active_frame">Close %1$s</string>
     <string name="frame_action_lock">Lock frame</string>
     <string name="frame_action_unlock">Unlock frame</string>
+    <string name="frame_action_split_screen">Split screen</string>
+    <string name="frame_action_exit_split_fullscreen">Exit split &amp; open full screen</string>
     <string name="frame_action_close">Close app</string>
     <string name="frame_action_close_all">Close all unlocked apps</string>
+    <string name="split_staging_banner_hint">Split with %1$s · Tap another card or choose an app</string>
+    <string name="toast_split_select_another_card">Select another card or app to pair in split screen</string>
+    <string name="toast_split_same_app_unsupported">%1$s does not support opening two windows in split screen</string>
+    <string name="toast_split_screen_unavailable">Split screen is currently unavailable</string>
 
     <!-- Edit mode & folders -->
     <string name="edit_mode_hint">Drag icons to reorder or stack into folders</string>

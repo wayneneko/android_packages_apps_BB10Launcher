@@ -5,8 +5,10 @@
 
 package org.p26.bb10launcher.model
 
+import android.app.ActivityTaskManager
 import android.content.ComponentName
 import android.graphics.Bitmap
+import com.android.wm.shell.shared.split.SplitBounds
 
 /**
  * Represents a live recent task rendered as a BlackBerry 10 Active Frame card on Home.
@@ -36,7 +38,15 @@ data class ActiveFrameTask(
     val isLauncherMainTask: Boolean = false,
     val isDocumentSubTask: Boolean = false,
     val hasMultipleLauncherActivities: Boolean = false,
+    val pairedTaskId: Int = ActivityTaskManager.INVALID_TASK_ID,
+    val pairedPackageName: String? = null,
+    val pairedTitle: String? = null,
+    val splitBounds: SplitBounds? = null,
+    val isLeftTopInSplit: Boolean = false,
 ) {
+    val isSplitPaired: Boolean
+        get() = pairedTaskId != ActivityTaskManager.INVALID_TASK_ID && splitBounds != null
+
     /**
      * Returns `true` iff this task is the primary launcher task for [entry] (matching standard
      * Android `LauncherApps.startMainActivity` / non-BB10 UI mode task-affinity reuse), and never

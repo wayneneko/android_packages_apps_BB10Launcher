@@ -5,10 +5,14 @@
 
 package org.p26.bb10launcher.quickstep
 
+import android.app.ActivityManager
 import android.app.ActivityOptions
+import android.app.ActivityTaskManager
 import android.app.Service
+import android.app.WindowConfiguration
 import android.app.contextualsearch.ContextualSearchConfig
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -31,6 +35,10 @@ import com.android.systemui.shared.recents.ISystemUiProxy
 import com.android.systemui.shared.system.QuickStepContract
 import com.android.wm.shell.common.pip.IPip
 import com.android.wm.shell.recents.IRecentTasks
+import com.android.wm.shell.shared.split.SplitScreenConstants
+import com.android.wm.shell.splitscreen.ISplitScreen
+import org.p26.bb10launcher.BB10LauncherApplication
+import org.p26.bb10launcher.LauncherActivity
 import org.p26.bb10launcher.model.LauncherPrefs
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -87,6 +95,9 @@ class BB10QuickstepService : Service() {
             val recentTasks = recentTasksBinder?.let { IRecentTasks.Stub.asInterface(it) }
             val pip = params.getBinder(IPip.DESCRIPTOR)
                 ?.let { IPip.Stub.asInterface(it) }
+            val splitScreenBinder = params.getBinder(ISplitScreen.DESCRIPTOR)
+                ?: params.getBinder(FALLBACK_EXTRA_SHELL_SPLIT_SCREEN)
+            val splitScreen = splitScreenBinder?.let { ISplitScreen.Stub.asInterface(it) }
 
             mainHandler.post {
                 val enabled = isBB10ModeEnabledSafe()
@@ -97,12 +108,19 @@ class BB10QuickstepService : Service() {
                     sysUi = sysUi,
                     recentTasks = recentTasks,
                     pip = pip,
+                    splitScreen = splitScreen,
                     isModeCurrentlyEnabled = enabled,
                 )
+                if (enabled && (recentTasks != null || splitScreen != null)) {
+                    (applicationContext as? BB10LauncherApplication)
+                        ?.recentTasksRepository
+                        ?.refreshNow()
+                }
                 Log.i(
                     TAG,
                     "onInitialize: sysUi=${sysUi != null} recentTasks=${recentTasks != null} " +
-                        "pip=${pip != null} bb10Enabled=$enabled gen=$activeConnectionGeneration",
+                        "pip=${pip != null} splitScreen=${splitScreen != null} " +
+                        "bb10Enabled=$enabled gen=$activeConnectionGeneration",
                 )
                 syncInputMonitorLifecycle("onInitialize")
             }
@@ -165,7 +183,12 @@ class BB10QuickstepService : Service() {
         override fun onTransitionModeUpdated(barMode: Int, checkBarModes: Boolean) = Unit
         override fun onNavButtonsDarkIntensityChanged(darkIntensity: Float) = Unit
         override fun onNavigationBarLumaSamplingEnabled(displayId: Int, enable: Boolean) = Unit
-        override fun enterStageSplitFromRunningApp(displayId: Int, leftOrTop: Boolean) = Unit
+        override fun enterStageSplitFromRunningApp(displayId: Int, leftOrTop: Boolean) {
+            if (displayId != Display.DEFAULT_DISPLAY && displayId != Display.INVALID_DISPLAY) return
+            mainHandler.post {
+                handleEnterStageSplitFromRunningApp(leftOrTop)
+            }
+        }
         override fun onTaskbarToggled() = Unit
         override fun updateWallpaperVisibility(displayId: Int, visible: Boolean) = Unit
         override fun checkNavBarModes(displayId: Int) = Unit
@@ -271,6 +294,112 @@ class BB10QuickstepService : Service() {
             startActivity(homeIntent, options)
         } catch (e: Exception) {
             Log.e(TAG, "Failed launching LauncherActivity from $reason", e)
+        }
+    }
+
+    private fun handleEnterStageSplitFromRunningApp(leftOrTop: Boolean) {
+        if (!isBB10ModeEnabledSafe()) {
+            Log.d(TAG, "Ignoring enterStageSplitFromRunningApp while BB10 UI Mode is disabled")
+            return
+        }
+        if (BB10SystemUiBridge.isKeyguardOrShadeBlockingOverlays()) {
+            Log.d(TAG, "Ignoring enterStageSplitFromRunningApp while keyguard/shade blocks overlays")
+            return
+        }
+        val sysUiFlags = BB10SystemUiBridge.sysUiStateFlags.value
+        val splitBlockedMask =
+            QuickStepContract.SYSUI_STATE_OVERVIEW_DISABLED or
+                QuickStepContract.SYSUI_STATE_HOME_DISABLED or
+                QuickStepContract.SYSUI_STATE_SCREEN_PINNING
+        if ((sysUiFlags and splitBlockedMask) != 0L) {
+            return
+        }
+
+        val controller = transitionController
+        if (controller != null && controller.isTransitionRunning) {
+            controller.fastFinishIfSettlingToHome()
+        }
+
+        val runningTasks: List<ActivityManager.RunningTaskInfo> = try {
+            BB10SystemUiBridge.getRecentTasksProxy()?.getRunningTasks(12)?.toList()
+        } catch (e: Exception) {
+            Log.w(TAG, "IRecentTasks.getRunningTasks failed; falling back to ATM", e)
+            null
+        } ?: try {
+            ActivityTaskManager.getInstance().getTasks(12)
+        } catch (e: Exception) {
+            Log.e(TAG, "ATM.getTasks failed in enterStageSplitFromRunningApp", e)
+            emptyList()
+        }
+
+        val foregroundTask = runningTasks.firstOrNull { info ->
+            if (info.taskId < 0) return@firstOrNull false
+            if (info.displayId != Display.DEFAULT_DISPLAY && info.displayId != Display.INVALID_DISPLAY) {
+                return@firstOrNull false
+            }
+            if (info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_HOME ||
+                info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_RECENTS ||
+                info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_ASSISTANT ||
+                info.topActivityType == WindowConfiguration.ACTIVITY_TYPE_DREAM
+            ) {
+                return@firstOrNull false
+            }
+            val cfgWin = info.configuration.windowConfiguration
+            if (cfgWin.activityType == WindowConfiguration.ACTIVITY_TYPE_HOME ||
+                cfgWin.activityType == WindowConfiguration.ACTIVITY_TYPE_RECENTS ||
+                cfgWin.activityType == WindowConfiguration.ACTIVITY_TYPE_ASSISTANT ||
+                cfgWin.activityType == WindowConfiguration.ACTIVITY_TYPE_DREAM
+            ) {
+                return@firstOrNull false
+            }
+            if (cfgWin.windowingMode == WindowConfiguration.WINDOWING_MODE_PINNED) {
+                return@firstOrNull false
+            }
+            val cn: ComponentName = info.realActivity
+                ?: info.topActivity
+                ?: info.baseActivity
+                ?: info.baseIntent.component
+                ?: return@firstOrNull false
+            val pkg = cn.packageName
+            pkg != packageName && pkg !in EXCLUDED_SPLIT_PACKAGES
+        } ?: run {
+            Log.d(TAG, "enterStageSplitFromRunningApp: no eligible running foreground standard task")
+            return
+        }
+
+        val component = foregroundTask.realActivity
+            ?: foregroundTask.topActivity
+            ?: foregroundTask.baseActivity
+            ?: foregroundTask.baseIntent.component
+            ?: return
+        val desiredStagePosition = if (leftOrTop) {
+            SplitScreenConstants.SPLIT_POSITION_TOP_OR_LEFT
+        } else {
+            SplitScreenConstants.SPLIT_POSITION_BOTTOM_OR_RIGHT
+        }
+
+        (applicationContext as? BB10LauncherApplication)
+            ?.recentTasksRepository
+            ?.refreshNow()
+
+        try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                setClassName(packageName, LAUNCHER_ACTIVITY_CLASS)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(BB10RecentsTransitionController.EXTRA_BB10_TARGET_PAGE, TARGET_ACTIVE_FRAMES)
+                putExtra(BB10RecentsTransitionController.LEGACY_EXTRA_TARGET_PAGE, TARGET_ACTIVE_FRAMES)
+                putExtra(LauncherActivity.EXTRA_STAGE_SPLIT_TASK_ID, foregroundTask.taskId)
+                putExtra(LauncherActivity.EXTRA_STAGE_SPLIT_POSITION, desiredStagePosition)
+                putExtra(LauncherActivity.EXTRA_STAGE_SPLIT_PKG, component.packageName)
+                putExtra(LauncherActivity.EXTRA_STAGE_SPLIT_USER_ID, foregroundTask.userId)
+            }
+            val options = ActivityOptions.makeBasic()
+                .setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+                .toBundle()
+            startActivity(homeIntent, options)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed launching LauncherActivity for enterStageSplitFromRunningApp", e)
         }
     }
 
@@ -418,6 +547,7 @@ class BB10QuickstepService : Service() {
         pw.println("  isServiceBound=$isServiceBound")
         pw.println("  isProxyInitialized=$isProxyInitialized")
         pw.println("  isQuickstepConnected=${BB10SystemUiBridge.isQuickstepConnected()}")
+        pw.println("  isSplitScreenAvailable=${BB10SystemUiBridge.isSplitScreenAvailable()}")
         pw.println("  isBB10ModeEnabled=${isBB10ModeEnabledSafe()}")
         pw.println("  inputMonitorActive=${gestureInputMonitor?.isActive == true}")
         pw.println("  isTransitionRunning=${transitionController?.isTransitionRunning == true}")
@@ -430,6 +560,13 @@ class BB10QuickstepService : Service() {
         private const val LAUNCHER_ACTIVITY_CLASS = "org.p26.bb10launcher.LauncherActivity"
         private const val TARGET_ACTIVE_FRAMES = "active_frames"
         private const val FALLBACK_EXTRA_SHELL_RECENT_TASKS = "extra_shell_recent_tasks"
+        private const val FALLBACK_EXTRA_SHELL_SPLIT_SCREEN = "extra_shell_split_screen"
+
+        private val EXCLUDED_SPLIT_PACKAGES = setOf(
+            "com.android.launcher3",
+            "com.android.systemui",
+            "com.android.permissioncontroller",
+        )
 
         @Volatile
         private var activeInstance: BB10QuickstepService? = null

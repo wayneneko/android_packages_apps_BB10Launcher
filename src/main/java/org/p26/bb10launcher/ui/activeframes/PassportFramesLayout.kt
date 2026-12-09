@@ -77,6 +77,11 @@ class PassportFramesLayout @JvmOverloads constructor(
     private var minimizePreviewVisible: Boolean = true
     private var minimizeFooterProgress: Float = 1f
 
+    private var stagedSplitTaskId: Int = -1
+    private var draggedSourceTaskId: Int = -1
+    private var dropHighlightedTaskId: Int = -1
+    private val scratchScreenLoc = IntArray(2)
+
     private val hasActiveMinimizeTarget: Boolean
         get() = minimizeHiddenTaskId >= 0 || minimizeHiddenPkg != null
 
@@ -229,6 +234,9 @@ class PassportFramesLayout @JvmOverloads constructor(
             val isMinimizeTarget = currentTargetTaskId != null && task.taskId == currentTargetTaskId
             card.setSuppressFallbackIcon(isMinimizeTarget)
             card.bind(task)
+            card.setSplitStagedSource(stagedSplitTaskId >= 0 && task.taskId == stagedSplitTaskId)
+            card.setDragSourceDimmed(draggedSourceTaskId >= 0 && task.taskId == draggedSourceTaskId)
+            card.setSplitDropHighlight(dropHighlightedTaskId >= 0 && task.taskId == dropHighlightedTaskId)
         }
 
         applyMinimizeStagingToAllCards(forceResetAllNonTargets = false)
@@ -333,6 +341,61 @@ class PassportFramesLayout @JvmOverloads constructor(
             val t = card.boundTask
             t != null && t.packageName == packageName && t.userId == userId
         }
+    }
+
+    fun setStagedSplitTaskId(taskId: Int) {
+        if (stagedSplitTaskId == taskId) return
+        stagedSplitTaskId = taskId
+        for ((cardTaskId, card) in viewByTaskId) {
+            card.setSplitStagedSource(taskId >= 0 && cardTaskId == taskId)
+        }
+    }
+
+    fun setDraggedSourceTaskId(taskId: Int) {
+        if (draggedSourceTaskId == taskId) return
+        draggedSourceTaskId = taskId
+        for ((cardTaskId, card) in viewByTaskId) {
+            card.setDragSourceDimmed(taskId >= 0 && cardTaskId == taskId)
+        }
+    }
+
+    fun setDropHighlightedTaskId(taskId: Int) {
+        if (dropHighlightedTaskId == taskId) return
+        dropHighlightedTaskId = taskId
+        for ((cardTaskId, card) in viewByTaskId) {
+            card.setSplitDropHighlight(taskId >= 0 && cardTaskId == taskId)
+        }
+    }
+
+    fun clearSplitDragVisuals() {
+        draggedSourceTaskId = -1
+        dropHighlightedTaskId = -1
+        for (card in viewByTaskId.values) {
+            card.setDragSourceDimmed(false)
+            card.setSplitDropHighlight(false)
+        }
+    }
+
+    fun findDropTargetCardAtRaw(
+        rawX: Float,
+        rawY: Float,
+        excludeTaskId: Int,
+    ): ActiveFrameCardView? {
+        for ((cardTaskId, card) in viewByTaskId) {
+            if (cardTaskId == excludeTaskId) continue
+            val bound = card.boundTask ?: continue
+            if (bound.isLaunchingPlaceholder || bound.taskId < 0) continue
+            if (!card.isShown || card.width <= 0 || card.height <= 0) continue
+            card.getLocationOnScreen(scratchScreenLoc)
+            val left = scratchScreenLoc[0].toFloat()
+            val top = scratchScreenLoc[1].toFloat()
+            if (rawX >= left && rawX <= left + card.width &&
+                rawY >= top && rawY <= top + card.height
+            ) {
+                return card
+            }
+        }
+        return null
     }
 
     fun computePredictableSlotRect(slotIndex: Int, totalCount: Int): Rect? {
