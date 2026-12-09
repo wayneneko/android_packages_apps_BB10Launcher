@@ -288,7 +288,8 @@ class RecentTasksRepository(
     /**
      * Resumes an existing split-screen pair preserving exact Left/Top & Right/Bottom stage order
      * from [SplitBounds.leftTopTaskId] and [SplitBounds.rightBottomTaskId] (never `taskInfo1/2`,
-     * which are ordered by recency and would flip sides if the Right/Bottom pane was last focused).
+     * which are ordered by recency and would flip sides if the Right/Bottom pane was last focused),
+     * forwarding [SplitBounds.snapPosition] verbatim (including `SNAP_TO_NONE = 10` free-hover).
      */
     fun resumeSplitPair(
         context: Context,

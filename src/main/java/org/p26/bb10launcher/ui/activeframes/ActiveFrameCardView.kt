@@ -400,9 +400,23 @@ class ActiveFrameCardView @JvmOverloads constructor(
         closeButton.contentDescription = context.getString(R.string.cd_close_active_frame, task.title)
         lockIndicator.visibility = if (task.isLocked && !task.isLaunchingPlaceholder) VISIBLE else GONE
         if (task.isSplitPaired && !task.isLaunchingPlaceholder) {
+            val sb = task.splitBounds
+            val ratio = if (sb != null) {
+                val lt = sb.leftTopTaskPercent
+                val rb = sb.rightBottomTaskPercent
+                val sum = lt + rb
+                if (sum.isFinite() && sum > 0.001f && lt.isFinite()) {
+                    (lt / sum).coerceIn(0.22f, 0.78f)
+                } else {
+                    0.5f
+                }
+            } else {
+                0.5f
+            }
             splitPairBadge.bind(
                 isLeftTop = task.isLeftTopInSplit,
-                stackedVertically = task.splitBounds?.appsStackedVertically == true,
+                stackedVertically = sb?.appsStackedVertically == true,
+                leftTopRatio = ratio,
                 partnerTitle = task.pairedTitle,
             )
             splitPairBadge.visibility = VISIBLE
@@ -676,6 +690,7 @@ class ActiveFrameCardView @JvmOverloads constructor(
 
         private var isLeftTop: Boolean = true
         private var stackedVertically: Boolean = false
+        private var leftTopRatio: Float = 0.5f
         private var rawPartnerTitle: String = ""
         private var displayLabel: String = ""
         private var compactIconOnly: Boolean = false
@@ -689,20 +704,27 @@ class ActiveFrameCardView @JvmOverloads constructor(
         fun bind(
             isLeftTop: Boolean,
             stackedVertically: Boolean,
+            leftTopRatio: Float,
             partnerTitle: String?,
         ) {
             val cleaned = partnerTitle?.trim().orEmpty()
+            val clampedRatio = if (leftTopRatio.isFinite()) leftTopRatio.coerceIn(0.22f, 0.78f) else 0.5f
             if (this.isLeftTop == isLeftTop &&
                 this.stackedVertically == stackedVertically &&
+                kotlin.math.abs(this.leftTopRatio - clampedRatio) < 0.005f &&
                 this.rawPartnerTitle == cleaned
             ) {
                 return
             }
+            val prevLabel = displayLabel
             this.isLeftTop = isLeftTop
             this.stackedVertically = stackedVertically
+            this.leftTopRatio = clampedRatio
             this.rawPartnerTitle = cleaned
             rebuildLabel()
-            requestLayout()
+            if (prevLabel != displayLabel && !isInLayout) {
+                requestLayout()
+            }
             invalidate()
         }
 
@@ -752,13 +774,15 @@ class ActiveFrameCardView @JvmOverloads constructor(
             val gLeft = padHPx
             val gTop = (height - glyphH) * 0.5f
             if (stackedVertically) {
-                val paneH = ((glyphH - glyphPaneGapPx) * 0.5f).coerceAtLeast(1f)
-                paneARect.set(gLeft, gTop, gLeft + glyphW, gTop + paneH)
-                paneBRect.set(gLeft, gTop + paneH + glyphPaneGapPx, gLeft + glyphW, gTop + glyphH)
+                val usableH = (glyphH - glyphPaneGapPx).coerceAtLeast(2f)
+                val topPaneH = (usableH * leftTopRatio).coerceIn(1f, usableH - 1f)
+                paneARect.set(gLeft, gTop, gLeft + glyphW, gTop + topPaneH)
+                paneBRect.set(gLeft, gTop + topPaneH + glyphPaneGapPx, gLeft + glyphW, gTop + glyphH)
             } else {
-                val paneW = ((glyphW - glyphPaneGapPx) * 0.5f).coerceAtLeast(1f)
-                paneARect.set(gLeft, gTop, gLeft + paneW, gTop + glyphH)
-                paneBRect.set(gLeft + paneW + glyphPaneGapPx, gTop, gLeft + glyphW, gTop + glyphH)
+                val usableW = (glyphW - glyphPaneGapPx).coerceAtLeast(2f)
+                val leftPaneW = (usableW * leftTopRatio).coerceIn(1f, usableW - 1f)
+                paneARect.set(gLeft, gTop, gLeft + leftPaneW, gTop + glyphH)
+                paneBRect.set(gLeft + leftPaneW + glyphPaneGapPx, gTop, gLeft + glyphW, gTop + glyphH)
             }
             canvas.drawRoundRect(
                 paneARect,
