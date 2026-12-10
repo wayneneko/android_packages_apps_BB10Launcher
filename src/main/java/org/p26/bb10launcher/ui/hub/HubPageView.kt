@@ -317,7 +317,7 @@ class HubPageView @JvmOverloads constructor(
         titleText = TextView(context).apply {
             text = context.getString(R.string.page_hub_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_header_text))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -734,7 +734,7 @@ class HubPageView @JvmOverloads constructor(
         emptyTitleView = TextView(context).apply {
             text = context.getString(R.string.hub_empty_title)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_primary))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             isFallbackLineSpacing = false
             gravity = Gravity.CENTER
@@ -742,7 +742,7 @@ class HubPageView @JvmOverloads constructor(
         emptySubtitleView = TextView(context).apply {
             text = context.getString(R.string.hub_empty_subtitle)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
             isFallbackLineSpacing = false
             gravity = Gravity.CENTER
             setPadding(0, dp(6f), 0, 0)

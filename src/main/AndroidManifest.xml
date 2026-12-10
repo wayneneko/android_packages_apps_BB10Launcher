@@ -5,8 +5,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.p26.bb10launcher"
-    android:versionCode="240005"
-    android:versionName="24.0.5">
+    android:versionCode="240006"
+    android:versionName="24.0.6">
 
     <!-- System / Privileged task, QuickStep gesture, & runtime overlay permissions -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />

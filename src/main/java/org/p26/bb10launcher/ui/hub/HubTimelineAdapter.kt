@@ -597,7 +597,7 @@ class HubTimelineAdapter(
         }
 
         val labelView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -750,7 +750,7 @@ class HubTimelineAdapter(
             }
         }
         val titleView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
@@ -760,7 +760,7 @@ class HubTimelineAdapter(
             }
         }
         val threadCountPill = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(ContextCompat.getColor(context, R.color.bb10_hub_text_secondary))
             background = GradientDrawable().apply {
@@ -812,7 +812,7 @@ class HubTimelineAdapter(
         textCol.addView(topLine)
 
         val bodyView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
             isSingleLine = true
             ellipsize = null
             isHorizontalFadingEdgeEnabled = true
@@ -827,7 +827,7 @@ class HubTimelineAdapter(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(1f)
+                topMargin = dp(3.5f)
             }
         }
         textCol.addView(bodyView)
@@ -839,7 +839,7 @@ class HubTimelineAdapter(
         // Post-Return quick actions expand (0 -> targetW), timeView stays 100% visible (alpha=1f)
         // and glides smoothly leftward ahead of the incoming buttons without overlapping text.
         val timeView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
             maxLines = 1
             includeFontPadding = false
             isFallbackLineSpacing = false
@@ -851,7 +851,7 @@ class HubTimelineAdapter(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
                 gravity = Gravity.TOP
-                topMargin = dp(9.5f)
+                topMargin = dp(9f)
                 marginEnd = dp(11.5f)
             }
         }
@@ -1397,7 +1397,7 @@ class HubTimelineAdapter(
             (views.timeView.layoutParams as? LinearLayout.LayoutParams)?.let { tlp ->
                 val topAlignTime = views.bodyView.visibility == View.VISIBLE || isCallRow
                 val targetGravity = if (topAlignTime) Gravity.TOP else Gravity.CENTER_VERTICAL
-                val targetTopMargin = if (topAlignTime) (9.5f * d).roundToInt() else 0
+                val targetTopMargin = if (topAlignTime) (9f * d).roundToInt() else 0
                 if (tlp.gravity != targetGravity || tlp.topMargin != targetTopMargin) {
                     tlp.gravity = targetGravity
                     tlp.topMargin = targetTopMargin

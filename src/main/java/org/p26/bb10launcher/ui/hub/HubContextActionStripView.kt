@@ -278,7 +278,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         }
         expandedHeaderTitleView = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -287,7 +287,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         }
         expandedHeaderSubtitleView = TextView(context).apply {
             setTextColor(EXPANDED_HEADER_SUBTITLE_COLOR)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
@@ -379,7 +379,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         }
         tooltipLabelView = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1500,7 +1500,7 @@ class HubContextActionStripView @JvmOverloads constructor(
         val labelView = TextView(context).apply {
             text = spec.label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false

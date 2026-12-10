@@ -49,7 +49,7 @@ class HubStickyDateHeaderDecoration(
         style = Paint.Style.FILL
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14f, metrics)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12.5f, metrics)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.LEFT
     }

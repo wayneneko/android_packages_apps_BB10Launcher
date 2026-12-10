@@ -834,7 +834,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
         val titleTv = TextView(context).apply {
             text = label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17.5f)
             typeface = if (selected || unreadCount > 0) {
                 Typeface.create("sans-serif-medium", Typeface.NORMAL)
             } else {
@@ -851,7 +851,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
             val subTv = TextView(context).apply {
                 text = subtitle
                 setTextColor(if (selected) SUBTITLE_SELECTED_COLOR else SUBTITLE_UNSELECTED_COLOR)
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
                 includeFontPadding = false
                 isFallbackLineSpacing = false
                 maxLines = 1
@@ -860,7 +860,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    topMargin = dp(0.5f)
+                    topMargin = dp(2f)
                 }
             }
             textColumn.addView(subTv)
@@ -872,7 +872,7 @@ class HubFilterDrawerView @JvmOverloads constructor(
             val badge = TextView(context).apply {
                 text = if (unreadCount > 999) "999+" else unreadCount.toString()
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 gravity = Gravity.CENTER
                 includeFontPadding = false

@@ -484,7 +484,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
         val cancelLabel = TextView(context).apply {
             text = context.getString(R.string.action_cancel)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             includeFontPadding = false
             isFallbackLineSpacing = false
@@ -528,7 +528,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
         val multiMarkReadLabel = TextView(context).apply {
             text = context.getString(R.string.hub_action_mark_read)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             includeFontPadding = false
             isFallbackLineSpacing = false
@@ -572,7 +572,7 @@ class HubBottomActionBarView @JvmOverloads constructor(
         multiDeleteLabelView = TextView(context).apply {
             text = context.getString(R.string.hub_action_delete)
             setTextColor(normalTextColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             includeFontPadding = false
             isFallbackLineSpacing = false

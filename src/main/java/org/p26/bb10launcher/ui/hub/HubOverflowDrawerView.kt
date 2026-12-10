@@ -553,7 +553,7 @@ class HubOverflowDrawerView @JvmOverloads constructor(
         val titleView = TextView(context).apply {
             text = labelText
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
             includeFontPadding = false
             isFallbackLineSpacing = false
             maxLines = 1
