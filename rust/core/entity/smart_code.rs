@@ -149,12 +149,12 @@ pub(crate) fn extract_smart_code_with_span(title: &str, body: &str) -> Option<Sm
         if hits.is_empty() {
             return None;
         }
-        return evaluate_target_text(title, &hits, false, false, false).map(|(kind, s, e)| {
-            SmartCodeMatch {
+        return evaluate_target_text(title, &hits, false, false, false).and_then(|(kind, s, e)| {
+            Some(SmartCodeMatch {
                 kind,
-                code: title[s..e].to_owned(),
+                code: title.get(s..e)?.to_owned(),
                 body_byte_span: None,
-            }
+            })
         });
     }
 
@@ -182,22 +182,26 @@ pub(crate) fn extract_smart_code_with_span(title: &str, body: &str) -> Option<Sm
         title_has_pickup_ctx,
         title_has_otp,
     ) {
-        return Some(SmartCodeMatch {
-            kind,
-            code: body[s..e].to_owned(),
-            body_byte_span: Some((s, e)),
-        });
+        if let Some(code) = body.get(s..e) {
+            return Some(SmartCodeMatch {
+                kind,
+                code: code.to_owned(),
+                body_byte_span: Some((s, e)),
+            });
+        }
     }
 
     // Fallback to `title` only if `title` itself contains trigger keywords (so numeric sender IDs
     // like `95555` or `10086` in `title` are never mistaken for codes when `body` is a warning).
     if !title_hits.is_empty() {
         if let Some((kind, s, e)) = evaluate_target_text(title, &title_hits, false, false, false) {
-            return Some(SmartCodeMatch {
-                kind,
-                code: title[s..e].to_owned(),
-                body_byte_span: None,
-            });
+            if let Some(code) = title.get(s..e) {
+                return Some(SmartCodeMatch {
+                    kind,
+                    code: code.to_owned(),
+                    body_byte_span: None,
+                });
+            }
         }
     }
 
@@ -252,8 +256,10 @@ fn is_non_otp_english_code_prefix(text: &str, code_start: usize) -> bool {
     ];
     for &bad in NON_OTP_MODIFIERS {
         if before.len() >= bad.len() {
-            let tail = &before[before.len() - bad.len()..];
-            if tail.eq_ignore_ascii_case(bad) {
+            // `before` may end in CJK (`您的code`): `before.len() - bad.len()` can land inside a
+            // multi-byte char, so compare raw bytes instead of slicing `&before[..]`.
+            let tail = &before.as_bytes()[before.len() - bad.len()..];
+            if tail.eq_ignore_ascii_case(bad.as_bytes()) {
                 let prefix_len = before.len() - bad.len();
                 if prefix_len == 0 || !is_ascii_word_char(before.as_bytes()[prefix_len - 1]) {
                     return true;
@@ -361,7 +367,9 @@ fn scan_candidate_tokens(text: &str) -> SmallVec<[RawToken; 12]> {
             }
         }
 
-        let tok_str = &text[start..i];
+        let Some(tok_str) = text.get(start..i) else {
+            continue;
+        };
         if !tok_str.contains('@') {
             out.push(RawToken { start, end: i });
         }
@@ -378,8 +386,9 @@ fn skip_url_or_email_at(text: &str, pos: usize) -> Option<usize> {
     if !is_url {
         return None;
     }
+    let after_pos = text.get(pos..)?;
     let mut end = pos;
-    for (rel, ch) in text[pos..].char_indices() {
+    for (rel, ch) in after_pos.char_indices() {
         if is_url_stop_char(ch) {
             return Some(pos + rel);
         }
@@ -429,7 +438,9 @@ fn find_best_pickup_code(
     let mut best: Option<(i32, usize, usize)> = None;
 
     for tok in tokens {
-        let cand = &text[tok.start..tok.end];
+        let Some(cand) = text.get(tok.start..tok.end) else {
+            continue;
+        };
         if cand.contains(':') || cand.contains('.') {
             continue;
         }
@@ -487,7 +498,9 @@ fn nearest_pickup_label_before_dist(
     let mut best_dist: Option<usize> = None;
     for h in hits {
         if h.class == KeywordClass::PickupLabel && h.end <= cand_start {
-            let gap = &text[h.end..cand_start];
+            let Some(gap) = text.get(h.end..cand_start) else {
+                continue;
+            };
             if !contains_clause_break(gap) {
                 let d = gap.chars().count();
                 best_dist = Some(best_dist.map_or(d, |cur| cur.min(d)));
@@ -609,7 +622,9 @@ fn find_best_otp_code(
     let mut best: Option<(i32, usize, usize)> = None;
 
     for tok in tokens {
-        let cand = &text[tok.start..tok.end];
+        let Some(cand) = text.get(tok.start..tok.end) else {
+            continue;
+        };
         // Reject time (`12:30`), dates (`2026-11-25`), and decimals (`1200.50`)
         if cand.contains(':') || cand.contains('.') {
             continue;
@@ -721,7 +736,9 @@ fn score_otp_keyword_proximity(
         let strong_bonus = if h.class == KeywordClass::OtpStrong { 20 } else { 0 };
 
         if h.end <= cand_start {
-            let gap = &text[h.end..cand_start];
+            let Some(gap) = text.get(h.end..cand_start) else {
+                continue;
+            };
             let dist = gap.chars().count();
             let same_clause = !contains_clause_break(gap);
 
@@ -753,7 +770,9 @@ fn score_otp_keyword_proximity(
             };
             best_score = best_score.max(prox + strong_bonus);
         } else if cand_end <= h.start {
-            let gap = &text[cand_end..h.start];
+            let Some(gap) = text.get(cand_end..h.start) else {
+                continue;
+            };
             let dist = gap.chars().count();
             let same_clause = !contains_clause_break(gap);
 
@@ -849,13 +868,13 @@ pub(crate) fn has_immediate_negative_prefix(before_18: &str, for_pickup: bool) -
 
     // Check if an explicit code label (`验证码`, `动态码`, `取件码`, `code`, `otp`) sits AFTER
     // the negative noun right before the candidate (e.g. `"账号登录验证码：482910"`).
-    let after_neg = &local[neg_end..];
+    let after_neg = local.get(neg_end..).unwrap_or("");
     for &pos_lbl in POSITIVE_HEAD_LABELS {
         if after_neg.contains(pos_lbl) {
             return false;
         }
     }
-    let after_neg_lower = &local_lower[neg_end..];
+    let after_neg_lower = local_lower.get(neg_end..).unwrap_or("");
     if after_neg_lower.contains("code") || after_neg_lower.contains("otp") || after_neg_lower.contains("passcode") {
         return false;
     }
@@ -871,7 +890,7 @@ fn immediate_clause_before(before: &str) -> &str {
             cut = idx + ch.len_utf8();
         }
     }
-    &before[cut..]
+    before.get(cut..).unwrap_or("")
 }
 
 pub(crate) fn has_negative_unit_suffix(after_8: &str) -> bool {
@@ -962,8 +981,12 @@ pub(crate) fn parse_u32(s: &str) -> Option<u32> {
     s.parse::<u32>().ok()
 }
 
+/// Returns up to `max_chars` chars immediately before `byte_pos`. Never panics: an out-of-range
+/// or non-char-boundary `byte_pos` yields `""`.
 pub(crate) fn slice_chars_before(text: &str, byte_pos: usize, max_chars: usize) -> &str {
-    let prefix = &text[..byte_pos];
+    let Some(prefix) = text.get(..byte_pos) else {
+        return "";
+    };
     let mut start = byte_pos;
     for (count, (idx, _)) in prefix.char_indices().rev().enumerate() {
         start = idx;
@@ -971,11 +994,15 @@ pub(crate) fn slice_chars_before(text: &str, byte_pos: usize, max_chars: usize) 
             break;
         }
     }
-    &text[start..byte_pos]
+    prefix.get(start..).unwrap_or("")
 }
 
+/// Returns up to `max_chars` chars starting at `byte_pos`. Never panics: an out-of-range or
+/// non-char-boundary `byte_pos` yields `""`.
 pub(crate) fn slice_chars_after(text: &str, byte_pos: usize, max_chars: usize) -> &str {
-    let suffix = &text[byte_pos..];
+    let Some(suffix) = text.get(byte_pos..) else {
+        return "";
+    };
     let mut end_rel = suffix.len();
     for (count, (idx, ch)) in suffix.char_indices().enumerate() {
         if count + 1 >= max_chars {
@@ -983,5 +1010,5 @@ pub(crate) fn slice_chars_after(text: &str, byte_pos: usize, max_chars: usize) -
             break;
         }
     }
-    &suffix[..end_rel]
+    suffix.get(..end_rel).unwrap_or("")
 }

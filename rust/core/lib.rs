@@ -505,4 +505,31 @@ mod tests {
         let (bad_status, _) = WireReader::from_response_frame(&bad).unwrap();
         assert_eq!(bad_status, STATUS_ERR);
     }
+
+    /// Regression for the Hub SMS-open SIGABRT: exercises the exact wire ops used by
+    /// `BB10NativeCore.scanDetailEntities` / `extractSmartCode` with the crashing bank SMS bodies.
+    #[test]
+    fn wire_scan_detail_entities_and_smart_code_cjk_bank_sms_never_panic() {
+        let engine = RwLock::new(SearchEngine::new());
+        let bodies = [
+            "【广发银行】您的E秒贷(合同尾号1843)于12月10日01时10分还款3638.35元,还款账户尾号0618,本期贷款还款成功。",
+            "【招商银行】您账户5055于12月09日18:17在支付宝-上海拉扎斯信息科技有限公司快捷支付扣款人民币25.00元",
+            "+86时 400时 800元 (0时) 致电075时 😀01😀",
+        ];
+        for body in bodies {
+            let mut req = WireWriter::new_request(body.len() + 8);
+            req.write_str(body);
+            let resp = handle_wire_call_with_engine(&engine, op::SCAN_DETAIL_ENTITIES, req.as_slice());
+            let (status, mut r) = WireReader::from_response_frame(&resp).unwrap();
+            assert_eq!(status, STATUS_OK);
+            assert!(r.read_u32().is_some());
+
+            let mut sreq = WireWriter::new_request(body.len() + 8);
+            sreq.write_str("");
+            sreq.write_str(body);
+            let sresp = handle_wire_call_with_engine(&engine, op::EXTRACT_SMART_CODE, sreq.as_slice());
+            let (sstatus, _) = WireReader::from_response_frame(&sresp).unwrap();
+            assert_eq!(sstatus, STATUS_OK);
+        }
+    }
 }

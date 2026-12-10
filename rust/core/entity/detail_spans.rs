@@ -84,7 +84,11 @@ pub fn scan_detail_entities(text: &str) -> Vec<DetectedEntity> {
         b.priority
             .cmp(&a.priority)
             .then_with(|| a.start_byte.cmp(&b.start_byte))
-            .then_with(|| (b.end_byte - b.start_byte).cmp(&(a.end_byte - a.start_byte)))
+            .then_with(|| {
+                b.end_byte
+                    .saturating_sub(b.start_byte)
+                    .cmp(&a.end_byte.saturating_sub(a.start_byte))
+            })
     });
 
     let mut accepted: SmallVec<[ByteEntity; 12]> = SmallVec::new();
@@ -178,7 +182,11 @@ fn scan_urls(text: &str, out: &mut SmallVec<[ByteEntity; 12]>) {
 
         let start = i;
         let mut raw_end = start + scheme_len;
-        for (rel, ch) in text[raw_end..].char_indices() {
+        let Some(after_scheme) = text.get(raw_end..) else {
+            i += 1;
+            continue;
+        };
+        for (rel, ch) in after_scheme.char_indices() {
             if is_url_stop_char(ch) {
                 break;
             }
@@ -186,10 +194,14 @@ fn scan_urls(text: &str, out: &mut SmallVec<[ByteEntity; 12]>) {
         }
 
         let trimmed_end = trim_unbalanced_url_tail(text, start, raw_end, scheme_len);
-        let url_slice = &text[start..trimmed_end];
+        let Some(url_slice) = text.get(start..trimmed_end) else {
+            i = start + scheme_len;
+            continue;
+        };
         let is_www = scheme_len == 4;
 
-        if is_valid_url_after_scheme(&url_slice[ if is_www { 0 } else { scheme_len }..]) {
+        let after_scheme = url_slice.get(if is_www { 0 } else { scheme_len }..).unwrap_or("");
+        if is_valid_url_after_scheme(after_scheme) {
             let action_value = if is_www {
                 let mut s = String::with_capacity(8 + url_slice.len());
                 s.push_str("https://");
@@ -231,7 +243,9 @@ fn trim_unbalanced_url_tail(
 ) -> usize {
     let min_end = start + scheme_len;
     while end > min_end {
-        let slice = &text[start..end];
+        let Some(slice) = text.get(start..end) else {
+            break;
+        };
         let Some(last_ch) = slice.chars().next_back() else {
             break;
         };
@@ -323,7 +337,9 @@ fn scan_emails(text: &str, out: &mut SmallVec<[ByteEntity; 12]>) {
             continue;
         }
 
-        let local = &text[l..at_idx];
+        let Some(local) = text.get(l..at_idx) else {
+            continue;
+        };
         if local.ends_with('.')
             || local.contains("..")
             || !local.bytes().any(|b| b.is_ascii_alphanumeric())
@@ -344,12 +360,16 @@ fn scan_emails(text: &str, out: &mut SmallVec<[ByteEntity; 12]>) {
             continue;
         }
 
-        let domain = &text[dom_start..r];
+        let Some(domain) = text.get(dom_start..r) else {
+            continue;
+        };
         if !is_valid_email_domain(domain) {
             continue;
         }
 
-        let email = &text[l..r];
+        let Some(email) = text.get(l..r) else {
+            continue;
+        };
         out.push(ByteEntity {
             kind: EntityKind::Email,
             priority: kind_priority(EntityKind::Email),
@@ -482,7 +502,7 @@ fn has_phone_negative_context(before_18: &str, after_8: &str) -> bool {
             cut = idx + ch.len_utf8();
         }
     }
-    let local_before = &before_18[cut..];
+    let local_before = before_18.get(cut..).unwrap_or("");
     for &bad in BAD_PHONE_PREFIXES {
         if local_before.contains(bad) {
             return true;
@@ -561,7 +581,8 @@ fn match_intl_plus_phone(text: &str, start: usize) -> Option<(usize, String)> {
 
     // Fast structured path for `+86` Mainland China numbers so `+86 13800138000 10086` stops
     // cleanly right after the 11-digit mobile instead of consuming a following number.
-    if start + 3 < len && &text[start + 1..start + 3] == "86" {
+    // Compare raw bytes (never `&text[..]`): `+8` may be directly followed by a multi-byte CJK char.
+    if start + 3 < len && &bytes[start + 1..start + 3] == b"86" {
         let mut after_cc = start + 3;
         if after_cc < len && matches!(bytes[after_cc], b' ' | b'-') {
             after_cc += 1;
@@ -618,7 +639,7 @@ fn match_intl_plus_phone(text: &str, start: usize) -> Option<(usize, String)> {
         return None;
     }
 
-    let slice = &text[start..end];
+    let slice = text.get(start..end)?;
     let mut dialable = String::with_capacity(16);
     dialable.push('+');
     for b in slice.bytes() {
@@ -641,12 +662,12 @@ fn match_intl_plus_phone(text: &str, start: usize) -> Option<(usize, String)> {
 
 fn match_paren_landline(text: &str, start: usize) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
-    let rem = &text[start..];
+    let rem = text.get(start..)?;
     if !rem.starts_with("(0") {
         return None;
     }
     let close_rel = rem.find(')')?;
-    let area = &rem[1..close_rel];
+    let area = rem.get(1..close_rel)?;
     if !is_valid_cn_area_code(area) {
         return None;
     }
@@ -664,7 +685,7 @@ fn match_paren_landline(text: &str, start: usize) -> Option<(usize, String)> {
     }
     let mut dialable = String::with_capacity(area.len() + local_len);
     dialable.push_str(area);
-    dialable.push_str(&text[local_start..pos]);
+    dialable.push_str(text.get(local_start..pos)?);
     Some((pos, dialable))
 }
 
@@ -682,7 +703,7 @@ fn match_mainland_mobile(text: &str, start: usize) -> Option<(usize, String)> {
     if bytes[start..start + 11].iter().all(|b| b.is_ascii_digit())
         && is_phone_valid_right_boundary(bytes, start + 11)
     {
-        return Some((start + 11, text[start..start + 11].to_owned()));
+        return Some((start + 11, text.get(start..start + 11)?.to_owned()));
     }
 
     // Grouped `138-0013-8000` or `138 0013 8000` (matching separator at idx +3 and +8)
@@ -695,9 +716,9 @@ fn match_mainland_mobile(text: &str, start: usize) -> Option<(usize, String)> {
             && is_phone_valid_right_boundary(bytes, start + 13)
         {
             let mut dialable = String::with_capacity(11);
-            dialable.push_str(&text[start..start + 3]);
-            dialable.push_str(&text[start + 4..start + 8]);
-            dialable.push_str(&text[start + 9..start + 13]);
+            dialable.push_str(text.get(start..start + 3)?);
+            dialable.push_str(text.get(start + 4..start + 8)?);
+            dialable.push_str(text.get(start + 9..start + 13)?);
             return Some((start + 13, dialable));
         }
     }
@@ -711,10 +732,13 @@ fn match_400_800_phone(text: &str, start: usize) -> Option<(usize, String)> {
     if start + 10 > len {
         return None;
     }
-    let prefix = &text[start..start + 3];
-    if prefix != "400" && prefix != "800" {
+    // Compare raw bytes first: `&text[start..start + 3]` panics when e.g. `48元` puts `start + 3`
+    // inside a multi-byte UTF-8 char. Once matched, the 3 bytes are ASCII so `prefix` is safe.
+    let prefix_bytes = &bytes[start..start + 3];
+    if prefix_bytes != b"400" && prefix_bytes != b"800" {
         return None;
     }
+    let prefix = text.get(start..start + 3)?;
 
     // Grouped `400-xxx-xxxx` or `400 xxx xxxx`
     if start + 12 <= len {
@@ -727,8 +751,8 @@ fn match_400_800_phone(text: &str, start: usize) -> Option<(usize, String)> {
         {
             let mut dialable = String::with_capacity(10);
             dialable.push_str(prefix);
-            dialable.push_str(&text[start + 4..start + 7]);
-            dialable.push_str(&text[start + 8..start + 12]);
+            dialable.push_str(text.get(start + 4..start + 7)?);
+            dialable.push_str(text.get(start + 8..start + 12)?);
             return Some((start + 12, dialable));
         }
     }
@@ -737,7 +761,7 @@ fn match_400_800_phone(text: &str, start: usize) -> Option<(usize, String)> {
     if bytes[start + 3..start + 10].iter().all(|b| b.is_ascii_digit())
         && is_phone_valid_right_boundary(bytes, start + 10)
     {
-        return Some((start + 10, text[start..start + 10].to_owned()));
+        return Some((start + 10, text.get(start..start + 10)?.to_owned()));
     }
 
     None
@@ -755,7 +779,15 @@ fn match_zero_landline(text: &str, start: usize) -> Option<(usize, String)> {
         if start + area_len >= len {
             continue;
         }
-        let area = &text[start..start + area_len];
+        // ROOT CAUSE of Hub SMS-open SIGABRT: `&text[start..start + area_len]` panicked for bank SMS
+        // like `12月10日01时10分` / `12月09日18:17` where `start + 3` lands inside `时` / `日`. Verify the
+        // whole area-code range is ASCII digits BEFORE slicing (`get` as belt-and-braces).
+        if !bytes[start..start + area_len].iter().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Some(area) = text.get(start..start + area_len) else {
+            continue;
+        };
         if !is_valid_cn_area_code(area) {
             continue;
         }
@@ -771,10 +803,13 @@ fn match_zero_landline(text: &str, start: usize) -> Option<(usize, String)> {
             let local_len = end - local_start;
             if (7..=8).contains(&local_len) && is_phone_valid_right_boundary(bytes, end) {
                 // Ensure it is not a structured pickup code (though valid area codes start with `0` + 7..8 digits)
-                if !is_structured_hyphen_pickup_code(&text[start..end]) {
+                if text
+                    .get(start..end)
+                    .is_some_and(|c| !is_structured_hyphen_pickup_code(c))
+                {
                     let mut dialable = String::with_capacity(area_len + local_len);
                     dialable.push_str(area);
-                    dialable.push_str(&text[local_start..end]);
+                    dialable.push_str(text.get(local_start..end)?);
                     return Some((end, dialable));
                 }
             }
@@ -791,7 +826,7 @@ fn match_zero_landline(text: &str, start: usize) -> Option<(usize, String)> {
                 }
                 let local_len = end - after_area;
                 if (7..=8).contains(&local_len) && is_phone_valid_right_boundary(bytes, end) {
-                    return Some((end, text[start..end].to_owned()));
+                    return Some((end, text.get(start..end)?.to_owned()));
                 }
             }
         }
@@ -827,7 +862,7 @@ fn match_short_service_phone(text: &str, start: usize) -> Option<(usize, String)
         return None;
     }
 
-    let cand = &text[start..end];
+    let cand = text.get(start..end)?;
     let is_known = match dlen {
         5 => {
             matches!(

@@ -555,6 +555,99 @@ mod tests {
         );
     }
 
+    // ========================================================================
+    // UTF-8 char-boundary safety (Hub SMS-open SIGABRT regression, panic=abort on device)
+    // ========================================================================
+
+    const CRASH_SMS_CGB: &str = "【广发银行】您的E秒贷(合同尾号1843)于12月10日01时10分还款3638.35元,还款账户尾号0618,本期贷款还款成功。";
+    const CRASH_SMS_CMB: &str = "【招商银行】您账户5055于12月09日18:17在支付宝-上海拉扎斯信息科技有限公司快捷支付扣款人民币25.00元";
+
+    const UTF8_FUZZ_CASES: &[&str] = &[
+        CRASH_SMS_CGB,
+        CRASH_SMS_CMB,
+        "01时", "09日", "0时", "4时", "8日", "40时", "80日", "400时", "800元整", "4008时20",
+        "+8时", "+86时", "+86 时", "+8613800138000时", "时+86", "+8😀1380013800",
+        "1时3800138000", "13时800138000", "138时00138000", "138-时0013-8000",
+        "(0时)88886666", "(0755时88886666", "(时0755)88886666",
+        "电话010时12345678", "致电0时", "致电07时", "致电075时", "热线0755时8888666",
+        "95时555", "1008时6", "日10086日", "😀10086😀", "😀01😀02😀",
+        "验证码时123456", "验证码123时456", "您的code123456", "测试code 时9527",
+        "取件码3-时2-1048", "凭取件码A时82910", "www.时.com", "https://时", "a@时.com",
+        "末尾半个模式0", "末尾半个模式01", "末尾半个模式010-", "末尾+", "末尾+8", "末尾(0",
+    ];
+
+    fn assert_spans_valid(text: &str) {
+        let utf16_len = text.encode_utf16().count() as u32;
+        for e in scan_detail_entities(text) {
+            assert!(
+                e.start_utf16 < e.end_utf16 && e.end_utf16 <= utf16_len,
+                "invalid span {:?} in {:?}",
+                e,
+                text
+            );
+            let units: Vec<u16> = text.encode_utf16().collect();
+            assert!(
+                String::from_utf16(&units[e.start_utf16 as usize..e.end_utf16 as usize]).is_ok(),
+                "span splits a surrogate pair {:?} in {:?}",
+                e,
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn crash_bank_sms_cjk_after_two_digits_never_panics() {
+        for text in [CRASH_SMS_CGB, CRASH_SMS_CMB] {
+            assert_spans_valid(text);
+            let _ = extract_smart_code("", text);
+            let _ = extract_smart_code(text, "");
+            let _ = extract_smart_code(text, text);
+        }
+        // Card tails / amounts / dates in these bank SMS are never clickable phones or codes.
+        assert!(scan_detail_entities(CRASH_SMS_CGB)
+            .iter()
+            .all(|e| e.kind != EntityKind::Phone));
+        assert_eq!(extract_smart_code("", CRASH_SMS_CGB), None);
+        assert_eq!(extract_smart_code("", CRASH_SMS_CMB), None);
+    }
+
+    #[test]
+    fn utf8_fuzz_every_char_boundary_substring_never_panics() {
+        for &case in UTF8_FUZZ_CASES {
+            let mut bounds: Vec<usize> = case.char_indices().map(|(i, _)| i).collect();
+            bounds.push(case.len());
+            for (ai, &a) in bounds.iter().enumerate() {
+                for &b in &bounds[ai..] {
+                    let sub = &case[a..b];
+                    assert_spans_valid(sub);
+                    let _ = extract_smart_code("", sub);
+                    let _ = extract_smart_code(sub, "");
+                    let _ = extract_smart_code(sub, sub);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_phone_semantics_preserved_next_to_cjk() {
+        let phones = |t: &str| -> Vec<String> {
+            scan_detail_entities(t)
+                .into_iter()
+                .filter(|e| e.kind == EntityKind::Phone)
+                .map(|e| e.action_value)
+                .collect()
+        };
+        assert_eq!(phones("客服电话0755-88886666详询"), vec!["075588886666"]);
+        assert_eq!(phones("请致电01012345678咨询"), vec!["01012345678"]);
+        assert_eq!(phones("热线400-820-8888为您服务"), vec!["4008208888"]);
+        assert_eq!(phones("热线8008208888为您服务"), vec!["8008208888"]);
+        assert_eq!(phones("联系+8613800138000谢谢"), vec!["+8613800138000"]);
+        assert_eq!(phones("联系138-0013-8000谢谢"), vec!["13800138000"]);
+        assert_eq!(phones("座机(0755)88886666谢谢"), vec!["075588886666"]);
+        assert_eq!(phones("回复TD退订请拨打10086咨询"), vec!["10086"]);
+        assert!(phones("于12月10日01时10分还款").is_empty());
+    }
+
     #[test]
     fn detail_spans_cjk_quotes_brackets_and_taobao_share_links() {
         let text = "复制整段打开 https://m.tb.cn/h.5xYz12?tk=9aBcDeFgHiJ「手机淘宝」或《https://a.cn/p?x=1》查看！";
