@@ -1,0 +1,380 @@
+# README — golden corpus for bb10_core::entity::scan_detail_entities (harness: ../corpus_tests.rs)
+# ALL TEXTS ARE SYNTHETIC. Never paste real user messages or real personal phone numbers.
+# Columns (TAB-separated): id <TAB> mode <TAB> input <TAB> expected <TAB> baseline
+#   mode=parity : expected = snapshot of engine output (baseline e2b2f31); must always pass.
+#   mode=fixed  : baseline engine was WRONG; expected = CORRECTED output (must pass once
+#                 ENFORCE_FIXED=true in corpus_tests.rs); baseline = old wrong output (reference only).
+# Escapes in input/values: \n \t \r \\ \u{hex}.
+# Spans: kind:utf16Start-utf16End:value joined by " | ", "-" = no spans; kind in url|email|phone|otp|pickup.
+# New misclassification? Add a row here (mode=fixed + corrected expectation) and fix it with a GENERIC
+# recognizer/context rule (amount/datetime/account-ref/...), never special-case code for one string.
+# Regenerate after an intentional, reviewed change: BB10_CORPUS_REGEN_DIR=/tmp/c <test binary> entity_corpus_tests
+bank-001	parity	【示例银行】您尾号3721的储蓄卡于08月15日03时20分支出10000元，余额52,318.66元。如有疑问请致电95555。	phone:59-64:95555	
+bank-002	parity	【某某银行】您的信用卡(尾号4402)12月08日14:26消费人民币238.50元，当前可用额度12,000.00元。	-	
+bank-003	parity	【测试银行】您的消费贷(合同尾号2957)于12月10日02时15分还款2875.40元,还款账户尾号0731,本期还款成功。	-	
+bank-004	parity	【示例银行】您账户6620于07月21日16:42在支付宝-某某科技有限公司快捷支付扣款人民币36.80元	-	
+bank-005	parity	【某银行】您尾号8841卡12月10日09:32工资收入15,600.00元，活期余额18,233.21元。【某银行】	-	
+bank-006	parity	您的账户1234于2026年12月10日收到转账10000.00元，付款方张三。客服热线95588。	phone:44-49:95588	
+bank-007	parity	【示例银行】您尾号5512信用卡本期账单金额3,421.08元，最低还款342.11元，到期还款日12月25日。	-	
+bank-008	parity	【某银行】您尾号0099的卡支出10000元，交易时间12-10 08:45。	-	
+bank-009	parity	支出10000元	-	
+bank-010	parity	收入10086元	-	
+bank-011	parity	消费95555元	-	
+bank-012	parity	转账13800138000元	-	
+bank-013	parity	您的账户余额为12345678.90元	-	
+bank-014	parity	【测试银行】您于08月15日03时20分ATM取现2000元，手续费0元。	-	
+bank-015	parity	【某银行】动账提醒：账户*4567 12/10 14:23 支出(消费)¥89.90，余额¥1,024.55	-	
+bank-016	parity	【示例银行】您的定期存款100000元已于2026-12-10到期，利息1,850.00元已转入尾号7788账户。	-	
+bank-017	parity	【某银行】您尾号2468的借记卡于12月10日23时59分59秒转出5000元。	-	
+bank-018	parity	【某银行】您申请的贷款40000元已发放至尾号9012账户，详询400-888-8888。	phone:32-44:4008888888	
+bank-019	parity	【测试银行】您尾号1357卡于上午10:05消费800元，如非本人操作请致电客服95533。	phone:40-45:95533	
+bank-020	parity	Your card ending 4321 was charged USD 1,250.00 on 12/10 at 14:26. Call 1-800-555-0199 if not you.	-	
+bank-021	parity	[Bank] A debit of INR 10000.00 from A/c XX7788 on 10-Dec-26. Avl bal INR 25,331.10.	-	
+bank-022	parity	【示例银行】您信用卡12月账单已出，应还10000.00元，可登录 https://bank.example.com/bill 查看。	url:34-63:https://bank.example.com/bill	
+bank-023	parity	【某银行】您尾号6789卡12月10日收到退款95.00元，商户：某某超市。	-	
+bank-024	parity	【测试银行】您的账户于12月10日扣收年费10元。	-	
+bank-025	parity	【某银行】积分到账：您获得积分4008点，有效期至2027年12月31日。	-	
+bank-026	parity	【某银行】您的贷款合同号20261210001234已结清，感谢使用。	-	
+bank-027	parity	【示例银行】您的分期第3期/共12期还款1,666.67元已扣款成功。	-	
+bank-028	parity	【测试银行】您的信用卡额度已调整为80000元，详询客服热线95555转3。	phone:30-35:95555	
+bank-029	parity	【某银行】余额变动：-10000.00，余额：88000.00，时间：2026/12/10 10:10:10	-	
+bank-030	parity	【示例银行】您尾号7392的账户于08月15日03时20分入账13800元。	-	
+bank-031	parity	【示例银行】您尾号4926账户12月10日08时05分还款10000元，如有疑问请致电95555。	phone:43-48:95555	
+bank-032	parity	【示例银行】您账户8341于07月21日16:42消费人民币36.80元，如有疑问请致电95555	phone:44-49:95555	
+bank-033	parity	【示例银行】您尾号4008的卡收到转账800元。	-	
+bank-034	parity	【示例银行】您的信用卡(尾号9555)消费95555.00元。	-	
+bank-035	parity	【某银行】您卡号末四位1234于12月10日支出¥10,000.00	-	
+bank-036	parity	【某银行】您尾号1234的账户转入4001234567元。	-	
+bank-037	parity	【某银行】12月10日 14:26 您的账户支出 13800 元	-	
+bank-038	parity	【某银行】您本月共交易12笔，合计金额10000元。	-	
+bank-039	parity	【某银行】您的理财产品年化收益率3.85%，到期收益1000.00元。	-	
+bank-040	parity	【某银行】您尾号1111的信用卡还款日为每月10日，账单日为每月25日。	-	
+otp-001	parity	【示例平台】验证码：482913，5分钟内有效，请勿泄露。	otp:10-16:482913	
+otp-002	parity	【示例平台】您的验证码是 6729，有效期10分钟。	otp:13-17:6729	
+otp-003	parity	【某某App】318264（登录验证码），请在15分钟内完成验证。	otp:7-13:318264	
+otp-004	parity	【测试】您正在修改密码，校验码 90317，若非本人操作请忽略。	otp:16-21:90317	
+otp-005	parity	【某银行】动态码839104，用于尾号7788卡支付128.00元，请勿告诉他人。	otp:8-14:839104	
+otp-006	parity	【某银行】您尾号2233的卡于12月10日消费520元，动态密码 771203，10分钟内有效。	otp:33-39:771203	
+otp-007	parity	Your verification code is 552913. It expires in 10 minutes.	otp:26-32:552913	
+otp-008	parity	552913 is your Example verification code.	otp:0-6:552913	
+otp-009	parity	Use code 4417 to sign in. Don't share it with anyone.	otp:9-13:4417	
+otp-010	parity	G-731905 is your Google verification code.	otp:0-8:G-731905	
+otp-011	parity	Your OTP for txn of INR 2,000.00 at SHOP is 628104. Valid for 3 mins.	otp:44-50:628104	
+otp-012	parity	【某平台】您的验证码为：A7K9P2，30分钟内有效。	otp:12-18:A7K9P2	
+otp-013	parity	【测试】验证码：2027，请在5分钟内输入。	otp:8-12:2027	
+otp-014	parity	【示例】您的注册验证码：384756。如非本人操作，请致电4001234567。	otp:12-18:384756 | phone:29-39:4001234567	
+otp-015	parity	【示例】【验证码】901234，用于身份验证，切勿转发。	otp:9-15:901234	
+otp-016	parity	【某某】您的短信验证码是 1 2 3 4 5 6，请勿泄露。	-	
+otp-017	parity	【某游戏】安全码：K3M8，5分钟有效。	-	
+otp-018	parity	【示例】您于12月10日14:26申请的验证码为 662081。	otp:25-31:662081	
+otp-019	parity	Verification code: 993105 (valid 5 min). Call 400-123-4567 for help.	otp:19-25:993105 | phone:46-58:4001234567	
+otp-020	parity	【示例】您的取款验证码为 735102，ATM取款金额2000元。	otp:13-19:735102	
+otp-021	parity	【某平台】您的提现验证码618273，提现金额10000元至尾号5566银行卡。	otp:12-18:618273	
+otp-022	parity	【某平台】登录确认码 4829，如非本人操作请拨打10086。	otp:11-15:4829 | phone:25-30:10086	
+otp-023	parity	【测试】您的验证码为【572913】	otp:11-17:572913	
+otp-024	parity	Code: 8273-1946 for your account	-	
+otp-025	parity	【示例】您的验证码是 314159 ，5 分钟内有效。尾号 2718 的手机正在登录。	otp:11-17:314159	
+otp-026	parity	【示例】验证码95555，请勿泄露。	otp:7-12:95555	
+otp-027	parity	【示例】验证码10086，5分钟内有效。	otp:7-12:10086	
+otp-028	parity	【示例】验证码13800138，请勿泄露。	otp:7-15:13800138	
+otp-029	parity	【示例】您的验证码：204816，有效期为5分钟，客服电话 0755-26668888。	otp:10-16:204816 | phone:30-43:075526668888	
+otp-030	parity	Your Example passcode is 7391. Reply STOP to 10690000 to opt out.	otp:25-29:7391	
+otp-031	parity	【示例】验证码 8 2 9 1，请勿泄露。	-	
+otp-032	parity	【示例】你的验证码是：１２３４５６	-	
+otp-033	parity	【示例】您的验证码为 482913, 12月10日18时17分前有效	otp:11-17:482913	
+otp-034	parity	【示例】您的支付密码已修改，非本人操作请致电95188。	phone:22-27:95188	
+pickup-001	parity	【菜鸟驿站】您的包裹已到幸福小区5号楼驿站，取件码12-3-4567，请于20:00前领取。	pickup:25-34:12-3-4567	
+pickup-002	parity	【某某驿站】凭取件码 8-2-3091 取件，驿站电话13900139000。	pickup:11-19:8-2-3091 | phone:27-38:13900139000	
+pickup-003	parity	【丰巢】取件码：58204137，您的快递已存入示例路丰巢柜。	pickup:8-16:58204137	
+pickup-004	parity	【兔喜生活】取货码 A-5-102，营业时间08:00-21:00。	pickup:10-17:A-5-102	
+pickup-005	parity	【快递柜】您的包裹已入柜，开箱码 772910，24小时后收取保管费0.5元/12小时。	pickup:17-23:772910	
+pickup-006	parity	【妈妈驿站】取件码【3-1-2208】，地址：示例路88号。	pickup:10-18:3-1-2208	
+pickup-007	parity	您的快递到了，取件码 B12-0345，速来！	pickup:11-19:B12-0345	
+pickup-008	parity	【京东】您的订单已到自提点，提货码 6610，自提点电话 010-87654321。	pickup:18-22:6610 | phone:29-41:01087654321	
+pickup-009	parity	【中通快递】运单号 75312345678901 已签收，如有疑问请致电95311。	phone:36-41:95311	
+pickup-010	parity	【顺丰】快件 SF1402938475610 正在派送，快递员电话 138-0013-8000。	phone:34-47:13800138000	
+pickup-011	parity	Your package is at locker #12, pickup code 418827. Expires 12/12.	pickup:43-49:418827	
+pickup-012	parity	【驿站】取件码 1-1-1001、2-3-4005，共2件包裹，请尽快领取。	pickup:8-16:1-1-1001	
+pickup-013	parity	【菜鸟】您有包裹待取，取件码9-4-2210，驿站营业至22:30，电话0755-26668888。	pickup:14-22:9-4-2210 | phone:36-49:075526668888	
+pickup-014	parity	【邮政】您的邮件已到投递站，取件码 330921，联系电话 11183。	pickup:18-24:330921 | phone:30-35:11183	
+pickup-015	parity	【菜鸟驿站】取件码12-3-4567，包裹尾号8912，12月10日14:26到站。	pickup:9-18:12-3-4567	
+pickup-016	parity	【驿站】您的包裹已到站，凭 6-1-3302 领取，到站时间08月15日03时20分。	pickup:14-22:6-1-3302	
+pickup-017	parity	【丰巢】您的快递已超时，请支付超时费1.00元后凭取件码 40213 取件。	pickup:29-34:40213	
+pickup-018	parity	【某快递】您的快递单号 YT1234567890123 已由驿站代收，取件码 2-7-1188。	pickup:39-47:2-7-1188	
+phone-001	parity	请致电95555	phone:3-8:95555	
+phone-002	parity	如有疑问请拨打客服热线95588。	phone:11-16:95588	
+phone-003	parity	回复TD退订，详询10086。	phone:9-14:10086	
+phone-004	parity	中国电信客服10000为您服务。	phone:6-11:10000	
+phone-005	parity	请拨打 +86 138 0013 8000 联系我	phone:4-21:+8613800138000	
+phone-006	parity	联系人：王先生 13800138000	phone:8-19:13800138000	
+phone-007	parity	电话：139-0013-9000	phone:3-16:13900139000	
+phone-008	parity	座机 010-12345678 / (0755)26668888	phone:3-15:01012345678 | phone:18-32:075526668888	
+phone-009	parity	固话 021 6666 8888	-	
+phone-010	parity	全国服务热线 400-800-1234	phone:7-19:4008001234	
+phone-011	parity	免费热线 800 820 1234	phone:5-17:8008201234	
+phone-012	parity	致电 400 6789 012	-	
+phone-013	parity	Call +1 (650) 555-0123 or +44 20 7946 0958.	phone:5-22:+16505550123 | phone:26-42:+442079460958	
+phone-014	parity	香港号码 +852 6123 4567	phone:5-19:+85261234567	
+phone-015	parity	紧急电话 110、120、119	-	
+phone-016	parity	12306铁路客服	phone:0-5:12306	
+phone-017	parity	拨打12345市民热线	phone:2-7:12345	
+phone-018	parity	分机：0755-26668888转8001	phone:3-16:075526668888	
+phone-019	parity	13800138000、13900139000	phone:0-11:13800138000 | phone:12-23:13900139000	
+phone-020	parity	tel:13800138000	-	
+phone-021	parity	手机号码138****8000（脱敏）	-	
+phone-022	parity	订单号 13800138000123	-	
+phone-023	parity	身份证号 110101199001011234	-	
+phone-024	parity	工号 13800138	-	
+phone-025	parity	编号 400800123	-	
+phone-026	parity	【中国移动】您本月话费账单98.50元，详询10086或登录 www.10086.cn。	phone:22-27:10086 | url:31-43:https://www.10086.cn	
+phone-027	parity	本次通话时长10086秒	-	
+phone-028	fixed	共计10086人参与	-	phone:2-7:10086
+phone-029	parity	价格95555元起	-	
+phone-030	parity	+8613800138000	phone:0-14:+8613800138000	
+phone-031	parity	0086 138 0013 8000	phone:5-18:13800138000	
+phone-032	parity	(010) 1234-5678	-	
+phone-033	parity	010 12345678	phone:0-12:01012345678	
+phone-034	parity	电话 0571-8888666	phone:3-15:05718888666	
+phone-035	parity	请回电13800138000，谢谢！	phone:3-14:13800138000	
+phone-036	parity	号码是13800138000123吗	-	
+phone-037	parity	1380013800	-	
+phone-038	parity	138001380001	-	
+phone-039	parity	致电95555。或者95588。	phone:2-7:95555 | phone:10-15:95588	
+phone-040	parity	95555是客服	phone:0-5:95555	
+phone-041	parity	拨打10086，转人工	phone:2-7:10086	
+phone-042	parity	拨打 10010 或 10000	phone:3-8:10010 | phone:11-16:10000	
+phone-043	parity	客服电话：4008-123-123	-	
+phone-044	parity	Phone: 555-0123	-	
+phone-045	parity	Call me at 13800138000!	phone:11-22:13800138000	
+url-001	parity	详情见https://example.com/path?a=1&b=2。	url:3-35:https://example.com/path?a=1&b=2	
+url-002	parity	点击 http://t.example.cn/A6xYz9 查看	url:3-29:http://t.example.cn/A6xYz9	
+url-003	parity	访问www.example.org，了解更多	url:2-17:https://www.example.org	
+url-004	parity	链接：https://example.com/活动	url:3-23:https://example.com/	
+url-005	parity	(see https://example.com/x).	url:5-26:https://example.com/x	
+url-006	parity	Visit https://example.com/a/b/, then https://example.org.	url:6-30:https://example.com/a/b/ | url:37-56:https://example.org	
+url-007	parity	打开https://example.com，或者https://example.net！	url:2-21:https://example.com | url:24-43:https://example.net	
+url-008	parity	【某某】戳 https://s.example.cn/a1b2 领取优惠券，回T退订	url:6-31:https://s.example.cn/a1b2	
+url-009	parity	http://192.168.1.1:8080/admin	url:0-29:http://192.168.1.1:8080/admin	
+url-010	parity	https://example.com/path#section?	url:0-32:https://example.com/path#section	
+url-011	parity	「https://example.com/q?x=测试」	url:1-25:https://example.com/q?x=	
+url-012	parity	HTTPS://EXAMPLE.COM/UPPER	url:0-25:HTTPS://EXAMPLE.COM/UPPER	
+url-013	parity	example.com	-	
+url-014	parity	ftp://example.com	-	
+url-015	parity	mailto:someone@example.com	email:7-26:someone@example.com	
+url-016	parity	https://example.com/very/long/path/segment/that/keeps/going/and/going?with=query&and=more&params=1234567890&phone=13800138000#frag	url:0-130:https://example.com/very/long/path/segment/that/keeps/going/and/going?with=query&and=more&params=1234567890&phone=13800138000#frag	
+url-017	parity	www.例子.中国	-	
+url-018	parity	网址https://example.com/a。电话13800138000。	url:2-23:https://example.com/a | phone:26-37:13800138000	
+url-019	parity	https://example.com/a?tel=13800138000&amt=10000	url:0-47:https://example.com/a?tel=13800138000&amt=10000	
+url-020	parity	http://example.com:443/path;param?q=1	url:0-37:http://example.com:443/path;param?q=1	
+url-021	parity	https://user:pass@example.com/	email:13-29:pass@example.com	
+url-022	parity	[https://example.com/bracket]	url:1-28:https://example.com/bracket	
+url-023	parity	<https://example.com/angle>	url:1-26:https://example.com/angle	
+url-024	parity	"https://example.com/quoted"	url:1-27:https://example.com/quoted	
+url-025	parity	https://example.com/a_(b)_c	url:0-27:https://example.com/a_(b)_c	
+url-026	parity	https://例子.com/路径	-	
+url-027	parity	xhttps://example.com	-	
+url-028	parity	www.example.com.	url:0-15:https://www.example.com	
+url-029	parity	https://	-	
+email-001	parity	联系邮箱：support@example.com。	email:5-24:support@example.com	
+email-002	parity	Email me at first.last+tag@sub.example.co.uk, thanks.	email:12-44:first.last+tag@sub.example.co.uk	
+email-003	parity	发送至 user_01@example.cn，或拨打400-800-1234	email:4-22:user_01@example.cn | phone:26-38:4008001234	
+email-004	parity	无效邮箱 a@b	-	
+email-005	parity	@example.com	-	
+email-006	parity	name@localhost	-	
+email-007	parity	邮箱：张三@例子.中国	-	
+email-008	parity	contact: SUPPORT@EXAMPLE.COM	email:9-28:SUPPORT@EXAMPLE.COM	
+email-009	parity	a.b-c@d-e.example.org;	email:0-21:a.b-c@d-e.example.org	
+email-010	parity	两个邮箱 x@example.com,y@example.com	email:5-18:x@example.com | email:19-32:y@example.com	
+email-011	parity	email@example.com.	email:0-17:email@example.com	
+email-012	parity	13800138000@example.com	email:0-23:13800138000@example.com	
+email-013	parity	user@example.com/path	email:0-16:user@example.com	
+ad-001	parity	【某商城】双12狂欢，全场满300减50，爆款低至9.9元！戳 https://m.example.com/s12 回T退订	url:32-57:https://m.example.com/s12	
+ad-002	parity	【某某】会员日特惠，充100送20，活动时间12月10日-12月12日，详询4008-123-123。	-	
+ad-003	parity	【某影城】您的取票码 8392 1047，影厅3号，12月10日19:30开场。	-	
+ad-004	parity	【某外卖】您的订单#2026121012345已送达，骑手电话 13800138000。	phone:32-43:13800138000	
+ad-005	parity	【某出行】您的车牌京A12345司机将于14:26到达，司机电话 17000000000。	phone:33-44:17000000000	
+ad-006	parity	【某航空】航班CA1234于12月10日08:05起飞，登机口15，客服95583。	phone:36-41:95583	
+ad-007	parity	【某酒店】预订号 HT20261210 确认，入住12月10日，退房12月12日，前台电话0571-88886666。	phone:45-58:057188886666	
+ad-008	parity	【12306】订单EA12345678，张三已购12月10日G101次5车12F号，检票口B3。	phone:1-6:12306	
+ad-009	parity	【示例宽带】您的宽带账号 a13800138000 将于2026-12-31到期，续费请拨10000。	phone:45-50:10000	
+ad-010	parity	【示例电力】户号 1234567890 本月电费 236.50 元，缴费截止12月25日。	-	
+ad-011	fixed	【某某】恭喜您获得10000积分，兑换请访问 www.example.com/jf ，退订回T	url:23-41:https://www.example.com/jf	phone:9-14:10000 | url:23-41:https://www.example.com/jf
+ad-012	parity	【示例燃气】您家燃气余额不足10元，请及时充值，客服热线96777。	-	
+ad-013	parity	【示例医院】您已预约12月10日上午09:30门诊，就诊号 13，地址示例路1号。	-	
+ad-014	parity	【示例物业】12月10日10:00-12:00停水，咨询电话 0755-8888 6666。	-	
+ad-015	parity	【示例学校】期末考试成绩：语文98，数学100，总分398。	-	
+ctx-001	fixed	现场共有95533名观众	-	phone:4-9:95533
+ctx-002	fixed	恭喜您获得10000积分	-	phone:5-10:10000
+ctx-003	fixed	累计签到12345天	-	phone:4-9:12345
+ctx-004	fixed	已有95555人预约	-	phone:2-7:95555
+ctx-005	fixed	库存10000件，欢迎选购	-	phone:2-7:10000
+ctx-006	fixed	今日步数12306步	-	phone:4-9:12306
+ctx-007	fixed	第10086期开奖结果	-	phone:1-6:10086
+ctx-008	fixed	排名第12345位	-	phone:3-8:12345
+ctx-009	parity	您的合同尾号95555	-	
+ctx-010	parity	账号10086已绑定	-	
+ctx-011	fixed	工号10010为您服务	-	phone:2-7:10010
+ctx-012	parity	订单号95533已发货	-	
+ctx-013	parity	尾号95555的卡	-	
+ctx-014	parity	卡号尾数10086	-	
+ctx-015	parity	积分余额：12345	-	
+ctx-016	parity	10000元	-	
+ctx-017	parity	¥10000	-	
+ctx-018	parity	$12345	-	
+ctx-019	parity	10000.00	-	
+ctx-020	parity	95555.50	-	
+ctx-021	parity	订单编号：12306	-	
+ctx-022	fixed	房间号10086	-	phone:3-8:10086
+ctx-023	parity	支出13800138000.00元	-	
+ctx-024	fixed	合同号4008001234	-	phone:3-13:4008001234
+ctx-025	parity	订单号 4008001234	-	
+ctx-026	parity	运单号 13800138000	-	
+ctx-027	parity	2026-12-10	-	
+ctx-028	parity	12-10 08:45	-	
+ctx-029	parity	20261210	-	
+ctx-030	parity	2026.12.10	-	
+ctx-031	parity	14:26:00	-	
+ctx-032	parity	12/10/2026	-	
+ctx-033	parity	10:10-12:00	-	
+ctx-034	parity	12月10日10:00至12:00	-	
+ctx-035	parity	金额：12345	-	
+ctx-036	parity	金额 10086.00	-	
+ctx-037	fixed	共12306人	-	phone:1-6:12306
+ctx-038	parity	转账10086	-	
+ctx-039	parity	消费 95555	-	
+ctx-040	fixed	还款10000，详询95555	phone:10-15:95555	phone:2-7:10000 | phone:10-15:95555
+ctx-041	parity	您的账户10000余额不足	-	
+ctx-042	parity	尾号10086，验证码482913	otp:11-17:482913	
+ctx-043	parity	有效期10000秒	-	
+ctx-044	parity	距离12306米	-	
+ctx-045	fixed	重量10000克	-	phone:2-7:10000
+ctx-046	parity	10000mAh充电宝	-	
+ctx-047	parity	95555%	-	
+ctx-048	parity	x10086	-	
+ctx-049	parity	No.10086	-	
+ctx-050	parity	ID:12345	-	
+ctx-051	parity	身份证尾号1234	-	
+ctx-052	parity	您于08月15日03时20分在10086营业厅办理业务	phone:15-20:10086	
+ctx-053	parity	10086	phone:0-5:10086	
+ctx-054	parity	95555	phone:0-5:95555	
+ctx-055	parity	拨打95555或10086	phone:2-7:95555 | phone:8-13:10086	
+ctx-056	parity	客服：95555	phone:3-8:95555	
+ctx-057	parity	Tel: 95555	phone:5-10:95555	
+ctx-058	parity	call 10086 now	phone:5-10:10086	
+sup-001	parity	【示例】本次找零3元5角2分，详询95555	phone:17-22:95555	
+sup-002	parity	【示例商城】会员优惠25%，最高立减1.5万	-	
+sup-003	parity	【示例】实付¥ 1,999，已从尾号1234的卡扣款	-	
+sup-004	parity	【示例银行】您的账户入账RMB 300，客服95588	phone:22-27:95588	
+sup-005	parity	【示例】您已分期12期，本月共2笔待还	-	
+sup-006	fixed	【示例】动态码123456次日失效，请勿泄露	otp:7-13:123456	-
+sup-007	parity	【示例银行】您尾号5678卡 12-10 08:30 消费 13800 元	-	
+sup-008	parity	【示例】您的预约时间为 2026-11-25T08:30，咨询电话 0755-26668888	phone:34-47:075526668888	
+sup-009	parity	【示例】会议将于下午3点30分开始，联系人13800138000	phone:21-32:13800138000	
+sup-010	parity	Your code 482913 is valid for 10 mins.	otp:10-16:482913	
+sup-011	parity	【示例银行】卡号 6222 0212 3456 7890 已激活，详询95555	phone:35-40:95555	
+sup-012	parity	【示例】订单号SF1234567890已发货，快递员电话13800138000	phone:28-39:13800138000	
+sup-013	parity	Order No.12345 has shipped. Questions? Call +1 (650) 555-0123.	phone:44-61:+16505550123	
+sup-014	parity	【示例】您的会员ID: 998877，客服400-800-1234	phone:21-33:4008001234	
+sup-015	parity	【示例】您手机尾号5678正在登录，验证码 204816	otp:22-28:204816	
+sup-016	fixed	【菜鸟驿站】您的包裹已到驿站，编号 3-2-1048，请及时领取	pickup:18-26:3-2-1048	-
+sup-017	parity	3元5角2分	-	
+sup-018	parity	优惠25%	-	
+sup-019	parity	1.5万	-	
+sup-020	parity	¥ 1,999	-	
+sup-021	parity	RMB 300	-	
+sup-022	parity	分12期	-	
+sup-023	parity	2笔	-	
+sup-024	fixed	动态码123456次日失效	otp:3-9:123456	-
+sup-025	parity	12-10 08:30	-	
+sup-026	parity	2026-11-25T08:30	-	
+sup-027	parity	下午3点30分	-	
+sup-028	parity	valid for 10 mins	-	
+sup-029	parity	卡号 6222 0212 3456 7890	-	
+sup-030	parity	订单号SF1234567890	-	
+sup-031	parity	Order No.12345	-	
+sup-032	parity	ID: 998877	-	
+sup-033	parity	手机尾号5678	-	
+sup-034	fixed	驿站，编号 3-2-1048	pickup:6-14:3-2-1048	-
+emoji-001	parity	📦快递到了🎉取件码5-2-1234📞13800138000	pickup:11-19:5-2-1234 | phone:21-32:13800138000	
+emoji-002	parity	🔑验证码：628193⏰5分钟内有效	otp:6-12:628193	
+emoji-003	parity	🏦尾号1234支出10000元💸	-	
+emoji-004	parity	👨\u{200d}👩\u{200d}👧家庭套餐📱10086	phone:14-19:10086	
+emoji-005	parity	😀😀😀	-	
+emoji-006	parity	全角数字：１３８００１３８０００	-	
+emoji-007	parity	全角：电话：０１０－１２３４５６７８	-	
+emoji-008	parity	混合ＡＢＣ123def４５６	-	
+emoji-009	parity	138\u{200b}0013\u{200b}8000	-	
+emoji-010	parity	é 13800138000	phone:3-14:13800138000	
+emoji-011	parity	مرحبا 13800138000	phone:6-17:13800138000	
+emoji-012	parity	🇨🇳+86 13800138000🇨🇳	phone:4-19:+8613800138000	
+emoji-013	parity	😀https://example.com/😀	url:2-22:https://example.com/	
+emoji-014	parity	✉️support@example.com✉️	email:2-21:support@example.com	
+emoji-015	parity	💰¥10000💰	-	
+emoji-016	parity	☎️95555☎️	phone:2-7:95555	
+edge-001	parity		-	
+edge-002	parity	 	-	
+edge-003	parity	\n\n	-	
+edge-004	parity	0	-	
+edge-005	parity	1	-	
+edge-006	parity	12	-	
+edge-007	parity	+	-	
+edge-008	parity	+86	-	
+edge-009	parity	-	-	
+edge-010	parity	:	-	
+edge-011	parity	http://	-	
+edge-012	parity	www.	-	
+edge-013	parity	@	-	
+edge-014	parity	a@	-	
+edge-015	parity	1-2-3	-	
+edge-016	parity	１	-	
+edge-017	parity	08月15日03时20分	-	
+edge-018	parity	03时20分	-	
+edge-019	parity	14:26	-	
+edge-020	parity	2026-12-10 14:26:00	-	
+edge-021	parity	第一行13800138000\n第二行https://example.com\n第三行验证码123456	phone:3-14:13800138000 | url:18-37:https://example.com | otp:44-50:123456	
+edge-022	parity	电话\t13800138000	phone:3-14:13800138000	
+edge-023	parity	\r\n13800138000\r\n	phone:2-13:13800138000	
+edge-024	parity	12345	phone:0-5:12345	
+edge-025	parity	123456	-	
+edge-026	parity	1234567	-	
+edge-027	parity	12345678	-	
+edge-028	parity	123456789	-	
+edge-029	parity	1234567890	-	
+edge-030	parity	12345678901	-	
+edge-031	parity	123456789012345678901234567890	-	
+edge-032	parity	-13800138000-	phone:1-12:13800138000	
+edge-033	parity	13800138000.	phone:0-11:13800138000	
+edge-034	parity	(13800138000)	phone:1-12:13800138000	
+edge-035	parity	+86-	-	
+edge-036	parity	+86 	-	
+edge-037	parity	(0755	-	
+edge-038	parity	0755)	-	
+edge-039	parity	010-	-	
+edge-040	parity	400-	-	
+edge-041	parity	4008	-	
+edge-042	parity	95	-	
+edge-043	parity	【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。详情请访问 https://m.example.com/points?uid=abc123 或致电 400-800-1234。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。您尾号5678的账户于12月10日10时10分支出10000元。联系人 13800138000。	url:258-297:https://m.example.com/points?uid=abc123 | phone:302-314:4008001234 | phone:561-572:13800138000	
+edge-044	parity	Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Your OTP is 482915. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Call +1 (650) 555-0123 or email help@example.com.	otp:892-898:482915 | phone:1325-1342:+16505550123 | email:1352-1368:help@example.com	
+aud-001	parity	请致电95555人民银行	phone:3-8:95555	
+aud-002	parity	请拨打12345天津政务热线	phone:3-8:12345	
+aud-003	parity	10086天猫旗舰店	phone:0-5:10086	
+aud-004	parity	请拨打10086周边营业厅	phone:3-8:10086	
+aud-005	parity	【天猫】验证码6521天猫专用	otp:7-11:6521	
+aud-006	parity	【某游戏】验证码482913角色绑定	otp:8-14:482913	
+aud-007	parity	尾号4729 13800138000	phone:7-18:13800138000	
+aud-008	parity	【示例银行】账户8342 9527 为您的验证码	otp:13-17:9527	
+aud-009	parity	【菜鸟驿站】尾号8912 105-2-3048	pickup:13-23:105-2-3048	
+aud-010	parity	【菜鸟驿站】您的包裹已到站，售后编号 12-3456	-	
+aud-011	parity	固话号：010-12345678	phone:4-16:01012345678	
+aud-012	parity	【菜鸟驿站】您的自提号：3-2-1048	pickup:12-20:3-2-1048	
+aud-013	parity	备用号：13800138000	phone:4-15:13800138000	
+aud-014	fixed	工号：●●10010	-	phone:5-10:10010
+aud-015	fixed	ID : 12345	-	phone:5-10:12345
+aud-016	fixed	请验证您的合同号4008001234	-	phone:8-18:4008001234
+aud-017	parity	尾号4729,10000元	-	
+aud-018	fixed	【示例银行】您的还款为-5000，验证码请勿泄露	-	otp:12-16:5000
+aud-019	fixed	GBP: 10000	-	phone:5-10:10000
+aud-020	parity	验证码请发至482913.user@example.com	email:6-29:482913.user@example.com	
+aud-021	fixed	红包10086人民币	-	phone:2-7:10086
+aud-022	fixed	价值95555人民币	-	phone:2-7:95555
+aud-023	fixed	【示例】您的验证码：10000人民币红包已到账	-	otp:10-15:10000

@@ -3,10 +3,25 @@
 
 //! Offline Smart Code (OTP & Parcel Pickup Code) extraction, CJK-aware UTF-16 detail entity
 //! span scanning, and fast phone/snippet normalization for BlackBerry Hub (`bb10_core::entity`).
+//!
+//! Architecture: [`tokenizer`] splits text once into char-boundary-safe tokens; recognizers (URL,
+//! email, phone, smart code, plus the internal amount / date-time / account-reference suppressors)
+//! push scored [`arbiter::Candidate`]s; [`arbiter`] resolves overlaps and only winning link kinds
+//! are emitted.
+//!
+//! Raw `&str[a..b]` slicing and unchecked indexing are forbidden in this module: on device the
+//! library runs with `panic = abort`, so a single bad offset kills the launcher. Use `str::get`,
+//! `slice::get` and the token helpers instead.
+#![deny(clippy::string_slice, clippy::indexing_slicing)]
 
+pub(crate) mod account_ref;
+pub(crate) mod amount;
+pub mod arbiter;
+pub(crate) mod datetime;
 pub mod detail_spans;
 pub mod phone_norm;
 pub mod smart_code;
+pub mod tokenizer;
 
 /// Discriminator for actionable codes extracted from notifications or SMS messages.
 #[repr(u8)]
@@ -82,13 +97,16 @@ pub fn collapse_whitespace_snippet(text: &str, max_chars: usize) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)] // Tests index fixed, known-length results; a panic is a test failure.
 mod tests {
     use super::*;
 
     fn slice_utf16(text: &str, start_utf16: u32, end_utf16: u32) -> String {
         let units: Vec<u16> = text.encode_utf16().collect();
-        String::from_utf16(&units[start_utf16 as usize..end_utf16 as usize])
-            .expect("valid UTF-16 entity slice")
+        let span = units
+            .get(start_utf16 as usize..end_utf16 as usize)
+            .expect("entity span within text");
+        String::from_utf16(span).expect("valid UTF-16 entity slice")
     }
 
     // ========================================================================
@@ -586,8 +604,9 @@ mod tests {
                 text
             );
             let units: Vec<u16> = text.encode_utf16().collect();
+            let span = units.get(e.start_utf16 as usize..e.end_utf16 as usize).unwrap_or(&[]);
             assert!(
-                String::from_utf16(&units[e.start_utf16 as usize..e.end_utf16 as usize]).is_ok(),
+                String::from_utf16(span).is_ok(),
                 "span splits a surrogate pair {:?} in {:?}",
                 e,
                 text
@@ -617,8 +636,8 @@ mod tests {
             let mut bounds: Vec<usize> = case.char_indices().map(|(i, _)| i).collect();
             bounds.push(case.len());
             for (ai, &a) in bounds.iter().enumerate() {
-                for &b in &bounds[ai..] {
-                    let sub = &case[a..b];
+                for &b in bounds.iter().skip(ai) {
+                    let sub = case.get(a..b).expect("char-boundary substring");
                     assert_spans_valid(sub);
                     let _ = extract_smart_code("", sub);
                     let _ = extract_smart_code(sub, "");
@@ -649,11 +668,120 @@ mod tests {
     }
 
     #[test]
+    fn long_and_pathological_texts_scan_in_near_linear_time() {
+        let unit = "【示例银行】您尾号1234的账户于12月10日01时10分支出10000.00元，验证码 482913，详询95555 \
+                    https://example.com/a?b=1 a@b.cn 取件码3-2-1048 code 1234 📦\n";
+        let mut cases: Vec<String> = Vec::new();
+        let mut realistic = String::new();
+        while realistic.len() < 10 * 1024 {
+            realistic.push_str(unit);
+        }
+        cases.push(realistic);
+        let realistic_spans = scan_detail_entities(&cases[0]).len();
+        assert!(realistic_spans > 100, "expected many spans, got {}", realistic_spans);
+        cases.push("a@".repeat(5000));
+        cases.push(format!("http://a.com/{}", ")".repeat(10_000)));
+        cases.push("http://-".repeat(6_000));
+        cases.push("www.-".repeat(6_000));
+        cases.push("http://a)".repeat(6_000));
+        cases.push("http://[".repeat(6_000));
+        cases.push("1".to_string() + &",111".repeat(25_000) + ".2.3");
+        cases.push("1-".repeat(5000));
+        cases.push("+1 ".repeat(3000));
+        cases.push(format!("{}123456", "验证码".repeat(3000)));
+        cases.push(format!("{}A82910", "取件码，".repeat(2500)));
+        cases.push("9".repeat(10_000));
+        cases.push("😀1".repeat(4000));
+
+        let start = std::time::Instant::now();
+        for text in &cases {
+            assert_spans_valid(text);
+            let _ = extract_smart_code(text, text);
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "entity scan too slow on long texts: {:?}",
+            elapsed
+        );
+    }
+
+    #[test]
     fn detail_spans_cjk_quotes_brackets_and_taobao_share_links() {
         let text = "复制整段打开 https://m.tb.cn/h.5xYz12?tk=9aBcDeFgHiJ「手机淘宝」或《https://a.cn/p?x=1》查看！";
         let spans = scan_detail_entities(text);
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].action_value, "https://m.tb.cn/h.5xYz12?tk=9aBcDeFgHiJ");
         assert_eq!(spans[1].action_value, "https://a.cn/p?x=1");
+    }
+
+    #[test]
+    fn audit_hardening_units_bianhao_emails_and_sentence_breaks() {
+        let phones = |t: &str| -> Vec<String> {
+            scan_detail_entities(t)
+                .into_iter()
+                .filter(|e| e.kind == EntityKind::Phone)
+                .map(|e| e.action_value)
+                .collect()
+        };
+        // Cued phones before compound exclusions & new PHONE_CUES (`固话`/`总机`/`分机`/`专线`),
+        // while longer `"人民币"` beats `"人民"` as an unambiguous currency unit.
+        assert_eq!(phones("请致电95555人民银行"), vec!["95555"]);
+        assert!(phones("红包10086人民币").is_empty());
+        assert!(phones("价值95555人民币").is_empty());
+        assert_eq!(extract_smart_code("", "【示例】您的验证码：10000人民币红包已到账"), None);
+        assert_eq!(phones("请拨打12345天津政务热线"), vec!["12345"]);
+        assert_eq!(phones("请拨打10086周边营业厅"), vec!["10086"]);
+        assert_eq!(phones("固话01012345678，总机02166668888"), vec!["01012345678", "02166668888"]);
+        // Sentence-ending `. ` prevents cue leakage across English sentences
+        assert!(phones("Please call us. 10000套").is_empty());
+        assert_eq!(extract_smart_code("", "Use your code. 10086套"), None);
+
+        // Labeled OTPs before compound exclusions
+        for (body, expected) in [
+            ("【天猫】验证码6521天猫专用", "6521"),
+            ("验证码482913万一泄露", "482913"),
+            ("验证码2026元旦快乐", "2026"),
+            ("【某游戏】验证码482913角色绑定", "482913"),
+            ("验证码482913周年庆", "482913"),
+        ] {
+            assert_eq!(
+                extract_smart_code("", body),
+                Some(SmartCode {
+                    kind: SmartCodeKind::Otp,
+                    code: expected.to_owned(),
+                }),
+                "{body}"
+            );
+        }
+
+        // `编号` in parcel context: bare / `取件编号` allowed, compound `*编号` rejected
+        assert_eq!(
+            extract_smart_code("", "【菜鸟驿站】您的包裹已到站，售后编号 12-3456"),
+            None
+        );
+        assert_eq!(
+            extract_smart_code("", "【菜鸟驿站】取件码请看小程序，会员编号 654321"),
+            None
+        );
+
+        // Numeric email local parts never leak as OTPs in `extract_smart_code`
+        for email_sms in [
+            "验证码请发至482913.user@example.com",
+            "验证码请发至482913_admin@example.com",
+            "验证码请发至482913+tag@example.com",
+        ] {
+            assert_eq!(extract_smart_code("", email_sms), None, "{email_sms}");
+        }
+
+        // `extract_phone_candidates` FxHashSet transition (>= 16 unique candidates) preserves order & dedups
+        let mut many = String::new();
+        for k in 0..40u32 {
+            many.push_str(&format!("1380013{:04}, 1380013{:04}; ", k, k));
+        }
+        let cands = extract_phone_candidates(&[&many]);
+        assert_eq!(cands.len(), 40);
+        assert_eq!(cands[0], "3800130000");
+        assert_eq!(cands[39], "3800130039");
     }
 }

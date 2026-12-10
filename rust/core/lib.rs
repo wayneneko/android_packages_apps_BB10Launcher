@@ -9,6 +9,10 @@ pub mod pinyin;
 pub mod search;
 pub mod wire;
 
+#[cfg(test)]
+#[path = "entity/corpus_tests.rs"]
+mod entity_corpus_tests;
+
 use parking_lot::RwLock;
 
 use crate::search::{AppDoc, ContactDoc, HubDoc, SearchEngine, SettingDoc};

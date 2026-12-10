@@ -10,6 +10,7 @@ package {
 rust_defaults {
     name: "bb10_core_defaults",
     edition: "2021",
+    clippy_lints: "android",
     srcs: ["rust/core/lib.rs"],
     rustlibs: [
         "libaho_corasick",
@@ -37,10 +38,18 @@ rust_library {
     system_ext_specific: true,
 }
 
+filegroup {
+    name: "bb10_entity_corpus",
+    srcs: ["rust/core/entity/corpus/*.tsv"],
+}
+
 rust_test_host {
     name: "libbb10_core_host_test",
     defaults: ["bb10_core_defaults"],
     crate_name: "bb10_core",
+    // Golden entity corpus pulled in via `include_str!` by rust/core/entity/corpus_tests.rs
+    // (filegroup srcs are only declared as inputs, never compiled or copied).
+    srcs: [":bb10_entity_corpus"],
     test_suites: ["general-tests"],
     test_options: {
         unit_test: true,
@@ -94,6 +103,7 @@ android_app {
     jni_libs: [
         "libbb10_core_jni",
     ],
+    use_embedded_native_libs: true,
 
     required: [
         "default-permissions_org.p26.bb10launcher",

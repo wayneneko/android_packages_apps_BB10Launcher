@@ -1,0 +1,148 @@
+# README — golden corpus for bb10_core::entity::extract_smart_code(title, body) (harness: ../corpus_tests.rs)
+# ALL TEXTS ARE SYNTHETIC. Never paste real user messages or real personal phone numbers.
+# Columns (TAB-separated): id <TAB> mode <TAB> title <TAB> body <TAB> expected <TAB> baseline
+#   mode=parity : expected = snapshot of engine output (baseline e2b2f31); must always pass.
+#   mode=fixed  : baseline engine was WRONG; expected = CORRECTED output (must pass once
+#                 ENFORCE_FIXED=true in corpus_tests.rs); baseline = old wrong output (reference only).
+# Escapes in title/body/code: \n \t \r \\ \u{hex}.  expected: otp:CODE | pickup:CODE | "-" (none).
+# New misclassification? Add a row here (mode=fixed + corrected expectation) and fix it with a GENERIC
+# recognizer/context rule (amount/datetime/account-ref/...), never special-case code for one string.
+# Regenerate after an intentional, reviewed change: BB10_CORPUS_REGEN_DIR=/tmp/c <test binary> entity_corpus_tests
+otp-001	parity		【示例平台】验证码：482913，5分钟内有效，请勿泄露。	otp:482913	
+otp-002	parity	示例平台	您的验证码是 6729，有效期10分钟。	otp:6729	
+otp-003	parity		【某某App】318264（登录验证码），请在15分钟内完成验证。	otp:318264	
+otp-004	parity		【测试】您正在修改密码，校验码 90317，若非本人操作请忽略。	otp:90317	
+otp-005	parity		【某银行】动态码839104，用于尾号7788卡支付128.00元，请勿告诉他人。	otp:839104	
+otp-006	parity		【某银行】您尾号2233的卡于12月10日消费520元，动态密码 771203，10分钟内有效。	otp:771203	
+otp-007	parity	Example	Your verification code is 552913. It expires in 10 minutes.	otp:552913	
+otp-008	parity		552913 is your Example verification code.	otp:552913	
+otp-009	parity		Use code 4417 to sign in. Don't share it with anyone.	otp:4417	
+otp-010	parity	Google	G-731905 is your Google verification code.	otp:G-731905	
+otp-011	parity		Your OTP for txn of INR 2,000.00 at SHOP is 628104. Valid for 3 mins.	otp:628104	
+otp-012	parity		【某平台】您的验证码为：A7K9P2，30分钟内有效。	otp:A7K9P2	
+otp-013	parity		【测试】验证码：2027，请在5分钟内输入。	otp:2027	
+otp-014	parity		【示例】您的注册验证码：384756。如非本人操作，请致电4001234567。	otp:384756	
+otp-015	parity		【示例】【验证码】901234，用于身份验证，切勿转发。	otp:901234	
+otp-016	parity		【某游戏】安全码：K3M8，5分钟有效。	-	
+otp-017	parity		【示例】您于12月10日14:26申请的验证码为 662081。	otp:662081	
+otp-018	parity		Verification code: 993105 (valid 5 min). Call 400-123-4567 for help.	otp:993105	
+otp-019	parity		【示例】您的取款验证码为 735102，ATM取款金额2000元。	otp:735102	
+otp-020	parity		【某平台】您的提现验证码618273，提现金额10000元至尾号5566银行卡。	otp:618273	
+otp-021	parity		【某平台】登录确认码 4829，如非本人操作请拨打10086。	otp:4829	
+otp-022	parity		【测试】您的验证码为【572913】	otp:572913	
+otp-023	parity		Code: 8273-1946 for your account	-	
+otp-024	parity		【示例】您的验证码是 314159 ，5 分钟内有效。尾号 2718 的手机正在登录。	otp:314159	
+otp-025	parity		【示例】验证码95555，请勿泄露。	otp:95555	
+otp-026	parity	95555	【示例银行】验证码 204816，请勿泄露。	otp:204816	
+otp-027	parity	10690000	【示例】您的动态码：7391，10分钟内有效	otp:7391	
+otp-028	parity		【示例】您的验证码为 482913, 12月10日18时17分前有效	otp:482913	
+otp-029	parity	验证码	482913	otp:482913	
+otp-030	parity	Your code	is 552913	otp:552913	
+otp-031	parity		【示例】您的验证码：204816，有效期为5分钟，客服电话 0755-26668888。	otp:204816	
+otp-032	parity		【示例】你的验证码是：１２３４５６	-	
+otp-033	parity		【示例】您的支付密码已修改，非本人操作请致电95188。	-	
+otp-034	parity		【示例】验证码12月10日	-	
+otp-035	parity		【示例】您的验证码是 2026年12月10日	-	
+otp-036	parity		【示例】验证码：03时20分	-	
+pickup-001	parity		【菜鸟驿站】您的包裹已到幸福小区5号楼驿站，取件码12-3-4567，请于20:00前领取。	pickup:12-3-4567	
+pickup-002	parity		【某某驿站】凭取件码 8-2-3091 取件，驿站电话13900139000。	pickup:8-2-3091	
+pickup-003	parity		【丰巢】取件码：58204137，您的快递已存入示例路丰巢柜。	pickup:58204137	
+pickup-004	parity	兔喜生活	取货码 A-5-102，营业时间08:00-21:00。	pickup:A-5-102	
+pickup-005	parity		【快递柜】您的包裹已入柜，开箱码 772910，24小时后收取保管费0.5元/12小时。	pickup:772910	
+pickup-006	parity		【妈妈驿站】取件码【3-1-2208】，地址：示例路88号。	pickup:3-1-2208	
+pickup-007	parity		您的快递到了，取件码 B12-0345，速来！	pickup:B12-0345	
+pickup-008	parity		【京东】您的订单已到自提点，提货码 6610，自提点电话 010-87654321。	pickup:6610	
+pickup-009	parity		【中通快递】运单号 75312345678901 已签收，如有疑问请致电95311。	-	
+pickup-010	parity		【顺丰】快件 SF1402938475610 正在派送，快递员电话 138-0013-8000。	-	
+pickup-011	parity	Locker	Your package is at locker #12, pickup code 418827. Expires 12/12.	pickup:418827	
+pickup-012	parity		【驿站】取件码 1-1-1001、2-3-4005，共2件包裹，请尽快领取。	pickup:1-1-1001	
+pickup-013	parity		【菜鸟】您有包裹待取，取件码9-4-2210，驿站营业至22:30，电话0755-26668888。	pickup:9-4-2210	
+pickup-014	parity		【邮政】您的邮件已到投递站，取件码 330921，联系电话 11183。	pickup:330921	
+pickup-015	parity		【菜鸟驿站】取件码12-3-4567，包裹尾号8912，12月10日14:26到站。	pickup:12-3-4567	
+pickup-016	parity	菜鸟驿站	您的包裹已到站，凭 6-1-3302 领取，到站时间08月15日03时20分。	pickup:6-1-3302	
+pickup-017	parity		【丰巢】您的快递已超时，请支付超时费1.00元后凭取件码 40213 取件。	pickup:40213	
+pickup-018	parity		【某快递】您的快递单号 YT1234567890123 已由驿站代收，取件码 2-7-1188。	pickup:2-7-1188	
+pickup-019	parity	菜鸟驿站	您的包裹已到站，12月10日14:26入库，营业至22:30	-	
+pickup-020	parity	丰巢	您的快递已存入，超时费1元/12小时，详询95333	-	
+ctx-001	parity		【示例银行】您尾号1234的卡消费 9527 元	-	
+ctx-002	parity		【示例】验证码已发送至尾号8000的手机，请查收。	-	
+ctx-003	parity		【示例】验证码有效期5分钟，请勿泄露。	-	
+ctx-004	parity		【示例】验证码10分钟内有效：482913	otp:482913	
+ctx-005	parity		【示例】动态码已发送，交易金额10000元	-	
+ctx-006	parity		【示例】验证码短信资费0.1元/条	-	
+ctx-007	parity		Your code expires in 600 seconds.	-	
+ctx-008	parity		Your verification code was sent to the number ending 4321.	-	
+ctx-009	parity		【示例】您账户8341的验证码请勿告诉他人	-	
+ctx-010	parity		【示例】验证码：请勿泄露，尾号7392	-	
+ctx-011	parity		【示例】取件码已失效，订单号123456	-	
+ctx-012	parity		【示例驿站】取件码请查看App，驿站电话13800138000	-	
+ctx-013	parity		【菜鸟驿站】您的包裹已到站，营业时间09:00-21:00，联系电话0755-26668888	-	
+ctx-014	parity		【丰巢】超时费2元，订单号12345678	-	
+ctx-015	parity		【示例】验证码于12月10日14:26发送	-	
+ctx-016	parity		【示例】验证码 2026-12-10 有效	-	
+ctx-017	parity		【示例】您的验证码：10000元红包已到账	-	
+ctx-018	parity		【示例】校验码错误次数超过5次，账户12345已锁定	-	
+ctx-019	parity		【示例银行】您尾号4926的账户于08月15日03时20分支出10000元，动态码请勿泄露	-	
+ctx-020	parity		【示例银行】合同尾号7392还款4192.60元，验证码 739204	otp:739204	
+ctx-021	parity		【示例银行】验证码 739204，合同尾号7392还款4192.60元	otp:739204	
+ctx-022	parity		【示例】OTP 10000 元已入账	-	
+ctx-023	parity		【示例】您的验证码为12月	-	
+ctx-024	parity		【示例】验证码：14:26	-	
+ctx-025	parity		【示例】取件码：12月10日	-	
+ctx-026	parity		【示例】取件码 10000元	-	
+sup-001	fixed		【示例】动态码123456次日失效，请勿泄露	otp:123456	-
+sup-002	parity		【示例银行】您尾号5678卡 12-10 08:30 消费 13800 元	-	
+sup-003	parity		【示例】您的预约时间为 2026-11-25T08:30，咨询电话 0755-26668888	-	
+sup-004	parity		【示例】会议将于下午3点30分开始	-	
+sup-005	parity		Your code 482913 is valid for 10 mins.	otp:482913	
+sup-006	parity		【示例银行】卡号 6222 0212 3456 7890 已激活	-	
+sup-007	parity		【示例】订单号SF1234567890已发货	-	
+sup-008	parity		Order No.12345 has shipped.	-	
+sup-009	parity		【示例】您的会员ID: 998877	-	
+sup-010	parity		【示例】您手机尾号5678正在登录，验证码 204816	otp:204816	
+sup-011	fixed		【菜鸟驿站】您的包裹已到驿站，编号 3-2-1048，请及时领取	pickup:3-2-1048	-
+sup-012	parity		【示例】本次找零3元5角2分	-	
+sup-013	parity		【示例】实付¥ 1,999，已从尾号1234的卡扣款	-	
+sup-014	parity		【示例】您已分期12期，本月共2笔待还	-	
+neg-001	parity		【示例银行】您尾号3721的储蓄卡于08月15日03时20分支出10000元，余额52,318.66元。如有疑问请致电95555。	-	
+neg-002	parity		【某某银行】您的信用卡(尾号4402)12月08日14:26消费人民币238.50元，当前可用额度12,000.00元。	-	
+neg-003	parity		【测试银行】您的消费贷(合同尾号2957)于12月10日02时15分还款2875.40元,还款账户尾号0731,本期还款成功。	-	
+neg-004	parity		【示例银行】您账户6620于07月21日16:42在支付宝-某某科技有限公司快捷支付扣款人民币36.80元	-	
+neg-005	parity	95555	您账户8341于07月21日16:42消费人民币36.80元	-	
+neg-006	parity	95508	【示例银行】您的消费贷(合同尾号7392)于08月15日03时20分还款4192.60元,还款账户尾号4926,本期贷款还款成功。	-	
+neg-007	parity		【某银行】您尾号0099的卡支出10000元，交易时间12-10 08:45。	-	
+neg-008	parity		【某银行】您的贷款合同号20261210001234已结清，感谢使用。	-	
+neg-009	parity		【某银行】余额变动：-10000.00，余额：88000.00，时间：2026/12/10 10:10:10	-	
+neg-010	parity		【某银行】积分到账：您获得积分4008点，有效期至2027年12月31日。	-	
+neg-011	parity		【中国移动】您本月话费账单98.50元，详询10086或登录 www.10086.cn。	-	
+neg-012	parity		【某影城】您的取票码 8392 1047，影厅3号，12月10日19:30开场。	-	
+neg-013	parity		【某外卖】您的订单#2026121012345已送达，骑手电话 13800138000。	-	
+neg-014	parity		【某航空】航班CA1234于12月10日08:05起飞，登机口15，客服95583。	-	
+neg-015	parity		【示例电力】户号 1234567890 本月电费 236.50 元，缴费截止12月25日。	-	
+neg-016	parity		Your card ending 4321 was charged USD 1,250.00 on 12/10 at 14:26.	-	
+neg-017	parity	Scanner	Scanned barcode 849201 at http://example.com/123456	-	
+neg-018	parity	Shipping	Destination zip code 94043, error code 5002	-	
+neg-019	parity	95555	尊敬的客户，银行工作人员绝不会索要您的短信验证码，谨防诈骗！	-	
+neg-020	parity		请勿将验证码告诉他人，客服电话95588。	-	
+neg-021	parity			-	
+neg-022	parity		 	-	
+neg-023	parity	验证码		-	
+neg-024	parity		验证码	-	
+neg-025	parity		验证码：	-	
+neg-026	parity		取件码	-	
+neg-027	parity		08月15日03时20分	-	
+neg-028	parity		14:26	-	
+neg-029	parity		🔑验证码：628193⏰5分钟内有效	otp:628193	
+neg-030	parity		📦取件码5-2-1234📞13800138000	pickup:5-2-1234	
+neg-031	parity		【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。【示例商城】尊敬的会员，您的积分即将过期。详情请访问 https://m.example.com/points?uid=abc123 或致电 400-800-1234。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。本活动最终解释权归示例商城所有，回T退订。您尾号5678的账户于12月10日10时10分支出10000元。联系人 13800138000。	-	
+neg-032	parity		Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Dear customer, this is an automated notice. Your OTP is 482915. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Please do not reply. Call +1 (650) 555-0123 or email help@example.com.	otp:482915	
+aud-001	parity		【天猫】验证码6521天猫专用	otp:6521	
+aud-002	parity		【某游戏】验证码482913角色绑定	otp:482913	
+aud-003	parity		【示例银行】账户8342 9527 为您的验证码	otp:9527	
+aud-004	parity		【菜鸟驿站】尾号8912 105-2-3048	pickup:105-2-3048	
+aud-005	parity		【菜鸟驿站】您的包裹已到站，售后编号 12-3456	-	
+aud-006	parity		【菜鸟驿站】取件码请看小程序，会员编号 654321	-	
+aud-007	parity		【菜鸟驿站】您的自提号：3-2-1048	pickup:3-2-1048	
+aud-008	fixed		【示例银行】您的还款为-5000，验证码请勿泄露	-	otp:5000
+aud-009	fixed		验证码请发至482913.user@example.com	-	otp:482913
+aud-010	fixed		【示例】您的验证码：10000人民币红包已到账	-	otp:10000

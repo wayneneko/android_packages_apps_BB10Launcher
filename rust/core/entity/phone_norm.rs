@@ -7,25 +7,10 @@
 /// Extracts up to the last 10 ASCII digits (`'0'..='9'`) from `raw`, matching
 /// `HubDeduplicator.normalizePhoneDigits` 1:1.
 pub fn normalize_phone_digits(raw: &str) -> String {
-    if raw.is_empty() {
-        return String::new();
-    }
-    let mut buf = [0u8; 10];
-    let mut idx = 10usize;
-    for b in raw.bytes().rev() {
-        if b.is_ascii_digit() {
-            idx -= 1;
-            buf[idx] = b;
-            if idx == 0 {
-                break;
-            }
-        }
-    }
-    if idx == 10 {
-        return String::new();
-    }
-    // SAFETY: `buf[idx..10]` contains only ASCII digit bytes `'0'..='9'`.
-    unsafe { core::str::from_utf8_unchecked(&buf[idx..10]) }.to_owned()
+    let mut rev: smallvec::SmallVec<[u8; 10]> =
+        raw.bytes().rev().filter(u8::is_ascii_digit).take(10).collect();
+    rev.reverse();
+    rev.into_iter().map(char::from).collect()
 }
 
 /// Fast state-machine phone candidate extractor matching `HubDeduplicator.extractPhoneCandidates`
@@ -33,6 +18,7 @@ pub fn normalize_phone_digits(raw: &str) -> String {
 /// digits and deduplicated in deterministic encounter order).
 pub fn extract_phone_candidates(fields: &[&str]) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
+    let mut seen: Option<rustc_hash::FxHashSet<String>> = None;
 
     for &field in fields {
         if field.trim().is_empty() {
@@ -46,7 +32,7 @@ pub fn extract_phone_candidates(fields: &[&str]) -> Vec<String> {
         {
             let direct = normalize_phone_digits(field);
             if (7..=10).contains(&direct.len()) {
-                push_unique(&mut candidates, direct);
+                push_unique(&mut candidates, &mut seen, direct);
             }
         }
 
@@ -77,9 +63,9 @@ pub fn extract_phone_candidates(fields: &[&str]) -> Vec<String> {
             }
 
             if digit_count >= 7 && (last_digit_end - start_idx) >= 7 {
-                let norm = normalize_phone_digits(&field[start_idx..last_digit_end]);
+                let norm = normalize_phone_digits(field.get(start_idx..last_digit_end).unwrap_or(""));
                 if norm.len() >= 7 {
-                    push_unique(&mut candidates, norm);
+                    push_unique(&mut candidates, &mut seen, norm);
                 }
             }
         }
@@ -93,10 +79,27 @@ fn is_phone_token_sep(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '-' | '(' | ')' | '.')
 }
 
-#[inline]
-fn push_unique(vec: &mut Vec<String>, item: String) {
-    if !vec.iter().any(|existing| existing == &item) {
-        vec.push(item);
+fn push_unique(
+    vec: &mut Vec<String>,
+    seen: &mut Option<rustc_hash::FxHashSet<String>>,
+    item: String,
+) {
+    if let Some(set) = seen {
+        if set.insert(item.clone()) {
+            vec.push(item);
+        }
+        return;
+    }
+    if vec.iter().any(|existing| existing == &item) {
+        return;
+    }
+    vec.push(item);
+    if vec.len() == 16 {
+        let mut set = rustc_hash::FxHashSet::with_capacity_and_hasher(32, Default::default());
+        for existing in vec.iter() {
+            set.insert(existing.clone());
+        }
+        *seen = Some(set);
     }
 }
 
